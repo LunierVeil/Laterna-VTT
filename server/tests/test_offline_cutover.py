@@ -279,7 +279,13 @@ def test_prepare_during_unregistered_runtime_is_blocked(installation, monkeypatc
             with pytest.raises(pre_upgrade.UpgradeBlocked, match="Установка"):
                 cutover.prepare(server, legacy, target)
 
+    original_key = main.roles.GM_KEY_FILE
+    previous_key = original_key.read_bytes() if original_key.exists() else None
+    monkeypatch.setattr(main.roles, "GM_KEY_FILE", other / "gm_key.txt")
+    monkeypatch.setattr(main.roles, "GM_KEY", main.roles.GM_KEY)
+    monkeypatch.setattr(main.roles, "GM_KEY_SOURCE", main.roles.GM_KEY_SOURCE)
     asyncio.run(run())
+    assert (original_key.read_bytes() if original_key.exists() else None) == previous_key
     assert (legacy / "app").exists()
     assert not (legacy / pre_upgrade.FENCE).exists()
     assert not target.exists()
