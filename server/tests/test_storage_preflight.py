@@ -350,3 +350,26 @@ def test_quiescent_sqlite_compares_windows_file_identity_and_descriptor_changes(
         assert conn.execute("SELECT name FROM sqlite_schema").fetchall() == [("fixture",)]
         inspected = True
     assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize("header", [b"", bytes(28), bytes(28) + b"retained journal pages"])
+def test_cold_persist_journal_is_accepted_without_modification(tmp_path, header):
+    from app.storage_preflight import _require_no_sqlite_sidecars
+
+    database = tmp_path / "lanterna.db"
+    journal = tmp_path / "lanterna.db-journal"
+    journal.write_bytes(header)
+    _require_no_sqlite_sidecars(database)
+    assert journal.read_bytes() == header
+
+
+@pytest.mark.parametrize("header", [b"\0", bytes(27), bytes(27) + b"\1", b"unknown"])
+def test_ambiguous_persist_journal_stays_held(tmp_path, header):
+    from app.storage_preflight import StorageError, _require_no_sqlite_sidecars
+
+    database = tmp_path / "lanterna.db"
+    journal = tmp_path / "lanterna.db-journal"
+    journal.write_bytes(header)
+    with pytest.raises(StorageError):
+        _require_no_sqlite_sidecars(database)
+    assert journal.read_bytes() == header

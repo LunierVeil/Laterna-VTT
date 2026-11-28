@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import os
 from pathlib import Path
 
 from sqlalchemy import create_engine, event, inspect
@@ -31,9 +32,14 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 if _file_sqlite:
     @event.listens_for(engine.sync_engine, "connect")
     def _sync_sqlite_commit_directory(connection, _record):
-        # In DELETE mode FULL leaves journal removal vulnerable to power loss.
+        # Win32 ignores syncDir on journal deletion. PERSIST commits by
+        # flushing the invalidated journal header instead of deleting its name.
         cursor = connection.cursor()
         try:
+            if os.name == "nt":
+                cursor.execute("PRAGMA main.journal_mode=PERSIST")
+                if cursor.fetchone() != ("persist",):
+                    raise RuntimeError("SQLite must support PERSIST journal on Windows.")
             cursor.execute("PRAGMA main.synchronous=EXTRA")
             cursor.execute("PRAGMA main.synchronous")
             if cursor.fetchone() != (3,):

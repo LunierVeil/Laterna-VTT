@@ -233,3 +233,45 @@ NTFS	Portable	hard-power-off	recovery	639315167865000000	639315168485000000	PASS
 NTFS	Profile	hard-power-off	confirmed-write	639315148675000000	639315149085000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
 NTFS	Portable	hard-power-off	confirmed-write	639315148675000000	639315149085000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
 ```
+
+## Минимальный стенд SQLite и кандидат PERSIST
+
+На той же ВМ NTFS/KVM с Python 3.12.10 и SQLite 3.49.1 выполнен
+`scripts/sqlite-power-qualification.py` без импорта Laterna.
+Таблица содержала baseline, затем UPDATE и commit. Сигнал на хост выдавался
+сразу после commit, соединение оставалось открытым. QMP stop/quit
+выполнялись без задержки ожидания записи. После включения SQLite сама
+открывала файл и выполняла необходимый recovery.
+
+| Режим | Подтверждённая запись после hard power-off |
+| --- | --- |
+| DELETE + EXTRA | 0/3, восстановлено baseline |
+| PERSIST + EXTRA | 3/3 |
+| WAL + FULL | 3/3 |
+
+PERSIST выбран как кандидат с сохранением rollback-формата. Сравнение
+использовало новые fixture для каждого выключения. Исправление Windows
+runtime и совместимость холодного журнала с preflight требуют отдельной
+матрицы Laterna на новом SHA. Предыдущие таблицы относятся к указанным
+в них SHA и остаются историческим доказательством исходного отказа.
+
+```text
+DELETE EXTRA 1 639315187045000000 639315188115000000 1 PB08C_WINDOWS_STANDARD_USER
+{"actual": "baseline", "expected": "confirmed", "sqlite": "3.49.1"}
+DELETE EXTRA 2 639315188115000000 639315188275000000 1 PB08C_WINDOWS_STANDARD_USER
+{"actual": "baseline", "expected": "confirmed", "sqlite": "3.49.1"}
+DELETE EXTRA 3 639315188275000000 639315188445000000 1 PB08C_WINDOWS_STANDARD_USER
+{"actual": "baseline", "expected": "confirmed", "sqlite": "3.49.1"}
+PERSIST EXTRA 1 639315188445000000 639315188605000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+PERSIST EXTRA 2 639315188605000000 639315188775000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+PERSIST EXTRA 3 639315188775000000 639315188935000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+WAL FULL 1 639315188935000000 639315189105000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+WAL FULL 2 639315189105000000 639315189265000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+WAL FULL 3 639315189265000000 639315189435000000 0 PB08C_WINDOWS_STANDARD_USER
+{"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
+```
