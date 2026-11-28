@@ -36,8 +36,9 @@ XFS прошла на заново размеченном синтетическ
 [Fast CI](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46089360300)
 и [Windows candidate с publish=false](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46089535576)
 на том же SHA. Hosted Windows подтверждает Profile и Portable под обычной
-учётной записью. Для reboot и hard power-off NTFS требуется отдельный журнал
-из управляемого гостя.
+учётной записью. Результаты NTFS из управляемого гостя приведены ниже. Профильные регрессии
+PB-05–08 и SQLite на Python 3.12 дали 164 успешных теста и два пропуска
+из-за gate файловой системы хоста.
 
 ## Строки журнала Linux
 
@@ -111,4 +112,124 @@ xfs	hard-power-off	confirmed-write	934e8d7b-cb96-4d26-87a4-f78af0df7595	c1a1c6eb
 xfs	hard-power-off	sqlite-rollback	c1a1c6eb-f426-40e4-9507-5e0812522a6d	fdc062ee-80ee-40fd-8134-0cda14cd9bd8	PASS
 xfs	hard-power-off	sqlite-wal	fdc062ee-80ee-40fd-8134-0cda14cd9bd8	5889a728-f306-432b-8ccc-e03d1e6ab0dc	PASS
 xfs	hard-power-off	recovery	5889a728-f306-432b-8ccc-e03d1e6ab0dc	a08beb04-6f5a-41f2-89ef-a18fb3416a9e	PASS
+```
+
+## Windows NTFS
+
+Официальный локальный Windows Server 2025 Evaluation, build 26100.1742,
+QEMU 11.1.3 с KVM. DataHome каждого сценария лежал на отдельном фиксированном
+диске NTFS, подключённом как SATA с `cache=none`. Кандидат и harness имеют
+SHA `ce2b2dd5a595f63d6268a539ed569737d7279e3f`.
+[ZIP и SHA-256](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46089535576/artifacts/15240807677).
+
+Harness запускался локально через Task Scheduler под обычной учётной
+записью с разрешением пакетного входа и `--require-standard-user`. Отдельный
+административный SSH-канал запускал задачу, собирал вывод, считывал
+`LastBootUpTime` и вызывал гостевой `shutdown /r /t 0` для штатной
+перезагрузки. В серии hard power-off хост остановил гостевые CPU командой
+QMP `stop`, завершил QEMU командой `quit` и снова подключил тот же диск.
+Гостевой shutdown в этой серии не вызывался.
+
+После серии аварийных выключений гостевой загрузчик открыл экран
+восстановления Windows. На двух тестовых гостях выбран обычный запуск и для
+повтора задана политика BCD `IgnoreAllFailures`. Она позволяет Windows
+продолжить загрузку после повторных отключений питания. Эта настройка
+применялась только к загрузчику тестовых ВМ. Первый прогон Portable на
+точке `staging` прерван из-за зависшей загрузки гостя. После сброса
+гостевой ВМ сценарий повторён на новом fixture. В журнал входит только
+свежий повтор с отдельным жёстким выключением.
+[Политики загрузки Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set#boot-settings).
+
+### Блокер сохранности подтверждённой записи
+
+На контрольной точке `confirmed-write` штатный `SessionLocal.commit()`
+завершился успешно при `PRAGMA synchronous=3`. После hard power-off на
+Profile и Portable появлялся `lanterna.db-journal`. Штатный запуск
+отказывал до записи. Явный SQLite recovery завершался, но ожидаемая
+подтверждённая запись отсутствовала. Чтение SQLite после recovery
+показало начальное значение «Песочница» в обоих режимах. Отдельная проверка
+подтвердила целостность SQLite и остальное содержимое стола, включая
+UUID, сцены, листы, медиа и ключ ГМ, а также запрет старого или пустого
+DataHome.
+
+В ZIP встроены Python 3.12.10 и SQLite 3.49.1 (source ID
+`873d4e274b4988d260ba8354a9718324a1c26187a4ab4c1cc0227c03d0f10e70`).
+Наблюдение согласуется с реализацией SQLite на Windows. Её
+`winDelete()` игнорирует аргумент `syncDir`.
+[Исходник Windows VFS SQLite 3.49.1](https://github.com/sqlite/sqlite/blob/version-3.49.1/src/os_win.c#L5350-L5354).
+
+Для воспроизведения использовать `--pause confirmed-write` и
+`--require-standard-user` на подготовленном NTFS-госте. После сигнала
+выключить гостя со стороны гипервизора и выполнить `--resume` с той же
+точкой. При отказе на SQLite sidecar тот же fixture можно проверить
+существующей веткой явного восстановления, передав `--pause sqlite-rollback
+--resume <PB08C_VM_FIXTURE>`. Она запускает `recover` и проверяет наличие
+подтверждённой строки. В этих испытаниях ручное удаление sidecars не
+выполнялось. Windows production gate остаётся закрытым.
+
+### Матрица Windows
+
+| Режим | Штатная перезагрузка | Жёсткое выключение ВМ |
+| --- | ---: | ---: |
+| Profile | 11/11 | 10/11 |
+| Portable | 11/11 | 10/11 |
+
+Колонки — ФС, режим, способ остановки, контрольная точка, ticks предыдущей и
+новой загрузки, результат. `OTHER_DATA_PASS` означает, что после явного
+восстановления прошло сравнение остального содержимого и проверка запрета
+запуска Alpha или пустого DataHome.
+
+```text
+NTFS	Profile	reboot	before-source-fence	639315149085000000	639315149835000000	PASS
+NTFS	Profile	reboot	after-source-fence	639315149835000000	639315150325000000	PASS
+NTFS	Profile	reboot	staging	639315150325000000	639315150815000000	PASS
+NTFS	Profile	reboot	before-target-publish	639315150815000000	639315151275000000	PASS
+NTFS	Profile	reboot	after-target-publish	639315151275000000	639315151775000000	PASS
+NTFS	Profile	reboot	activation	639315151775000000	639315152315000000	PASS
+NTFS	Profile	reboot	after-activation	639315152315000000	639315152885000000	PASS
+NTFS	Profile	reboot	confirmed-write	639315152885000000	639315153535000000	PASS
+NTFS	Profile	reboot	sqlite-rollback	639315153535000000	639315154185000000	PASS
+NTFS	Profile	reboot	sqlite-wal	639315154185000000	639315154835000000	PASS
+NTFS	Profile	reboot	recovery	639315154835000000	639315155525000000	PASS
+NTFS	Profile	hard-power-off	before-source-fence	639315155525000000	639315156165000000	PASS
+NTFS	Profile	hard-power-off	after-source-fence	639315159505000000	639315160895000000	PASS
+NTFS	Profile	hard-power-off	staging	639315160895000000	639315161355000000	PASS
+NTFS	Profile	hard-power-off	before-target-publish	639315161355000000	639315161785000000	PASS
+NTFS	Profile	hard-power-off	after-target-publish	639315161785000000	639315162215000000	PASS
+NTFS	Profile	hard-power-off	activation	639315162215000000	639315162705000000	PASS
+NTFS	Profile	hard-power-off	after-activation	639315162705000000	639315163225000000	PASS
+NTFS	Profile	hard-power-off	confirmed-write	639315163225000000	639315163815000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
+NTFS	Profile	hard-power-off	sqlite-rollback	639315163815000000	639315164635000000	PASS
+NTFS	Profile	hard-power-off	sqlite-wal	639315164635000000	639315165275000000	PASS
+NTFS	Profile	hard-power-off	recovery	639315165275000000	639315165925000000	PASS
+NTFS	Portable	reboot	before-source-fence	639315149085000000	639315149845000000	PASS
+NTFS	Portable	reboot	after-source-fence	639315149845000000	639315150295000000	PASS
+NTFS	Portable	reboot	staging	639315150295000000	639315150755000000	PASS
+NTFS	Portable	reboot	before-target-publish	639315150755000000	639315151265000000	PASS
+NTFS	Portable	reboot	after-target-publish	639315151265000000	639315151765000000	PASS
+NTFS	Portable	reboot	activation	639315151765000000	639315152315000000	PASS
+NTFS	Portable	reboot	after-activation	639315152315000000	639315152875000000	PASS
+NTFS	Portable	reboot	confirmed-write	639315152875000000	639315153525000000	PASS
+NTFS	Portable	reboot	sqlite-rollback	639315153525000000	639315154145000000	PASS
+NTFS	Portable	reboot	sqlite-wal	639315154145000000	639315154825000000	PASS
+NTFS	Portable	reboot	recovery	639315154825000000	639315155485000000	PASS
+NTFS	Portable	hard-power-off	before-source-fence	639315155485000000	639315156145000000	PASS
+NTFS	Portable	hard-power-off	after-source-fence	639315159495000000	639315160895000000	PASS
+NTFS	Portable	hard-power-off	staging	639315163325000000	639315163905000000	PASS
+NTFS	Portable	hard-power-off	before-target-publish	639315163905000000	639315164345000000	PASS
+NTFS	Portable	hard-power-off	after-target-publish	639315164345000000	639315164805000000	PASS
+NTFS	Portable	hard-power-off	activation	639315164805000000	639315165325000000	PASS
+NTFS	Portable	hard-power-off	after-activation	639315165325000000	639315165865000000	PASS
+NTFS	Portable	hard-power-off	confirmed-write	639315165865000000	639315166475000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
+NTFS	Portable	hard-power-off	sqlite-rollback	639315166475000000	639315167255000000	PASS
+NTFS	Portable	hard-power-off	sqlite-wal	639315167255000000	639315167865000000	PASS
+NTFS	Portable	hard-power-off	recovery	639315167865000000	639315168485000000	PASS
+```
+
+Независимые повторы `confirmed-write` на отдельных ВМ до изменения
+политики загрузчика.
+
+```text
+NTFS	Profile	hard-power-off	confirmed-write	639315148675000000	639315149085000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
+NTFS	Portable	hard-power-off	confirmed-write	639315148675000000	639315149085000000	FAIL_AFTER_RECOVERY	OTHER_DATA_PASS
 ```
