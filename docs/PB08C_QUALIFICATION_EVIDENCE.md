@@ -275,3 +275,183 @@ WAL FULL 2 639315189105000000 639315189265000000 0 PB08C_WINDOWS_STANDARD_USER
 WAL FULL 3 639315189265000000 639315189435000000 0 PB08C_WINDOWS_STANDARD_USER
 {"actual": "confirmed", "expected": "confirmed", "sqlite": "3.49.1"}
 ```
+
+## Квалификация кандидата PERSIST
+
+Пакет и harness — `91e5c50c86f2b399f74358a0ff337276ccdacc77`.
+Python 3.12.10, SQLite 3.49.1, те же фиксированные SATA NTFS/KVM-гости
+Profile и Portable, обычная учётная запись, BCD IgnoreAllFailures.
+SHA-256 ZIP
+`9e4df05dd47f83ed2cae539dd76220796a1cc812632d969f4fa3ca1067b32478`
+сверен с манифестом и после передачи на каждый гость.
+
+| Режим | Reboot | Hard power-off | Дополнительные hard power-off confirmed-write |
+| --- | ---: | ---: | ---: |
+| Profile | 11/11 | 11/11 | 2/2 |
+| Portable | 11/11 | 11/11 | 2/2 |
+
+Сигнал выдавался сразу после успешного SessionLocal.commit() в работающем
+lifespan. QMP stop/quit выполнялись после сигнала без добавленной задержки.
+На каждом профиле сохранность commit подтверждена четырежды — один reboot
+и три независимых hard power-off на новых fixture. Остальные точки
+проверяли явный recovery rollback/WAL, незавершённую транзакцию,
+UUID, сцены, листы, медиа, ключ ГМ и запрет запуска Alpha или пустого стола.
+Перед матрицей SCP сверял SHA-256 обоих входных файлов в госте.
+
+[Full CI кандидата](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46166717124)
+прошёл с publish=false, включая CI required, семь групп Chromium, полный
+Windows smoke и Profile/Portable под обычным пользователем.
+
+Linux ext4/Btrfs/XFS повторены на
+`ce10c0102d6f4b801d01d341e602c678946f67c0`.
+Production-код совпадает с указанным Windows-кандидатом.
+На каждой ФС прошли 11 reboot и 11 hard power-off.
+Полный локальный backend с четырьмя worker — 1123 passed, 2 skipped.
+
+### Совместимость и найденные регрессии
+
+PERSIST сохраняет существующий rollback-формат базы. Backup API создаёт
+самостоятельный snapshot в DELETE. Миграции начальной ревизии продолжают
+использовать DELETE на принадлежащей операции закрытой SQLite.
+Recovery сохраняет комплект, проверяет replay на копии и штатно завершает
+обслуживание в DELETE перед повторным допуском.
+Preflight под прежними storage locks принимает холодный rollback journal
+с проверкой identity, единственной жёсткой ссылкой и пустым либо полностью
+нулевым 28-байтным заголовком. Другие заголовки, WAL и SHM требуют HOLD.
+
+На минимальном стенде одновременные writer PERSIST и DELETE дали I/O error.
+Два writer PERSIST прошли совместную запись. Прямой writer дымового теста
+использует PERSIST/EXTRA на Windows и явно закрывает соединение.
+Обычные соединения backend настраиваются единым connect hook.
+
+Первый Full CI кандидата обнаружил утечку ключа из теста runtime lease.
+Изолированный Red подтвердил создание общего ключа worker без SQLite.
+Тест теперь подменяет путь ключа и восстанавливает globals roles, а также
+проверяет отсутствие изменения общего ключа. Критерий блокировки сохранён.
+[Исходный отказ CI](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46164370370).
+Повтор только неуспешных jobs был отклонён строгим gate из-за разных попыток.
+Успешный итоговый Full CI собран одним полным запуском.
+
+### Журнал Windows PERSIST
+
+```text
+NTFS	Profile	reboot	before-source-fence	639315189435000000	639315370795000000	PASS
+NTFS	Profile	reboot	after-source-fence	639315370795000000	639315371305000000	PASS
+NTFS	Profile	reboot	staging	639315371305000000	639315371835000000	PASS
+NTFS	Profile	reboot	before-target-publish	639315371835000000	639315372365000000	PASS
+NTFS	Profile	reboot	after-target-publish	639315372365000000	639315372885000000	PASS
+NTFS	Profile	reboot	activation	639315372885000000	639315373615000000	PASS
+NTFS	Profile	reboot	after-activation	639315373615000000	639315374245000000	PASS
+NTFS	Profile	reboot	confirmed-write	639315374245000000	639315374955000000	PASS
+NTFS	Profile	reboot	sqlite-rollback	639315374955000000	639315375655000000	PASS
+NTFS	Profile	reboot	sqlite-wal	639315375655000000	639315376375000000	PASS
+NTFS	Profile	reboot	recovery	639315376375000000	639315377125000000	PASS
+NTFS	Profile	hard-power-off	before-source-fence	639315377125000000	639315377805000000	PASS
+NTFS	Profile	hard-power-off	after-source-fence	639315377805000000	639315378305000000	PASS
+NTFS	Profile	hard-power-off	staging	639315378305000000	639315378805000000	PASS
+NTFS	Profile	hard-power-off	before-target-publish	639315378805000000	639315379305000000	PASS
+NTFS	Profile	hard-power-off	after-target-publish	639315379305000000	639315379795000000	PASS
+NTFS	Profile	hard-power-off	activation	639315379795000000	639315380355000000	PASS
+NTFS	Profile	hard-power-off	after-activation	639315380355000000	639315380925000000	PASS
+NTFS	Profile	hard-power-off	confirmed-write	639315380925000000	639315381605000000	PASS
+NTFS	Profile	hard-power-off	sqlite-rollback	639315381605000000	639315382275000000	PASS
+NTFS	Profile	hard-power-off	sqlite-wal	639315382275000000	639315382975000000	PASS
+NTFS	Profile	hard-power-off	recovery	639315382975000000	639315383665000000	PASS
+NTFS	Profile	hard-power-off	confirmed-write	639315383665000000	639315384395000000	PASS
+NTFS	Profile	hard-power-off	confirmed-write	639315384395000000	639315385135000000	PASS
+NTFS	Portable	reboot	before-source-fence	639315185185000000	639315370785000000	PASS
+NTFS	Portable	reboot	after-source-fence	639315370785000000	639315371295000000	PASS
+NTFS	Portable	reboot	staging	639315371295000000	639315371825000000	PASS
+NTFS	Portable	reboot	before-target-publish	639315371825000000	639315372355000000	PASS
+NTFS	Portable	reboot	after-target-publish	639315372355000000	639315372865000000	PASS
+NTFS	Portable	reboot	activation	639315372865000000	639315373475000000	PASS
+NTFS	Portable	reboot	after-activation	639315373475000000	639315374095000000	PASS
+NTFS	Portable	reboot	confirmed-write	639315374095000000	639315374795000000	PASS
+NTFS	Portable	reboot	sqlite-rollback	639315374795000000	639315375505000000	PASS
+NTFS	Portable	reboot	sqlite-wal	639315375505000000	639315376215000000	PASS
+NTFS	Portable	reboot	recovery	639315376215000000	639315376965000000	PASS
+NTFS	Portable	hard-power-off	before-source-fence	639315376965000000	639315377665000000	PASS
+NTFS	Portable	hard-power-off	after-source-fence	639315377665000000	639315378165000000	PASS
+NTFS	Portable	hard-power-off	staging	639315378165000000	639315378655000000	PASS
+NTFS	Portable	hard-power-off	before-target-publish	639315378655000000	639315379165000000	PASS
+NTFS	Portable	hard-power-off	after-target-publish	639315379165000000	639315379645000000	PASS
+NTFS	Portable	hard-power-off	activation	639315379645000000	639315380265000000	PASS
+NTFS	Portable	hard-power-off	after-activation	639315380265000000	639315380965000000	PASS
+NTFS	Portable	hard-power-off	confirmed-write	639315380965000000	639315381705000000	PASS
+NTFS	Portable	hard-power-off	sqlite-rollback	639315381705000000	639315382375000000	PASS
+NTFS	Portable	hard-power-off	sqlite-wal	639315382375000000	639315383065000000	PASS
+NTFS	Portable	hard-power-off	recovery	639315383065000000	639315383755000000	PASS
+NTFS	Portable	hard-power-off	confirmed-write	639315383755000000	639315384485000000	PASS
+NTFS	Portable	hard-power-off	confirmed-write	639315384485000000	639315385275000000	PASS
+```
+
+### Журнал Linux кандидата
+
+```text
+xfs	reboot	before-source-fence	27e67ceb-e7e9-4654-ace3-7cf18a09dd51	8f44e10d-c9cc-47b0-9eeb-cadeaf2310e7	PASS
+ext4	reboot	before-source-fence	e6137845-bb93-4963-bf73-24a360b7cb5f	4e074ab5-952d-4d13-a4f3-5db8ef32d55e	PASS
+btrfs	reboot	before-source-fence	7707c901-ff76-433a-8e8d-44ea06aad536	2b25ba06-3534-4b0b-be42-b363a3b3b2b5	PASS
+xfs	reboot	after-source-fence	8f44e10d-c9cc-47b0-9eeb-cadeaf2310e7	4d8e4bff-30e8-4ee4-9e59-fd810c7f81a8	PASS
+ext4	reboot	after-source-fence	4e074ab5-952d-4d13-a4f3-5db8ef32d55e	c46d0954-adab-4695-9961-5205f85c2b59	PASS
+btrfs	reboot	after-source-fence	2b25ba06-3534-4b0b-be42-b363a3b3b2b5	77c0f3b4-5a97-449a-b606-a9a82f8a4ce7	PASS
+xfs	reboot	staging	4d8e4bff-30e8-4ee4-9e59-fd810c7f81a8	04a72465-c917-4bae-bbfd-c53163631fff	PASS
+ext4	reboot	staging	c46d0954-adab-4695-9961-5205f85c2b59	0f447cf4-8f13-45d9-967c-c9c81e3318b1	PASS
+btrfs	reboot	staging	77c0f3b4-5a97-449a-b606-a9a82f8a4ce7	feda0962-4836-408d-b10d-daca6ff66243	PASS
+xfs	reboot	before-target-publish	04a72465-c917-4bae-bbfd-c53163631fff	603c37a4-51aa-4686-ac2e-4e999fafba63	PASS
+ext4	reboot	before-target-publish	0f447cf4-8f13-45d9-967c-c9c81e3318b1	bb5bec91-c160-46b2-ae8c-aea721cf291f	PASS
+btrfs	reboot	before-target-publish	feda0962-4836-408d-b10d-daca6ff66243	eed226e6-e524-42a0-8645-6eccc08d44bd	PASS
+xfs	reboot	after-target-publish	603c37a4-51aa-4686-ac2e-4e999fafba63	dd7562a1-6e99-43d6-b20e-eb066b68fbfd	PASS
+ext4	reboot	after-target-publish	bb5bec91-c160-46b2-ae8c-aea721cf291f	1a6775e8-23ee-41f9-a85d-b6168c085045	PASS
+btrfs	reboot	after-target-publish	eed226e6-e524-42a0-8645-6eccc08d44bd	3ee16bcf-7db6-48e4-8cfe-8f07f0c94eb2	PASS
+xfs	reboot	activation	dd7562a1-6e99-43d6-b20e-eb066b68fbfd	555327d8-d2a7-4f8c-848a-34fe43a22899	PASS
+ext4	reboot	activation	1a6775e8-23ee-41f9-a85d-b6168c085045	e8a5d336-4c1a-42f8-9e04-b05ea20d0fe6	PASS
+btrfs	reboot	activation	3ee16bcf-7db6-48e4-8cfe-8f07f0c94eb2	06f842c7-e873-4939-865d-62d7878001e9	PASS
+xfs	reboot	after-activation	555327d8-d2a7-4f8c-848a-34fe43a22899	74127ae1-9135-4a77-872b-c08543b2ed3c	PASS
+ext4	reboot	after-activation	e8a5d336-4c1a-42f8-9e04-b05ea20d0fe6	d5069831-8202-4f86-a3e6-75870e312fa0	PASS
+btrfs	reboot	after-activation	06f842c7-e873-4939-865d-62d7878001e9	bea7de4d-3757-44c7-9277-8303dad1e487	PASS
+xfs	reboot	confirmed-write	74127ae1-9135-4a77-872b-c08543b2ed3c	8b01c923-69ca-4a00-a259-897ddc82ba73	PASS
+ext4	reboot	confirmed-write	d5069831-8202-4f86-a3e6-75870e312fa0	17926324-5422-4aa0-9f57-e3dc16f2032b	PASS
+btrfs	reboot	confirmed-write	bea7de4d-3757-44c7-9277-8303dad1e487	380fc196-c089-43d3-9099-4dc282b1aedc	PASS
+xfs	reboot	sqlite-rollback	8b01c923-69ca-4a00-a259-897ddc82ba73	7f63084e-ee13-424d-a70f-fb453dbe3b50	PASS
+ext4	reboot	sqlite-rollback	17926324-5422-4aa0-9f57-e3dc16f2032b	57606bb7-b77d-480d-84fb-f9a8701abcaf	PASS
+btrfs	reboot	sqlite-rollback	380fc196-c089-43d3-9099-4dc282b1aedc	22a2a5e0-f182-4dc6-94a5-9cb9b1369f2c	PASS
+xfs	reboot	sqlite-wal	7f63084e-ee13-424d-a70f-fb453dbe3b50	460337fb-268d-4fdd-814e-46a38b23a26b	PASS
+ext4	reboot	sqlite-wal	57606bb7-b77d-480d-84fb-f9a8701abcaf	a1f574b5-f6f9-45ea-b09e-02cfbbd1c97d	PASS
+btrfs	reboot	sqlite-wal	22a2a5e0-f182-4dc6-94a5-9cb9b1369f2c	30fe5164-0a05-44ed-b6c6-7e6707844fc9	PASS
+xfs	reboot	recovery	460337fb-268d-4fdd-814e-46a38b23a26b	22429e28-0001-42dc-93b2-b89fea3a05ee	PASS
+ext4	reboot	recovery	a1f574b5-f6f9-45ea-b09e-02cfbbd1c97d	98ecd805-3ece-4d39-8302-0eb911d131f4	PASS
+btrfs	reboot	recovery	30fe5164-0a05-44ed-b6c6-7e6707844fc9	40d961b2-7f3f-446d-bfee-20cb7b545371	PASS
+xfs	hard-power-off	before-source-fence	22429e28-0001-42dc-93b2-b89fea3a05ee	8362d366-0253-464c-a255-30ec16aaeb02	PASS
+ext4	hard-power-off	before-source-fence	98ecd805-3ece-4d39-8302-0eb911d131f4	df0ce5d0-9703-4588-bd38-8389a675c614	PASS
+btrfs	hard-power-off	before-source-fence	40d961b2-7f3f-446d-bfee-20cb7b545371	f9a027c2-073f-4bff-bfb8-2728230ba7f8	PASS
+xfs	hard-power-off	after-source-fence	8362d366-0253-464c-a255-30ec16aaeb02	4bed4254-ea20-46ea-920b-bb8e63c92a7f	PASS
+ext4	hard-power-off	after-source-fence	df0ce5d0-9703-4588-bd38-8389a675c614	aebf2eec-a432-4ba3-a32c-5432f52b5291	PASS
+btrfs	hard-power-off	after-source-fence	f9a027c2-073f-4bff-bfb8-2728230ba7f8	11f1519d-46d1-4df7-8f7f-abf20941e1c3	PASS
+xfs	hard-power-off	staging	4bed4254-ea20-46ea-920b-bb8e63c92a7f	0108df1b-cb44-467e-a5ec-3da8ff6d8364	PASS
+ext4	hard-power-off	staging	aebf2eec-a432-4ba3-a32c-5432f52b5291	d899d014-8981-4351-9c20-4fc4bc5ce11b	PASS
+btrfs	hard-power-off	staging	11f1519d-46d1-4df7-8f7f-abf20941e1c3	241a675b-dbde-41d6-b100-caa3120251ec	PASS
+ext4	hard-power-off	before-target-publish	d899d014-8981-4351-9c20-4fc4bc5ce11b	5faef979-5eec-47d4-8b17-58b5429128be	PASS
+xfs	hard-power-off	before-target-publish	0108df1b-cb44-467e-a5ec-3da8ff6d8364	77263a63-0df2-48d0-a53a-17c001decfa6	PASS
+btrfs	hard-power-off	before-target-publish	241a675b-dbde-41d6-b100-caa3120251ec	832d016c-29f4-4ee0-8325-c5504b21b449	PASS
+ext4	hard-power-off	after-target-publish	5faef979-5eec-47d4-8b17-58b5429128be	397a9221-af35-4d87-943c-cb95c040dc67	PASS
+xfs	hard-power-off	after-target-publish	77263a63-0df2-48d0-a53a-17c001decfa6	33106c19-91dd-4f46-a591-5c2e74a29b9b	PASS
+btrfs	hard-power-off	after-target-publish	832d016c-29f4-4ee0-8325-c5504b21b449	fb845996-1330-46a1-8fec-4f742a39b4f4	PASS
+ext4	hard-power-off	activation	397a9221-af35-4d87-943c-cb95c040dc67	0f08c059-4cb6-42a6-b964-5514a849f957	PASS
+xfs	hard-power-off	activation	33106c19-91dd-4f46-a591-5c2e74a29b9b	fb33d8fc-37e3-4a9e-be7b-604bcb7a1152	PASS
+btrfs	hard-power-off	activation	fb845996-1330-46a1-8fec-4f742a39b4f4	ee4ed687-6be2-4a95-934e-7a83c5aae4c9	PASS
+ext4	hard-power-off	after-activation	0f08c059-4cb6-42a6-b964-5514a849f957	86459fa3-7d22-4d63-927c-38c01907b8aa	PASS
+btrfs	hard-power-off	after-activation	ee4ed687-6be2-4a95-934e-7a83c5aae4c9	05f30d3d-bb03-4c8b-9a9d-067e97ac6a86	PASS
+xfs	hard-power-off	after-activation	fb33d8fc-37e3-4a9e-be7b-604bcb7a1152	3b9ba052-a0f6-4f56-9c2f-9aaf9c95137e	PASS
+btrfs	hard-power-off	confirmed-write	05f30d3d-bb03-4c8b-9a9d-067e97ac6a86	5e748f43-b4b1-492d-b1c4-34832f26cef8	PASS
+ext4	hard-power-off	confirmed-write	86459fa3-7d22-4d63-927c-38c01907b8aa	c6462e45-ba64-44ca-a3f5-75c1d337ee6e	PASS
+xfs	hard-power-off	confirmed-write	3b9ba052-a0f6-4f56-9c2f-9aaf9c95137e	b861cdd0-3b87-4795-ad96-29ee3367b738	PASS
+ext4	hard-power-off	sqlite-rollback	c6462e45-ba64-44ca-a3f5-75c1d337ee6e	51d95599-6244-4ee4-a852-beb86a7bb355	PASS
+xfs	hard-power-off	sqlite-rollback	b861cdd0-3b87-4795-ad96-29ee3367b738	5983af5d-ba0e-48cf-8a18-99bd3a0c6559	PASS
+btrfs	hard-power-off	sqlite-rollback	5e748f43-b4b1-492d-b1c4-34832f26cef8	44a3a5eb-47e1-4854-b108-94d66ff38e77	PASS
+xfs	hard-power-off	sqlite-wal	5983af5d-ba0e-48cf-8a18-99bd3a0c6559	5410c703-b641-4f11-9a57-7857dd65a8a5	PASS
+ext4	hard-power-off	sqlite-wal	51d95599-6244-4ee4-a852-beb86a7bb355	7cc48048-8838-4956-abc9-26efa33a721c	PASS
+btrfs	hard-power-off	sqlite-wal	44a3a5eb-47e1-4854-b108-94d66ff38e77	8594ec69-a13e-48af-992b-964d9e4cf211	PASS
+xfs	hard-power-off	recovery	5410c703-b641-4f11-9a57-7857dd65a8a5	9c5e6444-83df-4b46-9251-c9ee7d7c3ebd	PASS
+btrfs	hard-power-off	recovery	8594ec69-a13e-48af-992b-964d9e4cf211	daca7e24-6873-47cd-833b-37c6f02e9fb1	PASS
+ext4	hard-power-off	recovery	7cc48048-8838-4956-abc9-26efa33a721c	b234add1-bec4-4003-ad44-d3ee12a174dc	PASS
+```
