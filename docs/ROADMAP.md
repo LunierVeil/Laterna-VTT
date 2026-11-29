@@ -4,6 +4,8 @@
 Здесь зафиксированы зависимости, критерии приёмки и состояние разработки.
 Сверка 27.11.2026 по master `ae098facae40d0b7e346d546909a7b26b072f4b0`
 и [Issues PB-00–PB-26](https://github.com/LunierVeil/Laterna-VTT/issues/68).
+Статус PB-08 актуализирован по [приёмке PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100#pullrequestreview-6103017022)
+и [журналу квалификации](PB08C_QUALIFICATION_EVIDENCE.md).
 **APPROVED** обозначает решение владельца, **AS-IS** — подтверждённую часть
 реализации на указанной ревизии. Сверка истории слияний, кода и спецификаций
 не заменяет повторную функциональную приёмку.
@@ -89,7 +91,7 @@ Checklist, не дублируются здесь как новый релиз. 
 | PB-05 | [#46](https://github.com/LunierVeil/Laterna-VTT/issues/46) | Закрыт · DataHome и безопасное размещение данных ([PB-05](PB05_DATAHOME.md)) |
 | PB-06 | [#47](https://github.com/LunierVeil/Laterna-VTT/issues/47) | Закрыт · ручные проверяемые backup и restore ([PB-06](PB06_BACKUP.md)) |
 | PB-07 | [#48](https://github.com/LunierVeil/Laterna-VTT/issues/48) | Закрыт · автоматические копии и предобновительный снимок ([PB-07](PB07_AUTOMATIC_BACKUP.md), [PR #94](https://github.com/LunierVeil/Laterna-VTT/pull/94)) |
-| PB-08 | [#49](https://github.com/LunierVeil/Laterna-VTT/issues/49) | Открыт · [A/B в master](PB08_ALEMBIC.md), C — проект и PoC в [Draft #100](https://github.com/LunierVeil/Laterna-VTT/pull/100) |
+| PB-08 | [#49](https://github.com/LunierVeil/Laterna-VTT/issues/49) | Реализован и принят · [A/B](PB08_ALEMBIC.md), [Offline Copy Upgrade with Explicit Activation](PB08C_OFFLINE_ACTIVATION.md), Linux и Windows Profile/Portable · [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100) |
 | PB-09 | [#50](https://github.com/LunierVeil/Laterna-VTT/issues/50) | Открыт · [A в master](PB09A_BACKEND_MODULARITY.md), дальнейшее выделение ответственностей впереди |
 | PB-10 | [#51](https://github.com/LunierVeil/Laterna-VTT/issues/51) | Открыт · несколько сохранённых кампаний и доверенный контекст |
 | PB-11 | [#52](https://github.com/LunierVeil/Laterna-VTT/issues/52) | Открыт · жизненный цикл WebSocket при смене кампании |
@@ -247,7 +249,7 @@ UX-аудит вкладки «Главное», HP/КД/характерист�
   индивидуальной разведки, её бюджет и детали сброса.
 - Membership/аккаунты, подготовка неактивной кампании и детали lifecycle
   переключения с завершением операций и авторизованным переподключением.
-- Протокол активации и восстановления PB-08C, включая Windows.
+- PB-08C принят в [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100); история выбора протокола и квалификации сохранена в [спецификации](PB08C_OFFLINE_ACTIVATION.md) и [журнале](PB08C_QUALIFICATION_EVIDENCE.md).
 - Набор пяти паттернов PB-19, права на текстуры, алгоритм и представление результата.
 - Backup interval/retention/encryption/формат, RTO, дисковые пороги и restore UX.
 - DDL/DTO/API, редактор и UI материалов; право игроков писать и version conflicts.
@@ -447,7 +449,7 @@ Beta C; **APPROVED/SHOULD** — согласованная пожелатель�
 | C06 | Вариативные декали, генераторы и хаотичная расстановка | 0.5/0.8, OLD/V5/концепт assets | Ограниченная генерация PB-19 в 0.5; событийные декали в 0.6; расширенная генерация и расстановка в 0.8 | MUST: пять паттернов; DRAFT: развитие | Не реализовано |
 | C07 | Папки персонажей/ассетов, вложенность, поиск, перенос сцен/персонажей между кампаниями | 0.8, OLD/V5 | Ориентир 0.8 | PROPOSED | Полного набора нет; одноуровневые папки сцен уже есть |
 | C08 | Устойчивый DataHome и SQLite вне заменяемого приложения | До Beta, C | Beta C, B | APPROVED/MUST | DataHome PB-05 в master |
-| C09 | Alembic, version preflight и сохранный upgrade Alpha | До Beta, C | Beta C, B; раньше несовместимых изменений A | APPROVED/MUST | PB-08A/B в master; активация, recovery и Windows upgrade PB-08C впереди |
+| C09 | Alembic, version preflight и сохранный upgrade Alpha | До Beta, C | Beta C, B; раньше несовместимых изменений A | APPROVED/MUST | PB-08A/B и PB-08C реализованы; активация, recovery и Windows upgrade приняты в PR #100 |
 | C10 | Проверяемый instance backup/restore: automatic/manual/pre-upgrade | До Beta, C/REV | Beta C, B/E | APPROVED/MUST G3; параметры OPEN | PB-06/07 в master; общий upgrade gate Beta ещё открыт |
 | C11 | Экспорт/импорт отдельной кампании | 0.9 / прежний «backup кампании», OLD/V5/REV | Ориентир 0.9, желательно до 1.0 | APPROVED/SHOULD; формат/UX OPEN | Не реализовано; не заменяет C10 и не блокирует выпуск Beta C |
 | C12 | Практичный модульный монолит FastAPI | До Beta, C | Поэтапно B/C/D | APPROVED/MUST; физические границы уточняются | Выделены сессии и часть поиска кампании в PB-09A; остальное впереди |
