@@ -165,7 +165,7 @@ DataHome.
 существующей веткой явного восстановления, передав `--pause sqlite-rollback
 --resume <PB08C_VM_FIXTURE>`. Она запускает `recover` и проверяет наличие
 подтверждённой строки. В этих испытаниях ручное удаление sidecars не
-выполнялось. Windows production gate остаётся закрытым.
+выполнялось. В этой исторической итерации Windows production gate оставался закрытым.
 
 ### Матрица Windows
 
@@ -455,3 +455,14 @@ xfs	hard-power-off	recovery	5410c703-b641-4f11-9a57-7857dd65a8a5	9c5e6444-83df-4
 btrfs	hard-power-off	recovery	8594ec69-a13e-48af-992b-964d9e4cf211	daca7e24-6873-47cd-833b-37c6f02e9fb1	PASS
 ext4	hard-power-off	recovery	7cc48048-8838-4956-abc9-26efa33a721c	b234add1-bec4-4003-ad44-d3ee12a174dc	PASS
 ```
+
+
+## Снятие статического Windows gate
+
+Реализация PERSIST + EXTRA и платформенная квалификация HEAD
+`949aabc25f5494f90b9e452c78ec8f48e1499c41` получили APPROVED.
+[Независимое review](https://github.com/LunierVeil/Laterna-VTT/pull/100#pullrequestreview-6100217679).
+По разрешению владельца статический gate включён отдельным коммитом.
+Квалификационный harness проверяет открытый gate исходного ZIP.
+Отрицательная проверка закрытого gate сохранена в отдельном дочернем
+процессе Windows smoke. Следующий этап — проверка gate-only diff нового HEAD.

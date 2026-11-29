@@ -121,22 +121,28 @@ backup и снятие checkpoint. При неподтверждённых но�
 PowerShell принимает `-Action Upgrade -Upgrade Status|Prepare|Activate|Cancel|Recover|Rebind`.
 Prepare принимает абсолютные `-AlphaServer` и `-Destination`; Rebind принимает
 `-Destination`. При запуске выбранная активная цель проходит backend admission.
-До доказательства долговечности статический Windows gate закрывает запись.
+Статический Windows gate открыт после независимой приёмки PERSIST + EXTRA
+и платформенной квалификации HEAD `949aabc25f5494f90b9e452c78ec8f48e1499c41`.
+[Независимое review](https://github.com/LunierVeil/Laterna-VTT/pull/100#pullrequestreview-6100217679)
+и [журнал квалификации](PB08C_QUALIFICATION_EVIDENCE.md#квалификация-кандидата-persist).
 Вызовы `MoveFileExW` с write-through и `FlushFileBuffers` являются частью
 кандидатного протокола. Неуспешный барьер завершает операцию без выдачи допуска.
 
 ## Воспроизводимая приёмка
 
-Штатный Windows smoke остаётся обязательным и проверяет запрет Alpha upgrade
-на пакетном кандидате. Для отдельной нативной квалификации запустить
+Штатный Windows smoke остаётся обязательным и проверяет production gate
+пакета, а также отказ закрытого gate в отдельном тестовом процессе.
+Для отдельной нативной квалификации запустить
 `Windows release` с `candidate_ref` равным точному SHA, `publish=false` и
 `pb08c_qualification=true`. Квалификация распаковывает пакет в изолированную
-копию, включает допуск только внутри неё и использует подлинные исходники Alpha.
+копию, проверяет открытый gate без изменения исходников пакета
+и использует подлинные исходники Alpha.
 Квалификация запускает Profile и Portable под временной обычной локальной
 учётной записью. Она проверяет реальный Win32 API, сохранность активной цели
 при замене ZIP, HOLD при последующей потере регистрации и явный rebind после
 восстановления. Ошибки Win32 I/O и заполнения диска внедряются в барьер допуска.
-Production gate остаётся закрытым.
+Открытый production gate сохраняет проверки NTFS, ACL, публикации,
+backup/restore, fences и допуска backend.
 
 Для проверки после reboot и остановки VM нужен постоянный локальный диск гостя
 (Btrfs/ext4/XFS для Linux, фиксированный NTFS для Windows), рабочая копия репозитория

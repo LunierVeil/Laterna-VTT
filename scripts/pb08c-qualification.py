@@ -1,6 +1,6 @@
 """Run PB-08C only in a disposable, synthetic installation.
 
-The Windows candidate gate is enabled only in this script's extracted ZIP.
+The Windows ZIP must already carry the reviewed production gate.
 The release checkout, package input, and real DataHomes are never used as
 sources of data or modified.
 """
@@ -148,9 +148,7 @@ def unpack_windows_candidate(candidate: Path | None, application: Path):
         archive.extractall(application)
     platform = application / "server" / "app" / "cutover_platform.py"
     source = platform.read_text(encoding="utf-8")
-    assert source.count("WINDOWS_UPGRADE_ACCEPTED = False") == 1
-    platform.write_text(source.replace("WINDOWS_UPGRADE_ACCEPTED = False", "WINDOWS_UPGRADE_ACCEPTED = True"),
-                        encoding="utf-8")
+    assert source.count("WINDOWS_UPGRADE_ACCEPTED = True") == 1
 
 
 def sync_fixture(root: Path, server: Path):

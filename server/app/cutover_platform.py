@@ -9,10 +9,10 @@ import sys
 from contextlib import contextmanager
 
 
-# This is a release decision, not a setting the launcher or environment can
-# change. Candidate tests explicitly exercise the NTFS implementation before
-# the physical/VM restart acceptance needed to change this policy.
-WINDOWS_UPGRADE_ACCEPTED = False
+# Release decision after the reviewed NTFS/KVM qualification of PERSIST/EXTRA.
+# The launcher and environment cannot override this policy.
+# Review: PR #100, HEAD 949aabc25f5494f90b9e452c78ec8f48e1499c41.
+WINDOWS_UPGRADE_ACCEPTED = True
 
 
 @cache
