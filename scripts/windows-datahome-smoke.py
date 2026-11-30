@@ -391,7 +391,10 @@ pre_upgrade = r"""
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from app import config, pre_upgrade as gate
+from app import config, pre_upgrade as gate, cutover_platform
+assert cutover_platform.windows_upgrade_allowed()
+# Exercise the closed-gate failure path only in this disposable child process.
+cutover_platform.WINDOWS_UPGRADE_ACCEPTED = False
 
 paths = config.STORAGE_PATHS
 home = Path(paths.data_home)
@@ -416,6 +419,7 @@ for package, settings, mode in (
     (replacement, env, "Profile"),
     (portable, spare_env, "Portable"),
 ):
+    assert "UNREGISTERED" in menu(package, "-Action", "UpgradeStatus", settings=settings)
     upgrade_env = dict(settings)
     if mode == "Portable":
         upgrade_env["LANTERNA_PORTABLE"] = "1"

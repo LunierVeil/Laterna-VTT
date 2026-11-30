@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -133,13 +134,16 @@ async def main() -> int:
         token = r.cookies[SESSION]
         if db_path and db_path.is_file():
             digest = hashlib.sha256(token.encode()).hexdigest()
-            with sqlite3.connect(db_path) as db:
+            with closing(sqlite3.connect(db_path)) as db, db:
+                if os.name == "nt":
+                    assert db.execute("PRAGMA journal_mode=PERSIST").fetchone() == ("persist",)
+                    db.execute("PRAGMA synchronous=EXTRA")
                 db.execute(
                     "UPDATE sessions SET created_at = '2000-01-01 00:00:00.000000' WHERE token_hash = ?",
                     (digest,),
                 )
             assert (await client.get(f"{BASE}/api/me", headers=session_header(r))).json() is None
-            with sqlite3.connect(db_path) as db:
+            with closing(sqlite3.connect(db_path)) as db:
                 left = db.execute("SELECT count(*) FROM sessions WHERE token_hash = ?", (digest,)).fetchone()[0]
             assert left == 0, "просроченная сессия не удалена"
             print("просроченная сессия не пускает и удаляется")

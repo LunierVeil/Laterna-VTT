@@ -237,6 +237,7 @@ def test_mount_rejection_blocks_before_snapshot(storage, tmp_path, monkeypatch):
     paths, schema = storage
     before = snapshot(Path(paths.data_home))
     monkeypatch.setattr(gate.sys, "platform", "win32")
+    monkeypatch.setattr(gate, "windows_upgrade_allowed", lambda: False)
     with pytest.raises(gate.UpgradeBlocked, match="Долговечность"):
         # Exercise the platform gate directly; PB-05 selects OS locks by os.name.
         invoke((paths, schema, tmp_path), never_apply)

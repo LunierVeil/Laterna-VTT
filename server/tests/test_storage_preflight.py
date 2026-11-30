@@ -70,6 +70,26 @@ def test_first_run_then_existing_database_and_assets_preserved(install):
     assert {"lanterna.db", "uploads/map.png", "gm_key.txt"} <= before.keys()
 
 
+def test_file_backed_runtime_syncs_commit_directory(install):
+    assert launch(install).returncode == 0
+    server, _, env = install
+    code = """
+import asyncio
+from app.main import app, lifespan
+from app.db import engine
+
+async def check():
+    async with lifespan(app):
+        async with engine.connect() as conn:
+            assert (await conn.exec_driver_sql("PRAGMA synchronous")).scalar_one() == 3
+
+asyncio.run(check())
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=server, env=env,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("artifact", ["lanterna.db", "gm_key.txt", "uploads", "lanterna.db-wal"])
 def test_legacy_artifacts_block_a_new_home(install, artifact):
     server, home, _ = install
@@ -330,3 +350,26 @@ def test_quiescent_sqlite_compares_windows_file_identity_and_descriptor_changes(
         assert conn.execute("SELECT name FROM sqlite_schema").fetchall() == [("fixture",)]
         inspected = True
     assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize("header", [b"", bytes(28), bytes(28) + b"retained journal pages"])
+def test_cold_persist_journal_is_accepted_without_modification(tmp_path, header):
+    from app.storage_preflight import _require_no_sqlite_sidecars
+
+    database = tmp_path / "lanterna.db"
+    journal = tmp_path / "lanterna.db-journal"
+    journal.write_bytes(header)
+    _require_no_sqlite_sidecars(database)
+    assert journal.read_bytes() == header
+
+
+@pytest.mark.parametrize("header", [b"\0", bytes(27), bytes(27) + b"\1", b"unknown"])
+def test_ambiguous_persist_journal_stays_held(tmp_path, header):
+    from app.storage_preflight import StorageError, _require_no_sqlite_sidecars
+
+    database = tmp_path / "lanterna.db"
+    journal = tmp_path / "lanterna.db-journal"
+    journal.write_bytes(header)
+    with pytest.raises(StorageError):
+        _require_no_sqlite_sidecars(database)
+    assert journal.read_bytes() == header

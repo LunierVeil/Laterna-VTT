@@ -48,7 +48,18 @@ def _writable(path: Path, *, directory: bool = False) -> None:
 
 def _require_no_sqlite_sidecars(database: Path) -> None:
     for suffix in _SQLITE_SIDECARS:
-        if _entry(database.with_name(database.name + suffix), directory=False):
+        sidecar = database.with_name(database.name + suffix)
+        if _entry(sidecar, directory=False):
+            if suffix == "-journal":
+                before = sidecar.lstat()
+                with sidecar.open("rb") as journal:
+                    opened = os.fstat(journal.fileno())
+                    header = journal.read(28)
+                if (_file_stamp(before) == _file_stamp(opened) == _file_stamp(sidecar.lstat())
+                        and before.st_nlink == 1 and header in (b"", bytes(28))):
+                    # SQLite PERSIST invalidates and syncs its header on commit.
+                    # Retain the cold journal. Hot or ambiguous headers stay held.
+                    continue
             raise StorageError(f"У SQLite есть журнал или WAL: {database}. Остановите прежний экземпляр и сохраните данные.")
 
 
