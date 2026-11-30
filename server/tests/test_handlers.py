@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 if "laterna-tests-" not in os.environ.get("DATABASE_URL", ""):
     raise RuntimeError("tests/test_handlers.py запускается через pytest (нужен conftest.py)")
 
-from app import auth, handlers, main
+from app import auth, auth_http, handlers, main
 from app.main import app
 
 GM_KEY = os.environ["LANTERNA_GM_KEY"]  # задаёт conftest.py
@@ -411,9 +411,9 @@ def test_forwarded_for_only_when_trusted(monkeypatch):
     def req(host, xff=None):
         return SimpleNamespace(client=SimpleNamespace(host=host), headers={"x-forwarded-for": xff} if xff else {})
 
-    monkeypatch.setattr(main, "TRUST_PROXY", False)
+    monkeypatch.setattr(auth_http, "TRUST_PROXY", False)
     assert main.client_ip(req("127.0.0.1", "1.2.3.4")) == "127.0.0.1"
-    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    monkeypatch.setattr(auth_http, "TRUST_PROXY", True)
     # Последний адрес дописал прокси; левее - что прислал клиент.
     assert main.client_ip(req("127.0.0.1", "6.6.6.6, 1.2.3.4")) == "1.2.3.4"
     # Не с этой машины - заголовку не верим даже при включённой настройке.
@@ -1180,7 +1180,7 @@ def test_shared_link_registration_limits_and_wrong_campaign(client, gm, sockets,
     from uuid import uuid4
     g,_ = sockets
     link = shared_link(g)
-    monkeypatch.setattr(main,'registration_ip_limiter',LoginLimiter(1,600))
+    monkeypatch.setattr(auth_http,'registration_ip_limiter',LoginLimiter(1,600))
     async def foreign_invitation():
         from app.models import Campaign, Invite
         from datetime import datetime, timedelta, timezone
@@ -1301,7 +1301,7 @@ def test_drag_preview_actual_clients_intermediate_confirm_cancel_reject_and_disc
 
 def test_shared_invite_request_budget_limits_invalid_token_scanning(client, monkeypatch):
     from app.ratelimit import LoginLimiter
-    monkeypatch.setattr(main,'invite_request_limiter',LoginLimiter(1,60))
+    monkeypatch.setattr(auth_http,'invite_request_limiter',LoginLimiter(1,60))
     assert client.post('/api/invite/info',json={'token':'invalid-first'}).status_code==404
     limited=client.post('/api/invite/info',json={'token':'invalid-next'})
     assert limited.status_code==429 and int(limited.headers['retry-after'])>0
