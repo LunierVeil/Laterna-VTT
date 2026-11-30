@@ -19,7 +19,6 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnected
-from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.engine import Connection
@@ -43,7 +42,20 @@ from .config import (
     UPLOAD_DIR,
     WEB_DIST,
 )
-from .ratelimit import LoginLimiter
+from .command_dispatch import create_command_dispatcher
+from .campaign_lookup import get_campaign
+from .auth_http import (
+    client_ip,
+    create_auth_router,
+    invite_request_limiter,
+    ip_limiter,
+    login_limiter,
+    name_limiter,
+    registration_ip_limiter,
+    registration_link_limiter,
+    require_actor,
+    session_actor,
+)
 from .previews import preview_file
 from .db import Base, SessionLocal, engine, get_session, init_db, initialize_file_db
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError, _mob_portrait
@@ -179,35 +191,9 @@ async def ensure_demo_scene() -> None:
         await db.commit()
 
 
-async def get_campaign(db: AsyncSession) -> Campaign:
-    # Кампания пока одна. Когда их станет несколько, она будет приходить
-    # из адреса, а хаб разделится по кампаниям.
-    query = select(Campaign)
-    if config.EXPERIMENTAL_VISIBILITY:
-        query = query.order_by(Campaign.created_at, Campaign.id)
-    return (await db.execute(query.limit(1))).scalar_one()
-
-
 def can_see(actor: Actor, campaign: Campaign, scene_id: str) -> bool:
     """Игрок видит только активную сцену, ГМ - любую."""
     return actor.is_gm or scene_id == campaign.active_scene_id
-
-
-async def session_actor(db: AsyncSession, cookies) -> Actor | None:
-    """Кто это - только по сессии. Ничему, что клиент пишет о себе, не верим."""
-    token = cookies.get(auth.SESSION_COOKIE)
-    if config.EXPERIMENTAL_VISIBILITY:
-        subject = await recipient(db, auth.session_id(token)) if token else None
-        return subject[0] if subject else None
-    user = await auth.session_user(db, token)
-    return auth.actor_of(user, token) if user else None
-
-
-async def require_actor(request: Request, db: AsyncSession) -> Actor:
-    actor = await session_actor(db, request.cookies)
-    if actor is None:
-        raise HTTPException(401, "нужно войти")
-    return actor
 
 
 async def recipient_current(scene_id: str, actor: Actor, message: dict, *, require_scene: bool = False) -> bool:
@@ -628,234 +614,12 @@ async def health() -> dict:
     return {"ok": True}
 
 
-def _set_session(response: Response, token: str) -> None:
-    # httpOnly - скрипт страницы не прочтёт токен, даже если в чат когда-то
-    # пролезет XSS. SameSite=Lax - чужой сайт не отправит от имени игрока
-    # ни POST, ни websocket. Secure не ставим: локально всё по http.
-    response.set_cookie(
-        auth.SESSION_COOKIE, token, httponly=True, samesite="lax",
-        max_age=auth.SESSION_MAX_AGE, path="/",
-    )
-
-
-class LoginBody(BaseModel):
-    name: str = ""
-    password: str = ""
-
-
-class InviteBody(BaseModel):
-    token: str
-    mode: str = "auto"
-    name: str | None = None
-    password: str = ""
-
-
-class GmLoginBody(BaseModel):
-    key: str
-    name: str | None = None
-    password: str | None = None
-
-
-@app.get("/api/me")
-async def me(request: Request, db: AsyncSession = Depends(get_session)) -> dict | None:
-    # Без сессии - 200 и null, а не 401: это обычный ответ "не вошёл",
-    # и каждый заход на экран входа не должен краснеть ошибкой в консоли.
-    actor = await session_actor(db, request.cookies)
-    return {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm} if actor else None
-
-
-# Неудачные входы: по паре адрес+имя (подбор пароля к одному игроку), по
-# имени с любого адреса и по адресу (перебор разных имён) - кроме loopback.
-# Ключ ГМ - как имя "ключ ГМ".
-login_limiter = LoginLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW)
-ip_limiter = LoginLimiter(LOGIN_MAX_FAILURES_PER_IP, LOGIN_WINDOW)
-name_limiter = LoginLimiter(LOGIN_MAX_FAILURES_PER_NAME, LOGIN_NAME_WINDOW)
-invite_request_limiter = LoginLimiter(120, 60)
-registration_ip_limiter = LoginLimiter(20, 600)
-registration_link_limiter = LoginLimiter(40, 600)
-
-
-def _invite_request_limit(request: Request) -> None:
-    key = client_ip(request)
-    wait = invite_request_limiter.retry_after(key)
-    if wait:
-        raise HTTPException(429, "слишком много запросов приглашения", headers={"Retry-After": str(wait)})
-    invite_request_limiter.fail(key)
-
-
-def _is_loopback(ip: str) -> bool:
-    """127.0.0.1 и ::1 - не один человек, а все, кто пришёл через Porthole
-    или туннель без X-Forwarded-For. Счётчик по такому адресу заблокировал
-    бы весь стол из-за одного игрока, ошибшегося паролем."""
-    try:
-        return ipaddress.ip_address(ip).is_loopback
-    except ValueError:
-        return False
-
-
-def client_ip(request: Request) -> str:
-    """Адрес клиента. За туннелем все приходят с 127.0.0.1, настоящий адрес -
-    в X-Forwarded-For; верим ему, только если это включено (TRUST_PROXY) и
-    запрос пришёл с этой же машины. Берём последний адрес: его дописал наш
-    прокси, всё левее мог прислать сам клиент."""
-    host = request.client.host if request.client else "?"
-    if TRUST_PROXY and host in ("127.0.0.1", "::1"):
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
-        if forwarded:
-            return forwarded
-    return host
-
-
-def _check_login_limit(ip: str, who: str) -> None:
-    waits = [login_limiter.retry_after(f"{ip}|{who}"), name_limiter.retry_after(who)]
-    if not _is_loopback(ip):
-        waits.append(ip_limiter.retry_after(ip))
-    wait = max(w or 0 for w in waits)
-    if wait:
-        minutes = max(1, round(wait / 60))
-        raise HTTPException(
-            429, f"слишком много неудачных попыток - подожди {minutes} мин", headers={"Retry-After": str(wait)}
-        )
-
-
-def _login_failed(ip: str, who: str) -> None:
-    login_limiter.fail(f"{ip}|{who}")
-    name_limiter.fail(who)
-    if not _is_loopback(ip):
-        ip_limiter.fail(ip)
-
-
-@app.post("/api/login")
-async def login(
-    body: LoginBody, request: Request, response: Response, db: AsyncSession = Depends(get_session)
-) -> dict:
-    ip, who = client_ip(request), body.name.strip().casefold()
-    # До проверки пароля: argon2 дорогой, перебор не должен его гонять.
-    _check_login_limit(ip, who)
-    campaign = await get_campaign(db)
-    user = await auth.find_user(db, campaign, body.name.strip())
-    # Один ответ на "нет такого" и "неверный пароль": иначе вход
-    # подсказывал бы, какие имена существуют.
-    if not await auth.verify_password(user.password_hash if user else None, body.password):
-        _login_failed(ip, who)
-        raise HTTPException(401, "неверное имя или пароль")
-    login_limiter.reset(f"{ip}|{who}")
-    _set_session(response, await auth.create_session(db, user))
-    await db.commit()
-    return user.to_dict()
-
-
-@app.post("/api/gm/login")
-async def gm_login(
-    body: GmLoginBody, request: Request, response: Response, db: AsyncSession = Depends(get_session)
-) -> dict:
-    """Вход мастера по ключу. Первый раз - заодно создать его аккаунт.
-
-    Потом ключ - запасной вход, если пароль забыт: кто знает ключ, тот и
-    так владеет сервером.
-    """
-    ip = client_ip(request)
-    _check_login_limit(ip, "ключ ГМ")
-    if not is_gm_key(body.key):
-        _login_failed(ip, "ключ ГМ")
-        raise HTTPException(403, "ключ ГМ не подошёл")
-    login_limiter.reset(f"{ip}|ключ ГМ")
-    async with hub.lock("campaign"):
-        campaign = await get_campaign(db)
-        gm = (
-            await db.execute(select(User).where(User.campaign_id == campaign.id, User.is_gm).limit(1))
-        ).scalar_one_or_none()
-        if gm is None:
-            if body.name is None or body.password is None:
-                return {"needs_setup": True}
-            try:
-                gm = await auth.create_user(db, campaign, body.name, body.password, is_gm=True)
-            except auth.AuthError as exc:
-                raise HTTPException(400, str(exc))
-        _set_session(response, await auth.create_session(db, gm))
-        await db.commit()
-    return gm.to_dict()
-
-
-@app.post("/api/invite/info")
-async def invite_info(body: InviteBody, request: Request, db: AsyncSession = Depends(get_session)) -> dict:
-    """Что за приглашение: новый игрок или сброс пароля (и чей)."""
-    _invite_request_limit(request)
-    invite = await auth.find_invite(db, body.token)
-    await db.commit()  # просроченное find_invite удаляет
-    if invite is None:
-        raise HTTPException(404, "приглашение не найдено или истекло")
-    if invite.reusable:
-        user = await auth.session_user(db, request.cookies.get(auth.SESSION_COOKIE))
-        return {"kind": "shared", "paused": bool(invite.paused), "signed_in": user.to_dict() if user and not user.is_gm and user.campaign_id == invite.campaign_id else None}
-    if invite.user_id:
-        user = await db.get(User, invite.user_id)
-        return {"kind": "reset", "name": user.name if user else None}
-    return {"kind": "join"}
-
-
-@app.post("/api/invite/accept")
-async def invite_accept(
-    body: InviteBody, response: Response, request: Request, db: AsyncSession = Depends(get_session)
-) -> dict:
-    _invite_request_limit(request)
-    async with hub.lock("campaign"):
-        campaign = await get_campaign(db)
-        invite = await auth.find_invite(db, body.token)
-        if invite is None or invite.campaign_id != campaign.id:
-            await db.commit()
-            raise HTTPException(404, "приглашение не найдено или истекло")
-        try:
-            if invite.reusable:
-                if body.mode == "continue":
-                    user = await auth.session_user(db, request.cookies.get(auth.SESSION_COOKIE))
-                    if user is None or user.is_gm or user.campaign_id != campaign.id:
-                        raise HTTPException(401, "нужно войти как игрок")
-                else:
-                    who = auth.clean_name(body.name)
-                    ip, limit_name = client_ip(request), who.casefold()
-                    _check_login_limit(ip, limit_name)
-                    user = await auth.find_user(db, campaign, who)
-                    if user is not None or body.mode == "login":
-                        valid = await auth.verify_password(user.password_hash if user else None, body.password)
-                        if not valid or user is None or user.is_gm:
-                            _login_failed(ip, limit_name)
-                            raise HTTPException(401, "неверное имя или пароль игрока")
-                        login_limiter.reset(f"{ip}|{limit_name}")
-                    else:
-                        if invite.paused:
-                            raise HTTPException(403, "приём новых игроков временно отключён")
-                        wait = registration_ip_limiter.retry_after(ip) or registration_link_limiter.retry_after(invite.token_hash)
-                        if wait:
-                            raise HTTPException(429, "слишком много новых регистраций", headers={"Retry-After": str(wait)})
-                        registration_ip_limiter.fail(ip)
-                        registration_link_limiter.fail(invite.token_hash)
-                        user = await auth.create_user(db, campaign, who, body.password, is_gm=False)
-            else:
-                user = await auth.accept_invite(db, campaign, invite, body.name, body.password)
-        except auth.AuthError as exc:
-            raise HTTPException(400, str(exc))
-        _set_session(response, await auth.create_session(db, user))
-        await db.commit()
-        # Сброс пароля: открытые сокеты со старыми сессиями - выгнать.
-        # Новый игрок: мастеру - обновлённый список.
-        if invite.user_id:
-            await kick_user(user.id)
-        await publish_campaign(db, campaign)
-    return user.to_dict()
-
-
-@app.post("/api/logout")
-async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> dict:
-    token = request.cookies.get(auth.SESSION_COOKIE)
-    await auth.drop_session(db, token)
-    await db.commit()
-    response.delete_cookie(auth.SESSION_COOKIE, path="/")
-    # Вкладки с этой же сессией (тот же браузер) - на экран входа. Другие
-    # входы игрока (телефон, второй компьютер) не трогаем.
-    if token:
-        await kick(lambda actor: actor.session == auth.session_id(token))
-    return {"ok": True}
+app.include_router(create_auth_router(
+    hub=hub,
+    publish_campaign=lambda db, campaign: publish_campaign(db, campaign),
+    kick_user=lambda user_id: kick_user(user_id),
+    kick=lambda match: kick(match),
+))
 
 
 @app.get("/api/campaign")
@@ -1023,141 +787,6 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
         await hub.broadcast_all(protocol.presence(hub.users()))
 
 
-async def handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
-    if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
-        await websocket.close(code=4401)
-        raise WebSocketDisconnect(code=4401)
-    try:
-        command = protocol.Command.model_validate_json(raw)
-    except ValidationError:
-        await hub.send(websocket, protocol.error("битая команда"))
-        return
-
-    if command.name == "scene.visuals":
-        if not config.EXPERIMENTAL_VISIBILITY or not actor.is_gm:
-            await hub.send(websocket, protocol.error("свет доступен только ГМ в экспериментальном режиме", command.id))
-            return
-        async with hub.lock(scene_id):
-            if not await recipient_current(scene_id, actor, {}):
-                await websocket.close(code=4401)
-                raise WebSocketDisconnect(code=4401)
-            async with projection_session() as db:
-                scene = await db.get(Scene, scene_id)
-                if scene is None:
-                    return
-                try:
-                    if 'settings' not in command.payload:
-                        raise CommandError('укажи настройки света или явный null')
-                    visual_lighting.configure(scene, command.payload.get('settings'))
-                except CommandError as exc:
-                    await hub.send(websocket, protocol.error(str(exc), command.id))
-                    return
-            await hub.send(websocket, protocol.reply('scene.visuals', {}, command.id))
-            for sid, peer, viewer in hub.connections():
-                if sid != scene_id:
-                    continue
-                async with projection_session() as db:
-                    snap = await scene_snapshot(db, scene_id, viewer)
-                if snap is not None:
-                    await hub.send(peer, protocol.snapshot(snap['seq'], snap, {
-                        'id': viewer.id, 'name': viewer.name, 'is_gm': viewer.is_gm}))
-        return
-
-    if command.name in ("token.preview", "token.preview.end"):
-        if not any(sid == scene_id and ws is websocket for sid, ws, _ in hub.connections()):
-            return
-        if command.name == "token.preview" and not previews.allowed(websocket):
-            return
-        async with hub.lock(scene_id):
-            if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
-                await websocket.close(code=4401)
-                raise WebSocketDisconnect(code=4401)
-            async with SessionLocal() as db:
-                scene = await db.get(Scene, scene_id)
-                campaign = await get_campaign(db)
-                if scene is None or not can_see(actor, campaign, scene_id):
-                    return
-                try:
-                    await previews.handle(db, scene, actor, websocket, command.payload, command.name.endswith(".end"))
-                except CommandError as exc:
-                    await hub.send(websocket, protocol.error(str(exc), command.id))
-        return
-
-    if command.name in CAMPAIGN_HANDLERS:
-        await handle_campaign(websocket, actor, command)
-        return
-
-    if command.name in EPHEMERAL:
-        # Пинг и подобное: проверить и разослать, состояние сцены не трогаем.
-        async with SessionLocal() as db:
-            scene = await db.get(Scene, scene_id)
-        if scene is None:
-            return
-        try:
-            message = EPHEMERAL[command.name](scene, actor, command.payload)
-        except CommandError as exc:
-            await hub.send(websocket, protocol.error(str(exc), command.id))
-            return
-        if message is not None:
-            await hub.broadcast(scene_id, message)
-        return
-
-    handler = HANDLERS.get(command.name)
-    if handler is None:
-        await hub.send(websocket, protocol.error(f"неизвестная команда {command.name}", command.id))
-        return
-
-    # Все команды одной сцены применяются строго по очереди.
-    async with hub.lock(scene_id):
-        # The LOS workload can delay admission: the pre-lock check is no lease.
-        if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
-            await websocket.close(code=4401)
-            raise WebSocketDisconnect(code=4401)
-        async with SessionLocal() as db:
-            scene = await db.get(Scene, scene_id)
-            if scene is None:
-                await hub.send(websocket, protocol.error("сцена не найдена", command.id))
-                return
-            try:
-                if config.EXPERIMENTAL_VISIBILITY and not await command_target_visible(db, scene, actor, command.name, command.payload):
-                    raise CommandError("объект недоступен")
-                name, payload = await handler(db, scene, actor, command.payload)
-                if not await attachment_allowed(actor, name, payload):
-                    raise CommandError("изображение недоступно")
-                scene.seq += 1
-                seq = scene.seq
-                await db.commit()
-            except CommandError as exc:
-                await db.rollback()
-                if command.name == "token.move":
-                    await previews.clear_token(scene_id, command.payload.get("id"), websocket)
-                await hub.send(websocket, protocol.error(str(exc), command.id))
-                return
-            except Exception:
-                # Ошибка в одной команде не должна рвать сокет: raise вывел бы
-                # из цикла приёма, и игрок потерял бы соединение. В лог - и дальше.
-                await db.rollback()
-                log.exception("команда %s упала", command.name)
-                await hub.send(websocket, protocol.error("внутренняя ошибка", command.id))
-                return
-
-        async with SessionLocal() as db:
-            if config.EXPERIMENTAL_VISIBILITY:
-                with anyio.CancelScope(shield=True):
-                    await prepare_token_views(db, payload, scene_id)
-            else:
-                await prepare_token_views(db, payload, scene_id)
-        hidden = payload.pop(HIDDEN, None)
-        if name in ("token.moved", "token.updated", "token.removed"):
-            await previews.clear_token(scene_id, payload.get("id") or payload.get("token", {}).get("id"))
-        elif name in ("fog.updated", "scene.updated") or (config.EXPERIMENTAL_VISIBILITY and name.startswith('wall.')):
-            await previews.clear_scene(scene_id)
-        await publish_scene_event(scene_id, name, seq, payload, hidden, command.id)
-        if name == "scene.updated" and ("name" in command.payload or "background_url" in command.payload):
-            async with SessionLocal() as db:
-                await publish_campaign(db, await get_campaign(db))
-
-
 async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
     if not config.EXPERIMENTAL_VISIBILITY:
         await hub.broadcast_each(scene_id, lambda actor: event_for(actor, name, seq, payload, hidden, cmd_id))
@@ -1209,45 +838,6 @@ async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
             await hub.send(ws, protocol.snapshot(seq, snap, you))
 
 
-async def handle_campaign(websocket: WebSocket, actor: Actor, command: protocol.Command) -> None:
-    """Чат и список сцен: общие на кампанию, мимо seq сцены."""
-    handler = CAMPAIGN_HANDLERS[command.name]
-    async with hub.lock("campaign"):
-        async with SessionLocal() as db:
-            campaign = await get_campaign(db)
-            try:
-                name, payload = await handler(db, campaign, actor, command.payload)
-                if not await attachment_allowed(actor, name, payload):
-                    raise CommandError("изображение недоступно")
-                await db.commit()
-            except CommandError as exc:
-                await db.rollback()
-                await hub.send(websocket, protocol.error(str(exc), command.id))
-                return
-            except Exception:
-                # Как и в командах сцены: в лог, сокет живёт дальше.
-                await db.rollback()
-                log.exception("команда %s упала", command.name)
-                await hub.send(websocket, protocol.error("внутренняя ошибка", command.id))
-                return
-
-            if name == "chat.said":
-                message = payload["message"]
-                await hub.broadcast_all_each(lambda a: protocol.chat(message_for(message, a)))
-                return
-            if name.startswith("character."):
-                if name == "character.created":
-                    await hub.send(websocket, protocol.reply(name, payload, command.id))
-                await publish_character(name, payload, command.name != "character.update" or "portrait" in command.payload.get("set", {}))
-                return
-            if name == "scene.deleted":
-                visual_lighting.forget(command.payload.get("id"))
-            if name in ("scene.activated", "scene.deleted"):
-                await previews.clear_scene()
-            await hub.send(websocket, protocol.reply(name, payload, command.id))
-            await publish_campaign(db, campaign)
-
-
 async def publish_character(name: str, payload: dict, refresh_tokens: bool = True) -> None:
     """Лист - только владельцу и мастерам. Остальным не уходит ни байта."""
     if name == "character.deleted":
@@ -1279,6 +869,21 @@ async def kick(match) -> None:
                 await ws.close(code=4401)
             except Exception:
                 pass
+
+
+# Application wiring supplies projections without a command → main import.
+handle_raw, handle_campaign = create_command_dispatcher(
+    hub=hub,
+    previews=previews,
+    can_see=can_see,
+    recipient_current=lambda scene_id, actor, message: recipient_current(scene_id, actor, message),
+    scene_snapshot=lambda db, scene_id, actor: scene_snapshot(db, scene_id, actor),
+    prepare_token_views=prepare_token_views,
+    publish_scene_event=publish_scene_event,
+    publish_campaign=publish_campaign,
+    publish_character=publish_character,
+    message_for=message_for,
+)
 
 
 # Монтируется последним, чтобы не перекрыть маршруты выше.

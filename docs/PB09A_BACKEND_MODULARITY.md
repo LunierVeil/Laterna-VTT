@@ -3,7 +3,7 @@
 [PB-09 / #50](https://github.com/LunierVeil/Laterna-VTT/issues/50) · Срез master
 `04e0780f7c473b213b98dc6506e4c4236421e63b`
 
-## Зависимости и ответственность
+## Исходные зависимости и ответственность PB-09A
 
 | Граница | Точки входа и зависимости | Ответственность |
 | --- | --- | --- |
@@ -34,7 +34,7 @@
 входа и повторный snapshot. Существующие тесты команд и проекции покрывают
 `seq`, `cmd_id`, права ГМ и игроков, видимость и `dnd5e`/`mob`.
 
-## Интеграция после PB-08
+## Согласованный план интеграции после PB-08
 
 1. После завершения работы с `main.py` сверить мастер с итоговым PB-08 и проверить
    совместимость `Campaign`, `User`, `AuthSession` и вызывающего
@@ -59,3 +59,57 @@
 5. Многокампанийный контекст остаётся отдельной работой PB-10. Хранилище и
    lifespan принадлежат PB-08, а переход к новому AccessPolicy и другие
    продуктовые изменения требуют своих задач.
+
+## Завершение PB-09
+
+Основание реализации — master `1ca9489c92699c92bc895c2527ea9ab96b12826a`
+после завершения PB-08. Состояние — реализовано, ожидает независимого review.
+Исторический срез PB-09A и исходный порядок интеграции выше сохранены.
+
+| Граница | Реализация | Владение операциями |
+| --- | --- | --- |
+| Campaign lookup | `campaign_lookup.get_campaign`, совместимый импорт `main.get_campaign` | Legacy сохраняет `LIMIT 1` без сортировки и `scalar_one()`. Experimental использует общий порядок `created_at, id`, подзапрос получателя остаётся некоррелированным. |
+| Auth/session HTTP | `auth_http.create_auth_router`, существующие `auth`, `sessions`, `roles`, `ratelimit` | Один набор limiter-экземпляров, те же Pydantic-модели, cookie и HTTP-ошибки. Router получает hub и callbacks публикации/закрытия от приложения. |
+| Объекты сцены | `scene_objects` | Токены, стены, двери и настройки сцены, включая существующие права, видимость и HP экземпляров mob. |
+| Каталог сцен | `scene_catalog` | Папки, порядок, создание, переименование, активация и удаление сцен в текущей единственной кампании. |
+| Бой и туман | `scene_combat`, `scene_fog` | Прежние операции инициативы и тумана. История undo остаётся единственным существующим словарём процесса. |
+| Общие проверки команд | `command_support` | Перенесённые валидаторы, единый `CommandError`, метки видимости и helpers NPC. |
+| Диспетчер | `command_dispatch.create_command_dispatcher` | Сохранённые тела `handle_raw` и `handle_campaign` управляют авторизацией, locks, commit/rollback, seq и публикацией. |
+| Wiring и проекции | `main` | Регистрация router, передача callbacks, WS handshake, snapshot → campaign → join, DTO и публикация получателям. |
+
+`handlers.HANDLERS`, `CAMPAIGN_HANDLERS` и `EPHEMERAL` сохраняют все ключи
+и имена обработчиков. Перенесённые функции и `CommandError` доступны через
+прежний модуль. `main.session_actor`, `require_actor`, `client_ip` и limiter
+экземпляры сохраняют совместимые импорты. Тестовые подмены конфигурации и limiter
+теперь выполняются у владельца `auth_http`. Их assertions сохранены.
+
+Прикладные операции используют переданную `AsyncSession` и возвращают прежние
+имена событий и payload. Router сохраняет порядок revoke → commit →
+уведомление/закрытие сокетов. Диспетчер сохраняет lock → commit → publish,
+`seq/cmd_id/base_seq`, ошибки, preview вне seq и reconnect.
+Callbacks связывают существующие функции приложения без импорта `main`
+из выделенных модулей. Новое разделяемое состояние отсутствует.
+
+### Проверки критериев Issue #50
+
+| Критерий | Подтверждение |
+| --- | --- |
+| Исходное поведение master | До переноса полный backend дал 1123 passed, 2 skipped. |
+| OpenAPI, REST/WS маршруты и реестры команд | `test_backend_contracts.py` фиксирует fingerprints исходного master. При включённом FastAPI router сравниваются эффективные маршруты с тем же ожидаемым fingerprint. |
+| Campaign lookup и legacy/experimental sessions | `test_auth_session_boundary.py`, `test_backend_contracts.py` — 7 passed после первого переноса. |
+| Cookie, роли, rate limiting, logout/revoke | Те же characterization и `test_handlers.py` — 70 passed после HTTP-переноса. |
+| Команды сцен, D&D 5e/mob, стены, бой, FoW | `test_handlers.py`, `test_pb00_baseline.py`, `test_scene_sight.py`, реестры — 116 passed после переноса прикладных команд. |
+| WS/media, projection, reconnect, отзыв и commit/publish | `test_handlers.py`, `test_auth_session_boundary.py`, `test_gameplay_projection.py`, `test_pb02_projection.py`, `test_drag_preview.py`, реестры — 121 passed после переноса диспетчера. |
+| Полная регрессия | `python -m pytest server/tests -q -n 4 --dist loadfile` — 1126 passed, 2 skipped. |
+| Служебные проверки | `python -m unittest discover -s scripts/tests` — 58 passed. |
+
+Ожидаемые fingerprints OpenAPI и реестров получены до переноса на исходном master.
+Структурное сравнение AST подтвердило сохранение 82 тел handlers/helpers,
+обоих диспетчеров, шести auth endpoints, lifespan, seed и WS entrypoint.
+Для перенесённых внутрь router endpoints учитывались только изменение
+декоратора регистрации и отступ docstring.
+
+Схема, Alembic, DataHome, backup/restore, PB-08C и игровые persisted-контракты
+сохраняют реализацию исходного master. Проверки PB-08 входят в полный backend.
+Повтор VM-квалификации для этой data-neutral задачи не требуется.
+PB-10 и новые правила доступа ожидают отдельных заданий.
