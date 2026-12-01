@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { SceneSocket } from "../../shared/api/scene-socket";
+import { campaignContext } from "../../shared/api/campaign-context";
 import type { Message, Scene, UserInfo } from "../../shared/api/protocol";
 import type { SceneStage } from "../../widgets/scene-canvas/lib/stage";
 import { useUi, selectSessionEpoch } from "../../state/public";
@@ -63,7 +64,8 @@ export function connectScene({
     // Invalid immediately at setMe/reset, even before React cleans up this effect.
     if (!isActive()) return;
     if (msg.type === "snapshot") {
-      if (msg.you) ui.setMe(msg.you);
+      const ctx = campaignContext();
+      if (msg.you) ui.setMe(ctx ? {...msg.you, campaign_id:ctx.campaign_id, generation:ctx.generation} : msg.you);
       if (!current()) return;
       ui.setConnected(true);
       ui.setMessages(msg.scene.messages);

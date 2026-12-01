@@ -10,6 +10,8 @@ from pydantic import ValidationError
 
 from . import config, protocol, visual_lighting
 from .campaign_lookup import get_campaign
+from .campaign_context import current, scene_links_valid
+from .campaign_lifecycle import nested, operation, commit, scene_lock
 from .db import SessionLocal
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError
 from .hub import Hub
@@ -26,8 +28,8 @@ def create_command_dispatcher(
     publish_scene_event, publish_campaign, publish_character, message_for,
 ):
     """Bind application projections and transport effects at composition time."""
-    async def handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
-        if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
+    async def _handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
+        if not await recipient_current(scene_id, actor, {}):
             await websocket.close(code=4401)
             raise WebSocketDisconnect(code=4401)
         try:
@@ -40,7 +42,7 @@ def create_command_dispatcher(
             if not config.EXPERIMENTAL_VISIBILITY or not actor.is_gm:
                 await hub.send(websocket, protocol.error("свет доступен только ГМ в экспериментальном режиме", command.id))
                 return
-            async with hub.lock(scene_id):
+            async with scene_lock(scene_id):
                 if not await recipient_current(scene_id, actor, {}):
                     await websocket.close(code=4401)
                     raise WebSocketDisconnect(code=4401)
@@ -71,8 +73,8 @@ def create_command_dispatcher(
                 return
             if command.name == "token.preview" and not previews.allowed(websocket):
                 return
-            async with hub.lock(scene_id):
-                if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
+            async with scene_lock(scene_id):
+                if not await recipient_current(scene_id, actor, {}):
                     await websocket.close(code=4401)
                     raise WebSocketDisconnect(code=4401)
                 async with SessionLocal() as db:
@@ -111,9 +113,9 @@ def create_command_dispatcher(
             return
 
         # Все команды одной сцены применяются строго по очереди.
-        async with hub.lock(scene_id):
+        async with scene_lock(scene_id):
             # The LOS workload can delay admission: the pre-lock check is no lease.
-            if config.EXPERIMENTAL_VISIBILITY and not await recipient_current(scene_id, actor, {}):
+            if not await recipient_current(scene_id, actor, {}):
                 await websocket.close(code=4401)
                 raise WebSocketDisconnect(code=4401)
             async with SessionLocal() as db:
@@ -124,12 +126,18 @@ def create_command_dispatcher(
                 try:
                     if config.EXPERIMENTAL_VISIBILITY and not await command_target_visible(db, scene, actor, command.name, command.payload):
                         raise CommandError("объект недоступен")
+                    if scene.campaign_id != actor.campaign_id or not await scene_links_valid(db, scene):
+                        raise CommandError("сцена недоступна")
                     name, payload = await handler(db, scene, actor, command.payload)
                     if not await attachment_allowed(actor, name, payload):
                         raise CommandError("изображение недоступно")
+                    if not await current(db, actor, scene_id=scene_id):
+                        raise CommandError("сессия больше не действует")
                     scene.seq += 1
                     seq = scene.seq
-                    await db.commit()
+                    if not await current(db, actor):
+                        raise CommandError("сессия больше не действует")
+                    await commit(db)
                 except CommandError as exc:
                     await db.rollback()
                     if command.name == "token.move":
@@ -163,14 +171,18 @@ def create_command_dispatcher(
     async def handle_campaign(websocket: WebSocket, actor: Actor, command: protocol.Command) -> None:
         """Чат и список сцен: общие на кампанию, мимо seq сцены."""
         handler = CAMPAIGN_HANDLERS[command.name]
-        async with hub.lock("campaign"):
+        async with nested():
             async with SessionLocal() as db:
                 campaign = await get_campaign(db)
                 try:
+                    if not await current(db, actor):
+                        raise CommandError("сессия больше не действует")
                     name, payload = await handler(db, campaign, actor, command.payload)
                     if not await attachment_allowed(actor, name, payload):
                         raise CommandError("изображение недоступно")
-                    await db.commit()
+                    if not await current(db, actor):
+                        raise CommandError("сессия больше не действует")
+                    await commit(db)
                 except CommandError as exc:
                     await db.rollback()
                     await hub.send(websocket, protocol.error(str(exc), command.id))
@@ -197,5 +209,15 @@ def create_command_dispatcher(
                     await previews.clear_scene()
                 await hub.send(websocket, protocol.reply(name, payload, command.id))
                 await publish_campaign(db, campaign)
+
+    async def handle_raw(websocket, scene_id, actor, raw):
+        async with operation():
+            async with SessionLocal() as db:
+                allowed = await current(db, actor, scene_id=scene_id)
+            if not allowed:
+                await websocket.send_json({"type": "auth_required"})
+                await websocket.close(code=4401)
+                raise WebSocketDisconnect(code=4401)
+            await _handle_raw(websocket, scene_id, actor, raw)
 
     return handle_raw, handle_campaign

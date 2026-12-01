@@ -19,7 +19,7 @@ from app.data_home import resolve_storage
 from app.instance_restore import restore_backup
 from app.storage_lock import own_storage
 from app.storage_preflight import StorageError
-from .test_instance_backup import storage  # noqa: F401
+from .test_instance_backup import current_storage as storage  # noqa: F401
 from .test_storage_preflight import install  # noqa: F401
 
 Disk = namedtuple("Disk", "total used free")
@@ -250,7 +250,7 @@ def test_real_lifespan_automatic_backup_shares_manual_slot_and_allows_http_ws(in
 import json, os, sys
 from pathlib import Path
 from threading import Event
-from fastapi.testclient import TestClient
+from tests.http_client import ContextClient as TestClient
 from app import automatic_backup as auto, instance_backup as core, main
 from app.instance_restore import restore_backup
 
@@ -503,6 +503,7 @@ def test_incompatible_registered_copy_cannot_replace_last_compatible_survivor(se
     incompatible, bad_manifest = create(series, 2000)
     database = incompatible / "lanterna.db"
     with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("DROP TABLE alembic_version")
         conn.execute("CREATE TABLE alembic_version ( version_num VARCHAR(32) NOT NULL, "
                      "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num) )")
         conn.execute("INSERT INTO alembic_version VALUES ('future_revision')")

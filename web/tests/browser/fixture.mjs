@@ -15,6 +15,7 @@ const httpHost = process.env.LATERNA_HTTP_HOST || '127.0.0.1';
 export let browser, server, vite, dir, base, api, gm, player, sceneId, control;
 let fixtureRoot;
 let key;
+const python = process.env.LATERNA_TEST_PYTHON || resolve(root, 'server/.venv/bin/python');
 export function setSceneId(id) { sceneId = id; }
 export const errors = [];
 let serverLog = "", viteLog = "";
@@ -32,7 +33,8 @@ export async function ready(url) { await until(async () => { try { return (await
 export async function probe(page, sid) {
   await page.evaluate(async sid => {
     window.probe?.close(); window.delivered = [];
-    const ws = window.probe = new WebSocket(`ws://${location.host}/ws/scene/${sid}`);
+    const ctx = await (await fetch('/api/bootstrap', {cache:'no-store'})).json();
+    const ws = window.probe = new WebSocket(`ws://${location.host}/ws/scene/${sid}?campaign_id=${encodeURIComponent(ctx.campaign_id)}&generation=${ctx.generation}`);
     ws.onmessage = e => window.delivered.push(JSON.parse(e.data));
     await new Promise((r, reject) => { ws.onopen = r; ws.onerror = reject; });
   }, sid);
@@ -53,7 +55,10 @@ export async function pageFor(context, options = {}) {
   if(options.trackSockets)await p.addInitScript(()=>{const Native=window.WebSocket;window.sceneSockets=[];window.WebSocket=class extends Native {constructor(...args){super(...args);if(String(args[0]).includes('/ws/scene/'))window.sceneSockets.push(this);}};});
   p.received=capture(p); p.setDefaultTimeout(8000); p.on('pageerror', e => errors.push(e.message));
   if(options.observeLifecycle)p.on('pageerror',error=>console.error('Scene lifecycle page error',error.stack));
-  if(sceneId && !options.preserveSavedScene) await p.addInitScript(id=>localStorage.setItem('lanterna.gmScene',id),sceneId);
+  if(sceneId && !options.preserveSavedScene) {
+    const ctx = await (await context.request.get(`${api}/api/bootstrap`)).json();
+    await p.addInitScript(({id,cid})=>localStorage.setItem(`lanterna.gmScene:${cid}`,id),{id:sceneId,cid:ctx.campaign_id});
+  }
   await p.route('**/src/main.tsx', async route => {
     const response = await route.fetch();
     const source = await response.text();
@@ -133,13 +138,33 @@ before(async () => {
   const serverEnv = {...process.env};
   delete serverEnv.LANTERNA_DATA_HOME;
   delete serverEnv.LANTERNA_PORTABLE;
-  server = spawn(resolve(root, 'server/.venv/bin/uvicorn'), ['app.main:app','--host',httpHost,'--port',String(apiPort),'--no-proxy-headers'], {
+  server = spawn(python, ['-m','uvicorn','app.main:app','--host',httpHost,'--port',String(apiPort),'--no-proxy-headers'], {
     cwd: resolve(root,'server'), env: {...serverEnv, DATABASE_URL:`sqlite+aiosqlite:///${dir}/test.db`, UPLOAD_DIR:resolve(dir,'uploads'), GM_KEY_FILE:resolve(dir,'key'), LANTERNA_GM_KEY:key, FRONTEND_URL:base}, stdio: ['ignore','pipe','pipe']});
   server.stderr.on('data', x => serverLog += x); server.stdout.on('data', x => serverLog += x);
   vite = spawn(process.execPath, [resolve(web,'node_modules/vite/bin/vite.js'),'--host',httpHost,'--port',String(webPort),'--strictPort'], {cwd:web,env:{...process.env,VITE_API_TARGET:api},stdio:['ignore','pipe','pipe']});
   vite.stdout.on('data', x => viteLog += x); vite.stderr.on('data', x => viteLog += x);
   await ready(`${api}/api/health`); await ready(base);
   browser = await chromium.launch({headless:true, ...(process.env.LATERNA_HTTP_HOST && process.env.HTTP_PROXY ? {proxy:{server:process.env.HTTP_PROXY,bypass:httpHost}} : {}), ...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {}), args:[...(process.env.LATERNA_HTTP_HOST ? [`--proxy-bypass-list=${httpHost}`] : []),'--no-sandbox','--enable-blink-features=MiddleClickAutoscroll']});
+  // Exercise the actual HTTP precondition/CSRF protocol for fixture requests.
+  // Every context, including later mobile/player contexts, keeps its own cookie jar.
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args), request = context.request;
+    const bootstrap = request.get.bind(request);
+    for (const method of ['get','post','put','patch','delete','head','fetch']) {
+      const original = request[method].bind(request);
+      request[method] = async (url, options = {}) => {
+        const parsed = new URL(typeof url === 'string' ? url : url.url());
+        if (![api,base].includes(parsed.origin) || !/^\/(api|uploads)\//.test(parsed.pathname) || ['/api/bootstrap','/api/health'].includes(parsed.pathname)) return original(url,options);
+        const boot = await bootstrap(`${api}/api/bootstrap`);
+        assert.equal(boot.status(),200,'fixture bootstrap');
+        const ctx = await boot.json();
+        const headers = {'Origin':base,'X-Laterna-Request':'1','X-Laterna-Campaign-Id':ctx.campaign_id,'X-Laterna-Campaign-Generation':String(ctx.generation),...(ctx.csrf ? {'X-Laterna-CSRF':ctx.csrf} : {}),...options.headers};
+        return original(url,{...options,headers});
+      };
+    }
+    return context;
+  };
   gm = await browser.newContext({viewport:{width:1280,height:900}});
   const login = await gm.request.post(`${api}/api/gm/login`, {data:{key,name:'Regression GM',password:randomUUID()}}); assert.equal(login.status(),200);
   // Cookie hostname is shared by API and Vite; ports do not scope cookies.
@@ -185,7 +210,22 @@ export function nextToken(s,id){return s.tokens.find(t=>t.id===id);}
 export async function repositorySmoke() {
   // Execute the repository's smoke test against this isolated live server.
   const script = `import asyncio,sys,smoke_test; smoke_test.BASE=${JSON.stringify(api)}; smoke_test.WS=${JSON.stringify(api.replace('http','ws'))}; sys.exit(asyncio.run(smoke_test.main()))`;
-  const smoke = spawn(resolve(root,'server/.venv/bin/python'),['-c',script],{cwd:resolve(root,'server'),env:{...process.env, DATABASE_URL:`sqlite+aiosqlite:///${dir}/test.db`,GM_KEY_FILE:resolve(dir,'key'),LANTERNA_GM_KEY:key},stdio:['ignore','pipe','pipe'],timeout:30000});
+  const smoke = spawn(python,['-c',script],{cwd:resolve(root,'server'),env:{...process.env, DATABASE_URL:`sqlite+aiosqlite:///${dir}/test.db`,GM_KEY_FILE:resolve(dir,'key'),LANTERNA_GM_KEY:key},stdio:['ignore','pipe','pipe'],timeout:30000});
   let smokeLog='';smoke.stdout.on('data',x=>smokeLog+=x);smoke.stderr.on('data',x=>smokeLog+=x);
   const code=await new Promise(r=>smoke.on('exit',r)); assert.equal(code,0,smokeLog); console.log('Repository smoke_test.py: passed');
+}
+
+export async function confirmInstanceOwner(page) {
+  await page.getByRole('button',{name:'Кампании',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Управление кампаниями',exact:true});
+  await dialog.getByLabel('Ключ ГМ для подтверждения владельца').fill(key);
+  await dialog.getByRole('button',{name:'Подтвердить полномочие',exact:true}).click();
+  await dialog.getByRole('heading',{name:'Новая кампания',exact:true}).waitFor();
+  return dialog;
+}
+export async function loginFixtureGm(page) {
+  await page.getByRole('button',{name:'Я мастер - войти по ключу',exact:true}).click();
+  await page.getByLabel('Ключ ГМ',{exact:true}).fill(key);
+  await page.getByRole('button',{name:'Войти',exact:true}).click();
+  await page.locator('canvas').waitFor();
 }

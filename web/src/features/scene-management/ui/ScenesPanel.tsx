@@ -1,3 +1,4 @@
+import { contextualUrl } from "../../../shared/api/campaign-context";
 import { useEffect, useRef, useState } from "react";
 import { useUi, selectScenes, selectFolders, selectActiveSceneId } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
@@ -46,7 +47,7 @@ export function ScenesPanel({ socket, sceneId, onOpenScene }: {
       onContextMenu={e => {e.preventDefault(); setMenu(s.id);}}>
       <button type="button" className="scene-preview" aria-label={`Открыть сцену ${s.name}`} onClick={() => onOpenScene(s.id)}>
         <span className="scene-placeholder" role="img" aria-label="Сцена без превью"><Logo size={36} /></span>
-        {s.preview_url && <img key={s.preview_url} src={s.preview_url} alt={`Превью: ${s.name}`} loading="lazy" draggable={false} decoding="async" onError={e => {e.currentTarget.hidden = true;}} />}
+        {s.preview_url && <img key={s.preview_url} src={contextualUrl(s.preview_url)} alt={`Превью: ${s.name}`} loading="lazy" draggable={false} decoding="async" onError={e => {e.currentTarget.hidden = true;}} />}
       </button>
       <span className="scene-row-name" title={s.name}>{s.name}</span>
       {s.id === activeSceneId && <span className="badge-live">видят игроки</span>}

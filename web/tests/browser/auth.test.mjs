@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { browser, errors, base, api, gm, player, sceneId, control, setSceneId,
   until, probe, command, pageFor, openSheet, closeSheet, scene, capture,
-  stageToken, atToken, nextToken } from './fixture.mjs';
+  stageToken, atToken, nextToken, confirmInstanceOwner, loginFixtureGm } from './fixture.mjs';
 
 
 test('Final shared invite: one copied link for independent users, repeat login, pause and revoke',{timeout:120000},async()=>{
@@ -47,4 +47,50 @@ test('Final shared invite: one copied link for independent users, repeat login, 
  await until(()=>switching.evaluate(async old=>{const s=(await import('/src/state/store.ts')).useUi.getState();return s.me&&s.me.id!==old.userId&&!s.characters[old.characterId];},previous),'new identity has no previous character');
  assert.equal(await switching.locator('.app').getAttribute('class'),panelPreferences,'App panel preferences survive access/table unmount');
  for(const s of sessions)await s.ctx.close();await ctx.close();await master.close();await observer.close();
+});
+
+
+test('PB10: owner creates three campaigns, switches A→B→C→A and requires fresh game login',{timeout:120000},async()=>{
+ const master=await pageFor(gm);
+ const a=(await(await gm.request.get(`${api}/api/bootstrap`)).json()).campaign_id;
+ assert.equal((await gm.request.get(`${api}/api/campaigns`)).status(),401,'ordinary GM is not instance owner');
+ const character=(await command('character.create',{name:'PB10 private A'})).payload.character;
+ await openSheet(master,character.id);await closeSheet(master);
+ await master.evaluate(()=>{window.retiredStage=window.observedStage;});
+ const manager=await confirmInstanceOwner(master);
+ const names=['PB10 campaign B','PB10 campaign C'];
+ for(const name of names){
+  await manager.getByLabel('Название',{exact:true}).fill(name);
+  await manager.getByLabel('Мастер новой кампании',{exact:true}).fill('Independent GM');
+  await manager.getByLabel('Пароль мастера',{exact:true}).fill('campaign-password123');
+  await manager.getByRole('button',{name:'Создать кампанию',exact:true}).click();
+  await manager.locator('li').filter({hasText:name}).waitFor();
+ }
+ const catalog=(await(await gm.request.get(`${api}/api/campaigns`)).json()).campaigns;
+ assert.equal(catalog.length,3);const original=catalog.find(item=>item.id===a).name;
+ async function switchTo(name){
+  await manager.locator('li').filter({hasText:name}).getByRole('button',{name:'Выбрать',exact:true}).click();
+  await master.getByRole('alertdialog',{name:'Сменить активную кампанию?'}).getByRole('button',{name:'Переключить',exact:true}).click();
+  await until(async()=> (await manager.locator('li').filter({hasText:name}).innerText()).includes('активна'),'selected campaign metadata');
+  await until(()=>master.evaluate(async()=>{const s=(await import('/src/state/store.ts')).useUi.getState();return s.me===null&&Object.keys(s.characters).length===0&&s.openCharacterId===null&&!s.connected;}),'campaign-scoped store cleared');
+  assert.equal(await master.locator('canvas').count(),0);
+ }
+ await switchTo(names[0]);
+ assert.equal(await master.evaluate(()=>window.retiredStage.isAlive),false,'old Pixi stage destroyed');
+ assert.equal(await master.evaluate(()=>window.retiredStage.mediaResources.size),0,'old media ownership retired');
+ assert.equal((await gm.request.get(`${api}/api/campaign`)).status(),401,'owner session does not confer gameplay membership');
+ await manager.getByRole('button',{name:'Закрыть',exact:true}).click();
+ await master.getByRole('textbox',{name:'Имя',exact:true}).fill('Independent GM');
+ await master.getByLabel('Пароль',{exact:true}).fill('campaign-password123');
+ await master.getByRole('button',{name:'Войти за стол',exact:true}).click();await master.locator('canvas').waitFor();
+ assert.equal(JSON.stringify(await(await gm.request.get(`${api}/api/characters`)).json()).includes(character.id),false);
+ await master.getByRole('button',{name:'Кампании',exact:true}).click();
+ await manager.getByRole('heading',{name:'Новая кампания',exact:true}).waitFor();
+ await switchTo(names[1]);await switchTo(original);
+ assert.equal((await gm.request.get(`${api}/api/campaign`)).status(),401,'A cookie does not revive after A→B→C→A');
+ await manager.getByRole('button',{name:'Закрыть',exact:true}).click();
+ await loginFixtureGm(master);
+ assert.ok((await(await gm.request.get(`${api}/api/characters`)).json()).some(item=>item.id===character.id),'persisted A sheet retained');
+ await probe(control,sceneId);await command('character.delete',{id:character.id});
+ await master.close();
 });

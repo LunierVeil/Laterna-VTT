@@ -153,6 +153,8 @@ export interface Character {
 }
 
 export interface UserInfo {
+  campaign_id?: string;
+  generation?: number;
   id: string;
   name: string;
   is_gm: boolean;

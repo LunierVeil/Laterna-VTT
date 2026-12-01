@@ -2,7 +2,13 @@ import { useUi as store } from "./store";
 import type { UiState } from "./model";
 
 /** App/session-only projection writer and identity/scene lifecycle boundary. */
-export const projectionActions: Pick<UiState, "beginScene" | "setMe" | "setConnected" | "setCampaign" | "setUsers" | "setLastInvite" | "setMessages" | "pushMessage" | "setScene" | "setCharacters" | "putCharacter" | "dropCharacter" | "setCombat" | "setSelected" | "setChaining" | "flashError" | "flashNotice" | "openCharacter"> & {captureSession: () => () => boolean} = {
+export const projectionActions: Pick<UiState, "beginScene" | "setMe" | "setConnected" | "setCampaign" | "setUsers" | "setLastInvite" | "setMessages" | "pushMessage" | "setScene" | "setCharacters" | "putCharacter" | "dropCharacter" | "setCombat" | "setSelected" | "setChaining" | "flashError" | "flashNotice" | "openCharacter"> & {
+  captureSession: () => () => boolean;
+  onSessionChange: (listener: () => void) => () => void;
+} = {
+  onSessionChange: listener => store.subscribe((next, previous) => {
+    if (next.sessionEpoch !== previous.sessionEpoch) listener();
+  }),
   captureSession: () => {
     const epoch = store.getState().sessionEpoch;
     return () => store.getState().sessionEpoch === epoch;

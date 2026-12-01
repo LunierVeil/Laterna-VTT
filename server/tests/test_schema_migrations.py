@@ -1,3 +1,4 @@
+from .conftest import create_alpha_schema
 from contextlib import closing
 from pathlib import Path
 import os
@@ -12,7 +13,7 @@ from sqlalchemy.pool import NullPool
 
 from app import models  # noqa: F401
 from app.db import Base
-from app.schema_catalog import INITIAL_REVISION, SchemaState, inspect_schema
+from app.schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema
 from app.schema_migrations import initialize_empty_database
 
 
@@ -20,7 +21,7 @@ def test_empty_database_is_created_at_initial_revision(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'empty.db'}", poolclass=NullPool)
     with engine.connect() as connection:
         initialize_empty_database(connection)
-        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == INITIAL_REVISION
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == CURRENT_REVISION
     with closing(sqlite3.connect(tmp_path / "empty.db")) as current:
         assert inspect_schema(current) == SchemaState.CURRENT
 
@@ -28,15 +29,16 @@ def test_empty_database_is_created_at_initial_revision(tmp_path):
 def test_graph_has_one_initial_head():
     directory = Path(__file__).resolve().parents[1] / "app" / "migrations"
     graph = ScriptDirectory(str(directory))
-    assert graph.get_heads() == graph.get_bases() == [INITIAL_REVISION]
-    assert [revision.revision for revision in graph.walk_revisions()] == [INITIAL_REVISION]
+    assert graph.get_heads() == [CURRENT_REVISION]
+    assert graph.get_bases() == [INITIAL_REVISION]
+    assert [revision.revision for revision in graph.walk_revisions()] == [CURRENT_REVISION, INITIAL_REVISION]
 
 
 def test_confirmed_alpha_is_recognized_read_only_and_never_stamped(tmp_path):
     database = tmp_path / "alpha.db"
     engine = create_engine(f"sqlite:///{database}", poolclass=NullPool)
     with engine.begin() as connection:
-        Base.metadata.create_all(connection)
+        create_alpha_schema(connection)
         connection.exec_driver_sql(
             "INSERT INTO campaigns (id, name, created_at) VALUES (?, ?, ?)",
             ("00000000-0000-4000-8000-000000000001", "Alpha", "2026-01-01"),

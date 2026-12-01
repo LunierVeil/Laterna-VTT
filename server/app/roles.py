@@ -27,6 +27,8 @@ class Actor:
     # sha256 токена сессии - чтобы при выходе закрыть сокеты именно этой
     # сессии, а не все входы игрока. Хендлерам не нужен.
     session: str = ""
+    campaign_id: str = ""
+    generation: int = -1
 
 
 def _load_gm_key(*, allow_create: bool) -> tuple[str, str]:

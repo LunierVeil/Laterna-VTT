@@ -392,10 +392,11 @@ def test_read_transaction_and_identity_map_cannot_mask_role_change(client, world
     client.portal.call(check)
 
 
-def test_legacy_opt_out_preserves_pb00_upload_characterization(client, gm, world, monkeypatch):
+def test_legacy_opt_out_keeps_campaign_media_private(client, gm, world, monkeypatch):
     monkeypatch.setattr(config, 'EXPERIMENTAL_VISIBILITY', False)
-    # Existing PB-00 GAP stays AS-IS until opt-in protection becomes the default.
-    assert client.get(world.files['private']).status_code == 200
+    # PB-10 closes the historical PB-00 GAP independently of the LOS flag.
+    assert client.get(world.files['private']).status_code == 404
+    assert client.get(world.files['private'], headers=gm).status_code == 200
 
 
 def test_cancelled_snapshot_releases_sqlite_reader_before_next_write(client, world):
@@ -609,15 +610,17 @@ def test_initial_success_keeps_order_and_releases_reads_before_transport(client,
     original = main.hub.send
     sent = []
 
-    async def transport(ws, message):
+    async def transport(ws, message, **kwargs):
         if message['type'] in ('snapshot', 'campaign'):
-            # A separate writer can commit at the actual send boundary.
+            # A separate writer can commit at the actual send boundary. Keep
+            # the projected data unchanged: a changed visibility witness must
+            # now be rejected by the additional pre-send authorization check.
             async with SessionLocal() as db:
-                scene = await db.get(Scene, world.scene)
-                scene.name = 'PB02 writable at ' + message['type']
+                from sqlalchemy import update
+                await db.execute(update(Scene).where(Scene.id == world.scene).values(name=Scene.name))
                 await db.commit()
             sent.append(message['type'])
-        return await original(ws, message)
+        return await original(ws, message, **kwargs)
 
     monkeypatch.setattr(main.hub, 'send', transport)
     with client.websocket_connect(f'/ws/scene/{world.scene}', headers=world.headers[0]) as ws:

@@ -1,3 +1,4 @@
+import { campaignContext, campaignEpoch, contextualUrl } from "./campaign-context.ts";
 import { uuidV4 } from "../lib/uuid.ts";
 import type { ServerMessage } from "./protocol";
 
@@ -29,22 +30,29 @@ export class SceneSocket {
   private lastMessage = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
+  private boundEpoch = campaignEpoch();
+  private boundContext = campaignContext();
   private sceneId: string;
   constructor(sceneId: string) { this.sceneId = sceneId; }
 
   connect() {
+    if (this.boundEpoch !== campaignEpoch()) { this.close(); return; }
     this.closedByUs = false;
     const proto = location.protocol === "https:" ? "wss" : "ws";
     // Кто подключается, сервер узнаёт по cookie сессии. В адресе ничего
     // про пользователя нет: адрес попадает в логи, и его легко подделать.
-    const url = `${proto}://${location.host}/ws/scene/${this.sceneId}`;
+    const url = contextualUrl(`${proto}://${location.host}/ws/scene/${this.sceneId}`);
     const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onmessage = (e) => {
-      if (this.ws !== ws || this.closedByUs) return;
+      if (this.ws !== ws || this.closedByUs || this.boundEpoch !== campaignEpoch()) return;
       this.lastMessage = Date.now();
       const msg = JSON.parse(e.data);
+      if (this.boundContext && (msg.type === "snapshot" || msg.type === "campaign") &&
+          (msg.campaign_id !== this.boundContext.campaign_id || msg.generation !== this.boundContext.generation)) {
+        this.close(); this.emit({type: "auth_required"}); return;
+      }
       if (msg.type === "tokens_refresh") { void this.resync(); return; }
       if (msg.type !== "heartbeat") void this.onMessage(msg);
     };
@@ -59,7 +67,7 @@ export class SceneSocket {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       clearInterval(this.watchdog);
-      if (this.closedByUs) return;
+      if (this.closedByUs || this.boundEpoch !== campaignEpoch()) {this.pending.clear(); return;}
       // Все неподтверждённые изменения откатываем: после обрыва мы не
       // знаем, дошли они или нет. Снапшот при переподключении всё равно
       // перезатрёт состояние.
@@ -77,6 +85,7 @@ export class SceneSocket {
     clearTimeout(this.retryTimer);
     clearInterval(this.watchdog);
     this.closedByUs = true;
+    this.pending.clear();
     for (const listener of this.disconnectListeners) listener();
     this.ws?.close();
   }
@@ -165,6 +174,7 @@ export class SceneSocket {
     payload: Record<string, unknown>,
     optimistic?: { apply: () => void; revert: () => void },
   ): string {
+    if (this.closedByUs || this.boundEpoch !== campaignEpoch()) return "";
     let id: string;
     try { id = uuidV4(); }
     catch (error) {

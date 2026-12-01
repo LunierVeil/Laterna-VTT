@@ -1,0 +1,125 @@
+"""Bounded single-worker fence using the existing campaign lock."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from fastapi import HTTPException
+
+from .hub import hub
+
+
+@dataclass
+class Admission:
+    task: asyncio.Task
+    waited: float = 0
+    committing: bool = False
+    uncertain: bool = False
+
+
+_admission: ContextVar[Admission | None] = ContextVar("campaign_admission", default=None)
+_hold = False
+ADMISSION_SECONDS = 2
+SELECT_WAIT_SECONDS = 5
+OPERATION_SECONDS = 30
+SELECT_SECONDS = 10
+
+
+def held() -> Admission | None:
+    value = _admission.get()
+    return value if value is not None and value.task is asyncio.current_task() else None
+
+
+@asynccontextmanager
+async def operation(*, selecting: bool = False):
+    global _hold
+    if held() is not None:
+        raise RuntimeError("Reentrant lifecycle admission")
+    if _hold:
+        raise HTTPException(503, "campaign context HOLD")
+    lock = hub.lock("campaign")
+    start = asyncio.get_running_loop().time()
+    try:
+        async with asyncio.timeout(SELECT_WAIT_SECONDS if selecting else ADMISSION_SECONDS):
+            await lock.acquire()
+    except TimeoutError:
+        raise HTTPException(409, "busy") from None
+    value = Admission(asyncio.current_task(), waited=asyncio.get_running_loop().time() - start)
+    token = _admission.set(value)
+    try:
+        if _hold:
+            raise HTTPException(503, "campaign context HOLD")
+        async with asyncio.timeout(SELECT_SECONDS if selecting else OPERATION_SECONDS):
+            yield value
+    except TimeoutError:
+        if value.committing or value.uncertain:
+            _hold = True
+        raise HTTPException(503 if _hold else 409, "campaign context HOLD" if _hold else "busy") from None
+    except Exception:
+        if value.committing or value.uncertain:
+            _hold = True
+            raise HTTPException(503, "campaign context HOLD") from None
+        raise
+    finally:
+        if value.committing or value.uncertain:
+            _hold = True
+        _admission.reset(token)
+        lock.release()
+
+
+async def commit(db):
+    """Never turn cancellation during SQLite commit into a false rollback claim."""
+    value = held()
+    try:
+        await db.flush()
+    except asyncio.CancelledError:
+        if value is not None:
+            value.uncertain = True
+        raise
+    if value is not None:
+        value.committing = True
+    try:
+        await db.commit()
+    except BaseException:
+        if value is not None:
+            value.uncertain = True
+        raise
+    finally:
+        if value is not None:
+            value.committing = False
+
+
+@asynccontextmanager
+async def nested():
+    """Internal calls inherit admission explicitly, child tasks never do."""
+    if held() is not None:
+        yield held()
+    else:
+        async with operation() as value:
+            yield value
+
+
+@asynccontextmanager
+async def scene_lock(scene_id: str):
+    value = held()
+    if value is None:
+        raise RuntimeError("Scene lock requires lifecycle admission")
+    lock = hub.lock(scene_id)
+    if lock is hub.lock("campaign"):
+        raise RuntimeError("Reentrant lifecycle lock")
+    remaining = ADMISSION_SECONDS - value.waited
+    if remaining <= 0:
+        raise HTTPException(409, "busy")
+    started = asyncio.get_running_loop().time()
+    try:
+        async with asyncio.timeout(remaining):
+            await lock.acquire()
+    except TimeoutError:
+        raise HTTPException(409, "busy") from None
+    finally:
+        value.waited += asyncio.get_running_loop().time() - started
+    try:
+        yield
+    finally:
+        lock.release()

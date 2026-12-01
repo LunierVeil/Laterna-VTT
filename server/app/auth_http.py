@@ -21,6 +21,7 @@ from .config import (
 )
 from .db import get_session
 from .hub import Hub
+from .campaign_lifecycle import nested, commit
 from .models import User
 from .ratelimit import LoginLimiter
 from .recipient_projection import recipient
@@ -30,11 +31,12 @@ from .roles import Actor, is_gm_key
 async def session_actor(db: AsyncSession, cookies) -> Actor | None:
     """Кто это - только по сессии. Ничему, что клиент пишет о себе, не верим."""
     token = cookies.get(auth.SESSION_COOKIE)
-    if config.EXPERIMENTAL_VISIBILITY:
-        subject = await recipient(db, auth.session_id(token)) if token else None
-        return subject[0] if subject else None
-    user = await auth.session_user(db, token)
-    return auth.actor_of(user, token) if user else None
+    subject = await recipient(db, auth.session_id(token)) if token else None
+    if token and subject is None:
+        # Preserve the established expiry cleanup; stale generation still
+        # remains stored and never authorizes this request.
+        await auth.session_user(db, token)
+    return subject[0] if subject else None
 
 
 async def require_actor(request: Request, db: AsyncSession) -> Actor:
@@ -154,7 +156,8 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
         # Без сессии - 200 и null, а не 401: это обычный ответ "не вошёл",
         # и каждый заход на экран входа не должен краснеть ошибкой в консоли.
         actor = await session_actor(db, request.cookies)
-        return {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm} if actor else None
+        return {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm,
+                "campaign_id": actor.campaign_id, "generation": actor.generation} if actor else None
 
 
     @router.post("/api/login")
@@ -173,7 +176,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
             raise HTTPException(401, "неверное имя или пароль")
         login_limiter.reset(f"{ip}|{who}")
         _set_session(response, await auth.create_session(db, user))
-        await db.commit()
+        await commit(db)
         return user.to_dict()
 
 
@@ -192,7 +195,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
             _login_failed(ip, "ключ ГМ")
             raise HTTPException(403, "ключ ГМ не подошёл")
         login_limiter.reset(f"{ip}|ключ ГМ")
-        async with hub.lock("campaign"):
+        async with nested():
             campaign = await get_campaign(db)
             gm = (
                 await db.execute(select(User).where(User.campaign_id == campaign.id, User.is_gm).limit(1))
@@ -205,7 +208,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
                 except auth.AuthError as exc:
                     raise HTTPException(400, str(exc))
             _set_session(response, await auth.create_session(db, gm))
-            await db.commit()
+            await commit(db)
         return gm.to_dict()
 
 
@@ -213,8 +216,9 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
     async def invite_info(body: InviteBody, request: Request, db: AsyncSession = Depends(get_session)) -> dict:
         """Что за приглашение: новый игрок или сброс пароля (и чей)."""
         _invite_request_limit(request)
-        invite = await auth.find_invite(db, body.token)
-        await db.commit()  # просроченное find_invite удаляет
+        campaign = await get_campaign(db)
+        invite = await auth.find_invite(db, body.token, campaign_id=campaign.id)
+        await commit(db)  # only this campaign's expired invites can be cleaned up
         if invite is None:
             raise HTTPException(404, "приглашение не найдено или истекло")
         if invite.reusable:
@@ -231,11 +235,11 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
         body: InviteBody, response: Response, request: Request, db: AsyncSession = Depends(get_session)
     ) -> dict:
         _invite_request_limit(request)
-        async with hub.lock("campaign"):
+        async with nested():
             campaign = await get_campaign(db)
-            invite = await auth.find_invite(db, body.token)
+            invite = await auth.find_invite(db, body.token, campaign_id=campaign.id)
             if invite is None or invite.campaign_id != campaign.id:
-                await db.commit()
+                await commit(db)
                 raise HTTPException(404, "приглашение не найдено или истекло")
             try:
                 if invite.reusable:
@@ -268,7 +272,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
             except auth.AuthError as exc:
                 raise HTTPException(400, str(exc))
             _set_session(response, await auth.create_session(db, user))
-            await db.commit()
+            await commit(db)
             # Сброс пароля: открытые сокеты со старыми сессиями - выгнать.
             # Новый игрок: мастеру - обновлённый список.
             if invite.user_id:
@@ -281,7 +285,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
     async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> dict:
         token = request.cookies.get(auth.SESSION_COOKIE)
         await auth.drop_session(db, token)
-        await db.commit()
+        await commit(db)
         response.delete_cookie(auth.SESSION_COOKIE, path="/")
         # Вкладки с этой же сессией (тот же браузер) - на экран входа. Другие
         # входы игрока (телефон, второй компьютер) не трогаем.

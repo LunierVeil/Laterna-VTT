@@ -5,6 +5,10 @@
 B реализует restore в новый DataHome. C подключает ручные команды, Windows
 launcher и проверку извлечённого ZIP. Расписание и политики хранения вне A.
 
+Актуальное дополнение PB-10: [known version catalogs и explicit restore](PB10_IMPLEMENTATION.md#offline-переход-и-восстановление).
+Явный restore отзывает сессии по решению D10, сохраняя хеши и игровые данные.
+Exact recovery/rebind не используют этот публичный режим restore.
+
 ## Согласованность при работающем сервере
 
 SQLAlchemy открывает существующую файловую SQLite в режиме `rw`. Laterna

@@ -52,8 +52,16 @@ def initialize_file_db(database: Path, seed: Callable[[Connection], None]) -> No
     """Initialize a reserved, empty SQLite file while the caller owns storage."""
     url = URL.create("sqlite", database=database.as_uri(), query={"uri": "true", "mode": "rw"})
     writer = create_engine(url, poolclass=NullPool)
-    with writer.connect() as connection:
-        initialize_empty_database(connection, seed=seed)
+    try:
+        with writer.connect() as connection:
+            if os.name == "nt":
+                driver = connection.connection.driver_connection
+                if driver.execute("PRAGMA journal_mode=PERSIST").fetchone() != ("persist",):
+                    raise RuntimeError("SQLite must support PERSIST journal on Windows.")
+                driver.execute("PRAGMA synchronous=EXTRA")
+            initialize_empty_database(connection, seed=seed)
+    finally:
+        writer.dispose()
 
 
 async def init_db() -> None:

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from .test_instance_backup import storage  # noqa: F401
+from .test_instance_backup import current_storage as storage  # noqa: F401
 
 
 def test_cli_requests_online_copy_and_restores_from_another_cwd(storage, tmp_path):
@@ -24,14 +24,15 @@ def test_cli_requests_online_copy_and_restores_from_another_cwd(storage, tmp_pat
     assert cli("create").returncode == 1
     script = """
 import sys
-from fastapi.testclient import TestClient
+from tests.http_client import ContextClient as TestClient
 from app.main import app
 
 with TestClient(app, client=('127.0.0.1', 8000)) as client:
     for route in ('/api/backup', '/api/backup/create', '/api/backup/restore'):
         response = client.post(route, headers={'Origin': 'https://external.test',
                                              'X-Forwarded-For': '127.0.0.1'}, json={'path': '/tmp'})
-        assert response.status_code in (404, 405), response
+        assert response.status_code == 403, response  # mandatory Origin guard
+        assert route not in app.openapi()["paths"]
     print('ready', flush=True)
     sys.stdin.readline()
 """

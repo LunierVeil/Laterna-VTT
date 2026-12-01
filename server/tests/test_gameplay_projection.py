@@ -268,7 +268,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
         async with SessionLocal() as db:
             subject = await main.recipient(db, key, scene_id=room.scene)
             session = await db.get(AuthSession, key)
-            saved_session = dict(token_hash=key,user_id=session.user_id,created_at=session.created_at)
+            saved_session = dict(token_hash=key,user_id=session.user_id,created_at=session.created_at,generation=session.generation)
             before = (await db.get(Scene, room.scene)).seq
             old_name = (await db.get(Token, room.own)).name
         entered, original = anyio.Event(), main.recipient_current

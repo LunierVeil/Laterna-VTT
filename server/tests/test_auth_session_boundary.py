@@ -7,14 +7,14 @@ from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 
 import pytest
-from fastapi.testclient import TestClient
+from .conftest import ContextClient as TestClient
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.websockets import WebSocketDisconnect
 
 from app import auth, config, db as persistence, main, recipient_projection
 from app.db import Base
-from app.models import AuthSession, Campaign, Scene, User
+from app.models import AuthSession, Campaign, InstanceState, Scene, User
 from app.recipient_projection import recipient
 
 
@@ -35,6 +35,7 @@ def test_legacy_session_hash_expiry_and_transaction_ownership():
             campaign = Campaign(name="Session test")
             db.add(campaign)
             await db.flush()
+            db.add(InstanceState(id=1, active_campaign_id=campaign.id, generation=0))
             user = User(campaign_id=campaign.id, name="Player", password_hash="unused")
             db.add(user)
             await db.flush()
@@ -82,6 +83,7 @@ def test_campaign_lookup_and_recipient_tie_break(monkeypatch):
             newer = Campaign(id="a", name="Newer", created_at=older + timedelta(days=1))
             db.add_all([tied, newer, primary])
             await db.flush()
+            db.add(InstanceState(id=1, active_campaign_id=primary.id, generation=0))
             primary_user = User(campaign_id=primary.id, name="Same Name", password_hash="unused")
             foreign_gm = User(campaign_id=tied.id, name="Same Name", password_hash="unused", is_gm=True)
             db.add_all([foreign_gm, primary_user])
@@ -123,6 +125,7 @@ def test_cookie_logout_and_websocket_reconnect(monkeypatch, experimental):
                 db.add(scene)
                 await db.flush()
                 campaign.active_scene_id = scene.id
+                db.add(InstanceState(id=1, active_campaign_id=campaign.id, generation=0))
                 await auth.create_user(db, campaign, **credentials, is_gm=True)
                 await db.commit()
             yield
@@ -145,7 +148,10 @@ def test_cookie_logout_and_websocket_reconnect(monkeypatch, experimental):
         first_headers = {"cookie": f"lanterna_session={cookie.value}"}
         second_headers = {"cookie": f"lanterna_session={alternate}"}
 
-        assert client.get("/api/me", headers=first_headers).json() == identity
+        bootstrap = client.get("/api/bootstrap", headers=first_headers).json()
+        assert client.get("/api/me", headers=first_headers).json() == {
+            **identity, "campaign_id": bootstrap["campaign_id"], "generation": 0}
+        assert bootstrap["generation"] == 0
         campaign = client.get("/api/campaign", headers=first_headers)
         assert campaign.status_code == 200
         path = f"/ws/scene/{campaign.json()['active_scene_id']}"
@@ -169,7 +175,8 @@ def test_cookie_logout_and_websocket_reconnect(monkeypatch, experimental):
         assert me.status_code == 200 and me.json() is None
         denied = client.get("/api/campaign", headers=first_headers)
         assert denied.status_code == 401 and denied.json() == {"detail": "нужно войти"}
-        assert client.get("/api/me", headers=second_headers).json() == identity
+        assert client.get("/api/me", headers=second_headers).json() == {
+            **identity, "campaign_id": bootstrap["campaign_id"], "generation": 0}
         with client.websocket_connect(path, headers=first_headers) as ws:
             assert ws.receive_json() == {"type": "auth_required"}
             with pytest.raises(WebSocketDisconnect) as closed:

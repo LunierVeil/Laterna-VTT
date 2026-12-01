@@ -265,12 +265,24 @@ async def invite_revoke(db: AsyncSession, campaign: Campaign, actor: Actor, payl
 async def player_delete(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     _require_gm(actor)
     user = await _campaign_player(db, campaign, payload, "аккаунт мастера удалить нельзя")
+    for model in (Token, Wall):
+        foreign = select(model.id).join(Scene, Scene.id == model.scene_id).where(
+            model.owner_id == user.id, Scene.campaign_id != campaign.id).limit(1)
+        if (await db.execute(foreign)).first():
+            raise CommandError("повреждена принадлежность объектов кампании")
+    if (await db.execute(select(Character.id).where(Character.owner_id == user.id,
+                                                   Character.campaign_id != campaign.id).limit(1))).first():
+        raise CommandError("повреждена принадлежность листа")
+    if (await db.execute(select(Invite.token_hash).where(Invite.user_id == user.id,
+                                                       Invite.campaign_id != campaign.id).limit(1))).first():
+        raise CommandError("повреждена принадлежность приглашения")
     # Токены и стены ушедшего игрока переходят мастеру, а не становятся
     # общими: общий токен может двигать и удалять кто угодно.
     for model in (Token, Wall, Character):
-        await db.execute(update(model).where(model.owner_id == user.id).values(owner_id=actor.id))
+        scope = model.campaign_id == campaign.id if model is Character else model.scene_id.in_(select(Scene.id).where(Scene.campaign_id == campaign.id))
+        await db.execute(update(model).where(model.owner_id == user.id, scope).values(owner_id=actor.id))
     await db.execute(AuthSession.__table__.delete().where(AuthSession.user_id == user.id))
-    await db.execute(Invite.__table__.delete().where(Invite.user_id == user.id))
+    await db.execute(Invite.__table__.delete().where(Invite.user_id == user.id, Invite.campaign_id == campaign.id))
     await db.delete(user)
     await db.flush()
     return "player.deleted", {"id": user.id}
@@ -286,6 +298,10 @@ async def _own_character(db: AsyncSession, campaign: Campaign, actor: Actor, cha
         or not (actor.is_gm or character.owner_id == actor.id)
     ):
         raise CommandError("нет такого персонажа")
+    if character.owner_id:
+        owner = await db.get(User, character.owner_id)
+        if owner is None or owner.campaign_id != campaign.id:
+            raise CommandError("нет такого персонажа")
     return character
 
 
@@ -456,9 +472,12 @@ async def character_reimport(db: AsyncSession, campaign: Campaign, actor: Actor,
 
 async def character_delete(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     character = await _own_character(db, campaign, actor, payload.get("id"))
+    if (await db.execute(select(Token.id).join(Scene, Scene.id == Token.scene_id).where(
+            Token.character_id == character.id, Scene.campaign_id != campaign.id).limit(1))).first():
+        raise CommandError("повреждена принадлежность токена")
     owner_id = character.owner_id
     # Токены остаются, просто без листа. FK в SQLite не включены - явно.
-    await db.execute(update(Token).where(Token.character_id == character.id).values(character_id=None, hp=None))
+    await db.execute(update(Token).where(Token.character_id == character.id, Token.scene_id.in_(select(Scene.id).where(Scene.campaign_id == campaign.id))).values(character_id=None, hp=None))
     await db.delete(character)
     await db.flush()
     return "character.deleted", {"id": character.id, "owner_id": owner_id}

@@ -44,6 +44,10 @@ from .config import (
 )
 from .command_dispatch import create_command_dispatcher
 from .campaign_lookup import get_campaign
+from .campaign_context import active_pair, current as context_current, scene_links_valid, same_principal
+from .campaign_lifecycle import operation, nested, scene_lock
+from .campaign_http import create_campaign_router
+from .campaign_transport import CampaignTransport
 from .auth_http import (
     client_ip,
     create_auth_router,
@@ -63,7 +67,7 @@ from .hub import hub
 from .drag_preview import DragPreviews
 
 previews = DragPreviews(hub)
-from .models import Campaign, Character, Invite, Message, Scene, SceneFolder, Token, User
+from .models import Campaign, Character, InstanceState, Invite, Message, Scene, SceneFolder, Token, User
 from .roles import Actor, gm_key_notice, initialize_gm_key, is_gm_key
 from .instance_backup import BackupError, OnlineBackup
 from .backup_control import control_directory, serve_backups
@@ -81,6 +85,11 @@ log = logging.getLogger("laterna")
 async def lifespan(app: FastAPI):
     with runtime_lease(config.SERVER_DIR), own_storage(config.STORAGE_PATHS):
         try:
+            # A stopped worker's asyncio locks belong to its old event loop.
+            # Storage ownership excludes a second live runtime on this store.
+            if hub.connections() or any(lock.locked() for lock in hub._locks.values()):
+                raise StorageError("Прежний игровой runtime ещё не завершён.")
+            hub._locks.clear()
             activated = check_admission(config.STORAGE_PATHS, config.SERVER_DIR)
             schema = {table.name: set(table.columns.keys()) for table in Base.metadata.sorted_tables}
             state = check_storage(config.STORAGE_PATHS, server_dir=config.SERVER_DIR,
@@ -89,7 +98,7 @@ async def lifespan(app: FastAPI):
             if (activated or os.getenv("LANTERNA_REQUIRE_EXISTING") == "1") and state != "existing":
                 raise StorageError("Указанный восстановленный DataHome не содержит готовый стол.")
             prepare_storage(config.STORAGE_PATHS, state)
-            if state == "first_run" and sys.platform == "linux":
+            if state == "first_run" and engine.dialect.name == "sqlite":
                 # The empty reserved database is not a usable DataHome.
                 # Prepare the key before committing version and seed together.
                 initialize_gm_key(allow_create=True)
@@ -104,7 +113,11 @@ async def lifespan(app: FastAPI):
             async def expire_previews():
                 while True:
                     await asyncio.sleep(0.25)
-                    await previews.expire()
+                    try:
+                        async with nested():
+                            await previews.expire()
+                    except HTTPException:
+                        pass
             backup = OnlineBackup(config.STORAGE_PATHS, schema, external_key=roles.GM_KEY_SOURCE == "env")
             app.state.instance_backup = backup
             control = None
@@ -160,10 +173,11 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # dev-режим. Перед публичным хостингом сузить.
+    allow_origins=list(FRONTEND_URLS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(CampaignTransport)
 
 
 def _seed_demo_scene(db: Session) -> None:
@@ -177,6 +191,7 @@ def _seed_demo_scene(db: Session) -> None:
     db.add(scene)
     db.flush()
     campaign.active_scene_id = scene.id
+    db.add(InstanceState(id=1, active_campaign_id=campaign.id, generation=0))
     db.flush()
 
 
@@ -197,8 +212,6 @@ def can_see(actor: Actor, campaign: Campaign, scene_id: str) -> bool:
 
 
 async def recipient_current(scene_id: str, actor: Actor, message: dict, *, require_scene: bool = False) -> bool:
-    if not config.EXPERIMENTAL_VISIBILITY:
-        return True
     # Campaign controls must reach players leaving an inactive/deleted scene.
     controls = not require_scene and message.get("type") in ("campaign", "presence", "auth_required")
     async with projection_session() as db:
@@ -211,7 +224,7 @@ async def recipient_current(scene_id: str, actor: Actor, message: dict, *, requi
                 frame = await capture_scene(db, scene_id, actor.id)
                 if frame is None or frame.stamp != witness:
                     return False
-    return subject is not None and (subject[0].id, subject[0].is_gm) == (actor.id, actor.is_gm)
+    return subject is not None and same_principal(subject[0], actor)
 
 
 hub.recipient_guard = recipient_current
@@ -240,7 +253,7 @@ async def send_initial(websocket: WebSocket, scene_id: str, actor: Actor, messag
             await websocket.send_json({"type": "auth_required"})
             await websocket.close(code=4401)
         return False
-    return await hub.send(websocket, message)
+    return await hub.send(websocket, message, actor=actor)
 
 
 async def campaign_users(db: AsyncSession, campaign: Campaign) -> list[dict]:
@@ -503,7 +516,7 @@ async def _materialize_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -
             .options(selectinload(Scene.tokens), selectinload(Scene.walls))
         )
     ).scalar_one_or_none()
-    if scene is None:
+    if scene is None or scene.campaign_id != actor.campaign_id or not await scene_links_valid(db, scene):
         return None
 
     messages = (
@@ -583,8 +596,8 @@ async def upload(request: Request, db: AsyncSession = Depends(get_session)) -> d
     # Имя - случайное: исходное имя файла никуда не попадает, обход
     # каталогов через него невозможен.
     name = f"{uuid.uuid4().hex}.{ext}"
-    subject = await recipient(db, actor.session) if config.EXPERIMENTAL_VISIBILITY else None
-    if config.EXPERIMENTAL_VISIBILITY and subject is None:
+    subject = await recipient(db, actor.session)
+    if subject is None:
         raise HTTPException(401, "нужно войти")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     publish_upload(UPLOAD_DIR, name, data)
@@ -622,11 +635,35 @@ app.include_router(create_auth_router(
 ))
 
 
+async def clear_campaign_transient(campaign_id):
+    from .scene_fog import _fog_history
+    from .media_access import _pending
+    async with projection_session() as db:
+        ids = set(await db.scalars(select(Scene.id).where(Scene.campaign_id == campaign_id)))
+    await previews.clear_scene()
+    previews.latest.clear()
+    previews.last.clear()
+    previews.closed.clear()
+    for scene_id in ids:
+        _fog_history.pop(scene_id, None)
+        visual_lighting.forget(scene_id)
+    for name, grant in list(_pending.items()):
+        if grant[2] == campaign_id:
+            _pending.pop(name, None)
+
+
+app.include_router(create_campaign_router(
+    clear_transient=clear_campaign_transient,
+    disconnect=lambda: kick(lambda actor: True),
+))
+
+
 @app.get("/api/campaign")
 async def get_campaign_view(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     actor = await require_actor(request, db)
-    return await campaign_view(db, await get_campaign(db), actor)
+    data = await campaign_view(db, await get_campaign(db), actor)
+    return dict(data, campaign_id=actor.campaign_id, generation=actor.generation)
 
 
 @app.get("/api/characters")
@@ -638,7 +675,9 @@ async def list_characters(request: Request, response: Response, db: AsyncSession
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Vary"] = "Cookie"
     campaign = await get_campaign(db)
-    query = select(Character).where(Character.campaign_id == campaign.id)
+    owners = select(User.id).where(User.campaign_id == campaign.id)
+    query = select(Character).where(Character.campaign_id == campaign.id,
+        Character.owner_id.is_(None) | Character.owner_id.in_(owners))
     if not actor.is_gm:
         query = query.where(Character.owner_id == actor.id)
     rows = await db.execute(query.order_by(Character.created_at))
@@ -667,10 +706,10 @@ async def get_scene(scene_id: str, request: Request, response: Response, db: Asy
         response.headers["Vary"] = "Cookie"
     actor = await require_actor(request, db)
     missing = HTTPException(404, "scene not found", headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
-    if not can_see(actor, await get_campaign(db), scene_id):
+    if not await context_current(db, actor, scene_id=scene_id):
         raise missing
     if config.EXPERIMENTAL_VISIBILITY:
-        async with hub.lock(scene_id):
+        async with scene_lock(scene_id):
             data = await scene_snapshot(db, scene_id, actor)
     else:
         data = await scene_snapshot(db, scene_id, actor)
@@ -719,72 +758,70 @@ def _loopback_host(name: str | None) -> bool:
 
 @app.websocket("/ws/scene/{scene_id}")
 async def scene_socket(websocket: WebSocket, scene_id: str):
-    # Кто подключился - только из сессии. Имени в адресе больше нет: его
-    # мог подставить любой.
     if not origin_allowed(websocket):
-        # До accept: сервер отвечает на рукопожатие отказом (403).
         await websocket.close(code=4403)
         return
     await websocket.accept()
-
-    async with projection_session() as db:
-        actor = await session_actor(db, websocket.cookies)
-        if actor is not None:
-            campaign = await get_campaign(db)
-            snap = await scene_snapshot(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
-            view = await campaign_view(db, campaign, actor)
-    if actor is None:
-        await websocket.send_json({"type": "auth_required"})
-        await websocket.close(code=4401)
-        return
-    if snap is None:
-        # Hidden/missing scenes share one redirect path, after closing DB reads.
-        if await send_initial(websocket, scene_id, actor, view, scene_bound=False):
-            await websocket.close(code=4000)
-        return
-
-    # Повторный снимок, отправка и подписка под одним локом сцены:
-    # событие не может обогнать снимок или попасть между ним и join.
+    actor = None
+    joined = False
     try:
-        # Отправка - уже под try: ушёл клиент, пока летел снапшот, -
-        # finally всё равно уберёт его из рассылки.
-        you = {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm}
-        if actor.is_gm:
-            # Адрес туннеля - мастеру, для ссылок-приглашений. Снапшот
-            # приходит при каждом подключении, в отличие от ответа на вход.
-            you["public_url"] = PUBLIC_URL
-        async with hub.lock(scene_id):
+        # Admission starts before reading the handshake context, closing delayed
+        # A→B→A handshakes as well as delayed commands on established sockets.
+        async with operation():
             async with projection_session() as db:
-                campaign = await get_campaign(db)
-                view = await campaign_view(db, campaign, actor)
-                snap = await scene_snapshot(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
-            if snap is None:
-                if await send_initial(websocket, scene_id, actor, view, scene_bound=False):
-                    await websocket.close(code=4000)
-                return
-            if not await send_initial(websocket, scene_id, actor, protocol.snapshot(snap["seq"], snap, you)):
-                return
-            if not await send_initial(websocket, scene_id, actor, view):
-                return
-            await hub.join(scene_id, websocket, actor)
-        await hub.broadcast_all(protocol.presence(hub.users()))
+                actor = await session_actor(db, websocket.cookies)
+                pair = await active_pair(db)
+                expected = (websocket.query_params.get("campaign_id"), websocket.query_params.get("generation"))
+                if actor is None:
+                    await websocket.send_json({"type": "auth_required"})
+                    await websocket.close(code=4401)
+                    return
+                if expected != (pair[0], str(pair[1])):
+                    await websocket.send_json({"type": "auth_required"})
+                    await websocket.close(code=4409)
+                    return
+            async with scene_lock(scene_id):
+                async with projection_session() as db:
+                    campaign = await get_campaign(db)
+                    view = await campaign_view(db, campaign, actor)
+                    snap = await scene_snapshot(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
+                if snap is None:
+                    if await send_initial(websocket, scene_id, actor, view, scene_bound=False):
+                        await websocket.close(code=4000)
+                    return
+                you = {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm}
+                if actor.is_gm:
+                    you["public_url"] = PUBLIC_URL
+                if not await send_initial(websocket, scene_id, actor, protocol.snapshot(snap["seq"], snap, you)):
+                    return
+                if not await send_initial(websocket, scene_id, actor, view):
+                    return
+                await hub.join(scene_id, websocket, actor)
+                joined = True
+            await hub.broadcast_all(protocol.presence(hub.users()))
         while True:
             try:
                 async with asyncio.timeout(15):
                     raw = await websocket.receive_text()
             except asyncio.TimeoutError:
-                await hub.send(websocket, {"type": "heartbeat"})
+                if not await hub.send(websocket, {"type": "heartbeat"}):
+                    return
                 continue
             await handle_raw(websocket, scene_id, actor, raw)
-    # Второе - когда сокет закрыли с нашей стороны (publish_campaign) или
-    # отправка в уже закрывшийся сокет не удалась: тогда starlette бросает
-    # не WebSocketDisconnect, а WebSocketDisconnected.
+    except HTTPException:
+        await websocket.close(code=4413)
     except (WebSocketDisconnect, WebSocketDisconnected):
         pass
     finally:
-        await asyncio.shield(previews.drop_socket(websocket))
-        hub.leave(scene_id, websocket)
-        await hub.broadcast_all(protocol.presence(hub.users()))
+        if joined:
+            hub.leave(scene_id, websocket)
+            try:
+                with anyio.CancelScope(shield=True):
+                    async with nested():
+                        await previews.drop_socket(websocket)
+                        await hub.broadcast_all(protocol.presence(hub.users()))
+            except HTTPException:
+                pass
 
 
 async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):

@@ -1,3 +1,4 @@
+import { request } from "../../../shared/api/campaign-context";
 import { useState } from "react";
 import { useUi, uiActions, selectMe, selectIsGm } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
@@ -15,7 +16,7 @@ async function linkedTokens(characterId: string): Promise<number | null> {
     const scenes = useUi.getState().scenes;
     const counts = await Promise.all(
       scenes.map(async (s) => {
-        const res = await fetch(`/api/scenes/${s.id}`);
+        const res = await request(`/api/scenes/${s.id}`);
         if (!res.ok) return 0;
         const scene = (await res.json()) as { tokens?: { character_id?: string | null }[] };
         return (scene.tokens ?? []).filter((t) => t.character_id === characterId).length;

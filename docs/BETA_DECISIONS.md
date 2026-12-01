@@ -89,8 +89,19 @@ G2 не ограничивается журналом: он охватывает
 
 APPROVED относится к продуктовым границам. Owner session, generation
 precondition, locks/deadlines, compatibility matrix и frontend reset
-предложены как DRAFT R01–R05 для повторного независимого scope review.
-Production PB-10 и новая revision этим уточнением не разрешаются.
+были предложены как DRAFT R01–R05. В отдельном задании владелец принял
+независимое scope review HEAD `d6b64ac0260ad80e3c2bbca242558cb32d377a15`
+и разрешил production-итерации II–V; новая реализация ожидает независимой приёмки.
+
+Дополнительно APPROVED при реализации:
+
+- Игровая AuthSession привязана к generation, её хеш сохраняется после switch;
+  возврат A→B→A требует нового игрового входа.
+- Явный restore отзывает сохранённые игровые и owner-сессии, сохраняя хеши,
+  игровые данные и выбор кампании. Exact crash recovery/rebind остаются точными.
+
+[Источники D09–D10 и проверяемая реализация](PB10_IMPLEMENTATION.md).
+Issue #51 остаётся OPEN, PR #106 — Draft до независимого production review.
 
 ## Архитектурные инварианты и порядок
 

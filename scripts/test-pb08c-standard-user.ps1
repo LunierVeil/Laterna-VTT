@@ -18,6 +18,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Historical Alpha archive failed" }
     Copy-Item -LiteralPath $ZipPath -Destination (Join-Path $root "candidate.zip")
     Copy-Item -LiteralPath "$PSScriptRoot/pb08c-qualification.py" -Destination $root
+    Copy-Item -LiteralPath "$PSScriptRoot/pb10-qualification.py" -Destination $root
     $scratch = Join-Path $root "scratch"
     $null = New-Item -ItemType Directory -Path $scratch
     $sid = $account.SID.Value
@@ -31,7 +32,7 @@ try {
     foreach ($mode in "Profile", "Portable") {
         $stdout = Join-Path $root "$mode.stdout"
         $stderr = Join-Path $root "$mode.stderr"
-        $arguments = "pb08c-qualification.py --require-standard-user --historical-archive historical.tar --zip candidate.zip --scratch `"$scratch`" --mode $mode"
+        $arguments = "pb10-qualification.py --require-standard-user --historical-archive historical.tar --zip candidate.zip --scratch `"$scratch`" --mode $mode"
         $process = Start-Process -FilePath $python -ArgumentList $arguments -Credential $credentials -LoadUserProfile `
             -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
         Get-Content -LiteralPath $stdout, $stderr

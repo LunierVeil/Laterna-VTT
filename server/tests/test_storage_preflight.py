@@ -32,6 +32,10 @@ def install(tmp_path):
     server = tmp_path / "package" / "server"
     source = Path(__file__).resolve().parents[1] / "app"
     shutil.copytree(source, server / "app", ignore=shutil.ignore_patterns("__pycache__"))
+    helper = server / "tests"
+    helper.mkdir()
+    (helper / "__init__.py").write_text("")
+    shutil.copy2(Path(__file__).with_name("http_client.py"), helper / "http_client.py")
     home = tmp_path / "private profile"
     env = os.environ.copy()
     for name in ("DATABASE_URL", "UPLOAD_DIR", "GM_KEY_FILE", "LANTERNA_GM_KEY", "LANTERNA_PORTABLE"):
@@ -211,7 +215,7 @@ def test_linux_first_run_has_revision_and_active_scene(install):
     with sqlite3.connect(home / "lanterna.db") as conn:
         version = conn.execute("SELECT name FROM sqlite_schema WHERE name = 'alembic_version'").fetchone()
         assert version == ("alembic_version",)
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0001_alpha_baseline",)]
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0002_campaign_context",)]
         assert conn.execute("SELECT COUNT(*) FROM campaigns JOIN scenes ON scenes.id=campaigns.active_scene_id").fetchone() == (1,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -243,7 +247,8 @@ def test_existing_confirmed_alpha_is_never_stamped(install):
         conn.execute("DROP TABLE IF EXISTS alembic_version")
     before = snapshot(home)
     result = launch(install, no_init=True)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
+    assert "Несовместимая схема SQLite" in result.stderr
     assert snapshot(home) == before
 
 

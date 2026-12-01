@@ -1,4 +1,4 @@
-"""Read queries for the current single-campaign application."""
+"""Read the single persisted active campaign. Selectors never grant authority."""
 
 from __future__ import annotations
 
@@ -6,19 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ScalarSelect
 
-from . import config
-from .models import Campaign, User
-
-_PRIMARY_ORDER = (Campaign.created_at, Campaign.id)
+from .models import Campaign, InstanceState, User
 
 
 async def get_campaign(db: AsyncSession) -> Campaign:
-    # Кампания пока одна. Когда их станет несколько, она будет приходить
-    # из адреса, а хаб разделится по кампаниям.
-    query = select(Campaign)
-    if config.EXPERIMENTAL_VISIBILITY:
-        query = query.order_by(*_PRIMARY_ORDER)
-    return (await db.execute(query.limit(1))).scalar_one()
+    query = select(Campaign).join(InstanceState, InstanceState.active_campaign_id == Campaign.id).where(InstanceState.id == 1)
+    return (await db.execute(query)).scalar_one()
 
 
 async def find_user(db: AsyncSession, campaign: Campaign, name: str) -> User | None:
@@ -28,11 +21,10 @@ async def find_user(db: AsyncSession, campaign: Campaign, name: str) -> User | N
 
 
 def experimental_primary_campaign_id() -> ScalarSelect[str]:
-    """Choose the primary campaign independently of the outer recipient query."""
+    """Compatible import; both visibility modes use the persisted pointer."""
     return (
-        select(Campaign.id)
-        .order_by(*_PRIMARY_ORDER)
-        .limit(1)
+        select(InstanceState.active_campaign_id)
+        .where(InstanceState.id == 1)
         .correlate(None)
         .scalar_subquery()
     )

@@ -60,6 +60,11 @@ runners c Chromium headless shell установленной версии Playwr
 JUnit, server/Vite logs, screenshots и startup.json с временами создания canvas.
 Базы и ключи в artifacts не включаются.
 
+PB-10 добавляет один owner/campaign browser testcase: обычный inventory — 39
+случаев; восемь HTTP UUID сценариев сохранены. Native qualification opt-in
+переиспользует PB-08 harness через `pb10-qualification.py` для перехода на child
+revision и explicit restore. Power-loss выполняется отдельно на управляемых ВМ.
+
 [`inventory.json`](../web/tests/browser/inventory.json) задаёт ожидаемые имена
 testcase по suite и раскладку. При добавлении или переносе testcase обновите
 соответствующую запись в inventory и проверьте JUnit выбранной группы. Если

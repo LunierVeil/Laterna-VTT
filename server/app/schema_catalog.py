@@ -6,7 +6,9 @@ import json
 import sqlite3
 
 INITIAL_REVISION = "0001_alpha_baseline"
+CURRENT_REVISION = "0002_campaign_context"
 ALPHA_CATALOG_SHA256 = "9ad6459f345338d3cb76f5720090000b2f56bf2d1f439cfb53513d5979700c4b"
+CURRENT_CATALOG_SHA256 = "347606fe288e231b5e14a6ce212b3db75b9c7fd2bd47ee4575a4b6dd337be7a2"
 
 
 class SchemaState(StrEnum):
@@ -56,14 +58,24 @@ def identify_schema(connection: sqlite3.Connection) -> SchemaState:
     if " ".join((version[3] or "").split()) != _VERSION_TABLE:
         return SchemaState.DRIFT
     revisions = connection.execute("SELECT version_num FROM main.alembic_version LIMIT 2").fetchall()
-    if revisions != [(INITIAL_REVISION,)]:
+    expected = {INITIAL_REVISION: ALPHA_CATALOG_SHA256, CURRENT_REVISION: CURRENT_CATALOG_SHA256}
+    if len(revisions) != 1 or revisions[0][0] not in expected:
         return SchemaState.UNKNOWN
-    if catalog_digest([row for row in catalog if row != version]) != ALPHA_CATALOG_SHA256:
+    if catalog_digest([row for row in catalog if row != version]) != expected[revisions[0][0]]:
         return SchemaState.DRIFT
     return SchemaState.CURRENT
 
 
 def has_active_campaign_scene(connection: sqlite3.Connection) -> bool:
+    if connection.execute("SELECT 1 FROM main.sqlite_schema WHERE name='instance_state'").fetchone():
+        states = connection.execute("SELECT id,active_campaign_id,generation FROM instance_state LIMIT 2").fetchall()
+        if len(states) != 1 or states[0][0] != 1 or not isinstance(states[0][2], int) or states[0][2] < 0:
+            return False
+        return connection.execute(
+            "SELECT 1 FROM instance_state JOIN campaigns ON campaigns.id=active_campaign_id "
+            "JOIN scenes ON scenes.id=campaigns.active_scene_id AND scenes.campaign_id=campaigns.id "
+            "WHERE instance_state.id=1"
+        ).fetchone() is not None
     return connection.execute(
         "SELECT 1 FROM campaigns JOIN scenes ON scenes.id = campaigns.active_scene_id "
         "AND scenes.campaign_id = campaigns.id LIMIT 1"
@@ -88,3 +100,12 @@ def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
         return state
     except sqlite3.DatabaseError:
         return SchemaState.INVALID
+
+
+def supported_columns(connection: sqlite3.Connection) -> dict[str, set[str]]:
+    """Source-version schema for offline backup/restore, never an unknown catalog."""
+    if inspect_schema(connection) not in (SchemaState.ALPHA, SchemaState.CURRENT):
+        raise ValueError("Unsupported SQLite source catalog")
+    return {name: {row[0] for row in connection.execute(
+        "SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0", (name,))}
+        for kind, name, _, _ in sqlite_catalog(connection) if kind == "table"}

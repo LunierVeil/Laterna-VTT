@@ -7,19 +7,29 @@ from fastapi import routing
 
 from app import handlers, main
 
+PB10_PATHS = {"/api/bootstrap", "/api/instance/session", "/api/instance/login",
+              "/api/instance/logout", "/api/instance/revoke", "/api/campaigns",
+              "/api/campaigns/{campaign_id}/select"}
+
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def test_openapi_contract_unchanged():
-    assert fingerprint(main.app.openapi()) == "0a303c226656fe439608b12d6a6d65fee9a1e624c0f039a664b21fbc366948cf"
+    schema = json.loads(json.dumps(main.app.openapi()))
+    assert PB10_PATHS <= schema["paths"].keys()
+    for path in PB10_PATHS:
+        del schema["paths"][path]
+    for name in ("NewCampaign", "OwnerLogin"):
+        del schema["components"]["schemas"][name]
+    assert fingerprint(schema) == "0a303c226656fe439608b12d6a6d65fee9a1e624c0f039a664b21fbc366948cf"
 
 
 def test_rest_and_websocket_route_registry_unchanged():
     routes = [(route.path, sorted(getattr(route, "methods", []) or []), route.name)
               for route in getattr(routing, "iter_route_contexts", iter)(main.app.routes)
-              if (route.path or "").startswith(("/api/", "/ws/"))]
+              if (route.path or "").startswith(("/api/", "/ws/")) and route.path not in PB10_PATHS]
     assert fingerprint(routes) == "ce8651c425ec94b5f34478ec59d5950a2f2596ed0452a7847fe1b600ed8ad122"
 
 

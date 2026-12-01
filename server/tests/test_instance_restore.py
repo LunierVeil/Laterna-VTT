@@ -19,7 +19,7 @@ from app.db import Base
 from app.instance_backup import BackupError, verify_backup
 from app.models import Campaign, Character, Scene, Token, User
 from app.schema_catalog import INITIAL_REVISION, SchemaState, inspect_schema
-from .test_instance_backup import create, storage  # noqa: F401
+from .test_instance_backup import create, current_storage as storage  # noqa: F401
 from .test_storage_preflight import install, launch, snapshot  # noqa: F401
 
 
@@ -66,7 +66,7 @@ def test_wal_backup_restores_and_starts_with_original_accounts(storage, install,
         live.execute("UPDATE scenes SET name='Committed in WAL'")
         live.commit()
         assert Path(paths.database_url.database + "-wal").is_file()
-        assert inspect_schema(live) is SchemaState.ALPHA
+        assert inspect_schema(live) is SchemaState.CURRENT
         create(storage, target, external_key=external)
     before_source = snapshot(Path(paths.data_home))
     before_backup = snapshot(target)
@@ -83,7 +83,7 @@ def test_wal_backup_restores_and_starts_with_original_accounts(storage, install,
 import json, os, sys
 from contextlib import closing
 import sqlite3
-from fastapi.testclient import TestClient
+from tests.http_client import ContextClient as TestClient
 from app import main
 
 async def reject():
@@ -334,6 +334,7 @@ def test_unsupported_catalog_with_valid_manifest_is_rejected(bundle, tmp_path, o
     backup, schema = bundle
     database = backup / "lanterna.db"
     with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("DROP TABLE alembic_version")
         conn.execute("CREATE TABLE alembic_version ( version_num VARCHAR(32) NOT NULL, "
                      "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num) )")
         conn.execute("INSERT INTO alembic_version VALUES (?)", (revision,))

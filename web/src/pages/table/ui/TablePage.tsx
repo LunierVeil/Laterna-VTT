@@ -17,6 +17,7 @@ import type { Character, Message } from "../../../shared/api/protocol";
 import type { SystemBindings } from "../../../entities/character/ui/health-slot";
 
 interface TablePageProps {
+  onOpenCampaigns: () => void;
   systemBindings: SystemBindings;
   hideSidebar: boolean;
   hideRail: boolean;
@@ -41,7 +42,7 @@ interface TablePageProps {
 export function TablePage({
   systemBindings, hideSidebar, hideRail, onToggleSidebar, onToggleRail, onHideSidebar, onDismissNotice,
   socket, sceneId, stageRef, handleReady, diceOpen, closeDice, animatedRoll, diceAnimation,
-  openScene, openCharacter, error, notice,
+  openScene, openCharacter, error, notice, onOpenCampaigns,
 }: TablePageProps) {
   return (
     <div className={`app ${hideSidebar ? "hide-sidebar" : ""} ${hideRail ? "hide-rail" : ""}`}>
@@ -49,7 +50,7 @@ export function TablePage({
         <button aria-label={hideSidebar ? "Открыть панели" : "Свернуть панели"} aria-expanded={!hideSidebar} aria-controls="table-sidebar" onClick={onToggleSidebar}>{hideSidebar ? "Чат ›" : "‹ Скрыть чат"}</button>
         <button onClick={onToggleRail}>{hideRail ? "Инструменты" : "Свернуть инструменты"}</button>
       </div>
-      <TopBar socket={socket} sceneId={sceneId!} />
+      <TopBar socket={socket} sceneId={sceneId!} onOpenCampaigns={onOpenCampaigns} />
       <main>
         <ToolRail socket={socket} stageRef={stageRef} />
         <div className="scene-area">

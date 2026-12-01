@@ -22,13 +22,13 @@ from .gameplay_visibility import capture_scene, calculate_bounded
 
 
 @asynccontextmanager
-async def projection_session():
+async def projection_session(*, factory=None):
     """Own read session; release SQLite read locks even on ASGI cancellation.
 
     AnyIO level cancellation can interrupt SQLAlchemy's asyncio-shielded close.
     Keep cleanup shielded from the request cancel scope, not the calculation.
     """
-    db = SessionLocal()
+    db = (factory or SessionLocal)()
     try:
         yield db
     finally:
@@ -63,25 +63,9 @@ async def recipient(db: AsyncSession, session_hash: str, *, scene_id: str | None
 
 
 async def _recipient(db: AsyncSession, session_hash: str, *, scene_id: str | None = None):
-    if not session_hash:
-        return None
-    # Scalar columns deliberately bypass SQLAlchemy's identity map: an earlier
-    # request check must not mask a committed role/session/campaign change.
-    query = (select(AuthSession.created_at, User.id, User.name, User.is_gm,
-                    Campaign.id, Campaign.active_scene_id).select_from(AuthSession)
-             .join(User, User.id == AuthSession.user_id)
-             .join(Campaign, Campaign.id == User.campaign_id)
-             .where(AuthSession.token_hash == session_hash, Campaign.id == experimental_primary_campaign_id()))
-    if scene_id is not None:
-        query = query.join(Scene, Scene.campaign_id == Campaign.id).where(
-            Scene.id == scene_id, (User.is_gm | (Scene.id == Campaign.active_scene_id)))
-    row = (await db.execute(query)).first()
-    if row is None:
-        return None
-    created, user_id, name, is_gm, campaign_id, active_id = row
-    if session_expired(created):
-        return None
-    return Actor(user_id, name, bool(is_gm), session_hash), campaign_id, active_id
+    from .campaign_context import resolve
+    ctx = await resolve(db, session_hash, scene_id=scene_id)
+    return (ctx.actor, ctx.campaign_id, ctx.active_scene_id) if ctx is not None else None
 
 
 async def command_target_visible(db, scene, actor, name, payload):

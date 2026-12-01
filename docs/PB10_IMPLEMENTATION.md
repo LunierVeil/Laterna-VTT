@@ -1,0 +1,193 @@
+# PB-10 — реализация и приёмка
+
+**Кандидат в Draft PR #106; production review ещё не получено.** Issue #51
+остаётся OPEN. PB-11 и PB-12 не входят в изменение.
+
+Основание: [утверждённая спецификация](PB10_CAMPAIGN_CONTEXT.md),
+[Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51),
+master `ba0209501a75445aec930d8a7792be97eccd0799`.
+В задании владельца принято независимое scope review точного HEAD
+`d6b64ac0260ad80e3c2bbca242558cb32d377a15`: R01–R05 закрыты на уровне проекта,
+разрешены итерации II–V. Это одобрение проекта, а не новых production-изменений.
+
+## Решения владельца при реализации
+
+| ID | Статус и источник | Контракт |
+| --- | --- | --- |
+| D01–D08 | APPROVED, 01.12.2026; сохранены в разделе 12 спецификации | Campaign-local User, отдельное owner-полномочие, явный GM новой кампании, metadata/list/select неактивных кампаний, bounded online fence, offline выбор, безопасный inactive login/invite, persisted FoW и очистка transient |
+| D09 | APPROVED, явный ответ владельца: «Привязать AuthSession к generation, сохранить хеши» | Новое nullable поле только в дочерней revision. Старый bearer не оживает при A→B→A даже с узнанной текущей generation; для игры нужен новый вход |
+| D10 | APPROVED, явный ответ владельца: «Да, отзывать сессии при явном restore» | Public restore сохраняет хеши и игровые данные, обнуляет AuthSession.generation и завершает OwnerSession. В Alpha/0001 без generation истекает существующий срок сессии. Внутренние crash recovery/rebind/upgrade копии остаются точными |
+
+OPEN-решения будущих PB не повышаются до APPROVED. Числа deadlines, код
+и реализация миграционного перехода являются проверяемым кандидатом этого PR.
+
+## Изменённые контракты
+
+- `0002_campaign_context` — единственная дочерняя revision неизменённой
+  `0001_alpha_baseline`. Singleton InstanceState хранит выбранную кампанию и
+  generation; OwnerSession независима от игровых User. Session.generation
+  привязывает игровой вход к конкретной активации кампании.
+- Resolver перечитывает session/user/membership/active state/generation.
+  Проверки обязательны в legacy и experimental. Родительские UUID, ownership,
+  folder/character/token и JSON combat references не дают доступа к другой кампании.
+- `/api/bootstrap` возвращает только opaque campaign UUID, generation и
+  сессионный CSRF nonce. Это precondition, не полномочие. Защищённые REST/media
+  требуют `X-Laterna-Campaign-Id` + `X-Laterna-Campaign-Generation` или query
+  `campaign_id` + `generation` для загрузчиков медиа. Отсутствие — 428,
+  stale при актуальном membership — 409; недействительный principal отклоняется
+  прежде сравнения клиентского значения.
+- Изменяющий HTTP требует разрешённый Origin и CSRF. Preauth login/invite
+  использует JSON + `X-Laterna-Request: 1`. Owner использует отдельный nonce,
+  host-only HttpOnly SameSite=Strict cookie, Secure при HTTPS; срок 1800 секунд,
+  серверные expiry, rotation, logout и revoke. Cookie/клиентский флаг GM не
+  повышают полномочия. Лимит перебора ключа общий с прежним входом по ключу ГМ.
+- Owner API: `/api/instance/session`, `/login`, `/logout`, `/revoke`;
+  `/api/campaigns` list/create и `/{id}/select`. Create атомарно создаёт
+  кампанию, сцену и явно заданного GM. Owner видит только metadata неактивных
+  кампаний, не их игровой контент.
+- WS handshake несёт ожидаемую пару в query. Сервер заново проверяет её после
+  admission. Только snapshot/campaign получают дополнительные campaign metadata;
+  прежние команды, события, seq/cmd_id/base_seq, D&D 2014/mob сохранены.
+- Один существующий campaign lock: lifecycle → scene → DB → commit → publish.
+  Внутренний nested вызов использует admission только своего asyncio task;
+  публичный reentry отвергается. Суммарное ожидание обычных locks — 2 секунды,
+  select admission — 5; операция — 30 секунд, select — 10, send — прежние 5.
+  HTTP admission охватывает body/stream/upload. Cancellation не оставляет
+  разрешённый detached commit. Неопределённое подтверждение commit закрывает
+  admission состоянием HOLD до остановки и проверки экземпляра.
+- Switch закрывает старые sockets, очищает pending uploads, preview/readers,
+  temporary light и undo, затем атомарно меняет pointer/generation. SQLite FoW,
+  сцены, листы и instance HP сохраняются. При потерянном HTTP-ответе UI заново
+  читает metadata; изменение не повторяется автоматически.
+- Клиент использует единственный Zustand store. Смена identity/pair атомарно
+  сбрасывает приватную проекцию; синхронный epoch отменяет fetch, retry, старые
+  frames и optimistic rollback до React cleanup. Snapshot сохраняет проверенную
+  pair identity. GM scene key разделён по campaign UUID. Pixi владеет ресурсами
+  конкретного stage, прекращает старые callbacks и выгружает завершённые загрузки
+  при уничтожении. Owner context хранится отдельно; новый игровой вход явный.
+
+## Offline переход и восстановление
+
+Не запускать команды над живым сервером. В рамках разработки используются
+только изолированные synthetic fixtures. Следующие команды описывают
+разрешённый владельцу эксплуатационный путь, а не автоматически выполненную
+миграцию пользовательского стола.
+
+Alpha по-прежнему проходит прежний copy upgrade → `0001`, с сохранением Alpha
+и явной activation. PB-10 runtime не запускает игру над Alpha либо `0001`.
+После остановки `0001` выполняется конкретный переход на новую копию:
+
+```bash
+python -m app.migration_cli prepare-beta --source /absolute/Beta0001 --destination /absolute/PB10
+python -m app.migration_cli status
+python -m app.migration_cli activate
+python -m app.migration_cli select
+```
+
+При нескольких старых Campaign первая команда отказывает до fence/копирования
+и показывает локальному оператору только UUID/имена. Повторить с явным
+`--campaign UUID`. Не выбирать стол через SQL LIMIT 1.
+
+Сохраняются проверяемый backup, receipt/fence, identity/lock проверки,
+private staging и **тот же единственный `activation.json`**. Parent evidence
+предыдущего Alpha→0001 сохраняет его retirement; не разрешает runtime и не
+заменяет текущую activation. Нет отдельного cutover либо обхода lost-registration
+HOLD. Отказ/ENOSPC оставляет исходник; повтор использует проверенную отмену
+и новую цель. Старые схемы backup проверяются по собственному точному каталогу,
+а не по новой ORM. Новые known catalog и active state проверяются до seed.
+
+Public restore D10 выполняет отзыв внутри staging до публикации и повторно
+проверяет защищённые данные. После воспроизведённой потери каталога restore
+при hard power-off добавлены существующие PB-08 file/directory barriers для
+скопированных файлов и целевого parent; повтор на ext4/Btrfs/XFS — PASS. Backup/источник неизменны. Selected campaign/gen,
+User/password/token hashes, UUID, листы, HP, FoW, медиа и ключ сохраняются.
+При exact recovery/rebind сессии не переписываются. Нельзя подменять recovery
+публичным restore, поскольку их утверждённые правила сессий различаются.
+
+Windows сохраняет runtime **PERSIST + EXTRA**, cold/hot sidecar preflight и
+прежние directory barriers. Инициализация новой SQLite теперь использует
+атомарный seed/revision writer также на Windows с PERSIST + EXTRA.
+Полная матрица PB-08 не повторяется автоматически; целевые повторы описаны ниже.
+
+## Трассировка приёмки T01–T36
+
+Нумерация и исходные критерии [раздела 9 спецификации](PB10_CAMPAIGN_CONTEXT.md#10-матрица-тестов)
+сохраняются. Здесь перечислены исполняемые проверки; suite результат относится
+к проверенному дереву, а CI — только к точному SHA своего run.
+
+| ID | Исполняемые проверки и наблюдаемые гарантии |
+| --- | --- |
+| T01 | [management](../server/tests/test_campaign_management.py): Unicode/валидация create, отдельный GM и rollback после flush при ошибке аккаунта |
+| T02 | management + [isolation](../server/tests/test_campaign_isolation.py): list только owner, обычный GM не перечисляет кампании |
+| T03 | management/context/isolation: A/B/C, singleton pointer, no-op select без лишней generation |
+| T04 | management concurrent select: два HTTP со старой парой; один success, другой stale, один новый pointer/gen |
+| T05 | context + isolation + прежние [handlers](../server/tests/test_handlers.py): подставленные ID/роль не создают authority |
+| T06 | isolation + [PB-02](../server/tests/test_pb02_projection.py): чужие сцена/preview/media — 404, private/no-store, отсутствие содержимого B |
+| T07 | context + [auth boundary](../server/tests/test_auth_session_boundary.py) + PB-02: inactive, expiry/revoke/removed principal и свежая роль |
+| T08 | isolation + handlers: foreign token/wall/folder/character/owner, включая повреждённый Character.owner_id; нет DTO и изменения DB/seq |
+| T09 | isolation: foreign combat token JSON даёт fail-closed, без name/HP B |
+| T10 | isolation + handlers: scoped bulk detach и отказ при повреждённых cross references; B и seq неизменны |
+| T11 | isolation + [invites](../server/tests/test_handlers.py): inactive invite/info/reset и отсутствие membership/data leak |
+| T12 | isolation + PB-02 в обоих режимах: чужой handshake без snapshot/join/fanout |
+| T13 | isolation + handlers: закрытие реальных WS после switch, прежний binding не пишет новую кампанию |
+| T14 | [lifecycle](../server/tests/test_campaign_lifecycle.py) + PB-02 публикационные barriers: serialization lock/commit/send, проверки до отправки |
+| T15 | context/isolation + [frontend context](../web/tests/campaign-context.test.ts): A→B→A cookie/hash, delayed handshake, DTO и retry |
+| T16 | [gameplay projection](../server/tests/test_gameplay_projection.py) + PB-02: delayed LOS/recipient/projection и fresh publication |
+| T17 | lifecycle: stalled HTTP/media/upload против select, bounded admission и отсутствие detached write |
+| T18 | isolation + PB-02/media regressions: original/preview/pending/grant и безопасные attachment references в обоих режимах |
+| T19 | isolation + handlers + [browser auth](../web/tests/browser/auth.test.mjs): persisted сцены/листы/HP/FoW, transient cleanup и новый вход |
+| T20 | [upgrade](../server/tests/test_campaign_upgrade.py) + [Alpha](../server/tests/test_alpha_upgrade.py) + qualification harness: Alpha→0001→PB10, UUID/данные/ключ/медиа и retained sources |
+| T21 | context/upgrade + [preflight](../server/tests/test_storage_preflight.py): unknown/drift/corrupt HOLD, неоднозначность до fence, explicit UUID |
+| T22 | upgrade + [gate](../server/tests/test_pre_upgrade.py)/[cutover](../server/tests/test_offline_cutover.py) + VM checkpoints: отказ staging/публикации/activation, исходники сохранены |
+| T23 | context/isolation + qualification restart: persisted pointer/gen после запуска, новый handshake |
+| T24 | [backup](../server/tests/test_instance_backup.py), [restore](../server/tests/test_campaign_restore.py), harness: атомарный snapshot, selected state, сохранность и D10 |
+| T25 | полный backend + [socket](../web/tests/socket.test.ts) + Chromium: D&D/mob/seq/cmd_id/base_seq/reconnect |
+| T26 | backend/frontend/typecheck/build, Chromium inventory, Fast CI и Windows candidate; точные SHA фиксируются в PR и evidence |
+| T27 | management/restore: owner expiry/rotation/logout/replay, retained hashes при restore |
+| T28 | management/isolation + browser auth: GM-to-owner escalation/owner-to-gameplay запрещены, Origin/CSRF проверены |
+| T29 | isolation + lifecycle + frontend context: missing/stale precondition и delayed A→B→A, без DTO/write/публикации |
+| T30 | lifecycle + PB-02 + auth boundary: revoke/logout и publication порядок, отсутствие выдачи после revoke commit |
+| T31 | lifecycle: public reentry, обратный lock order, nested внутри одного task, bounded scene lock |
+| T32 | lifecycle + socket: stalled body/upload/media/send, deadline/cancellation и отсутствие старого retry |
+| T33 | upgrade/restore/preflight + VM evidence: child revision, прежняя 0001, known catalog, PERSIST + EXTRA, recovery/rebind |
+| T34 | lifecycle + browser owner UI: известный rollback после disconnect, uncertain commit HOLD, lost successful response через metadata |
+| T35 | frontend context/session-loading/socket + browser owner: нет старого Zustand/cached DTO/rollback/retry/Pixi, campaign-specific storage keys |
+| T36 | context/upgrade/isolation + browser owner: explicit offline выбор, безопасные inactive входы, сохранение игровых данных при возврате |
+
+## Проверки и платформенные доказательства
+
+Локальный immutable baseline принятого `d6b64ac…`: 1126 passed, 2 skipped.
+Red исходного Campaign Lookup подтверждён на отдельной копии этого дерева.
+Новые Red дополнительно воспроизвели старый WS retry после epoch и выдачу
+foreign owner UUID из повреждённого Character; соответствующие Green пройдены.
+
+В рабочем дереве подтверждены backend 1172 passed / 2 skipped (xdist loadfile,
+4 workers), frontend 143 passed, typecheck/build, 39 основных Chromium cases
+и восемь HTTP UUID cases, 58 служебных unittest. Browser inventory увеличен
+на один owner/campaign testcase; прежние 38 и восемь HTTP проверок сохранены.
+Exact-SHA CI ещё необходимо зафиксировать после push.
+
+[PB-10 qualification harness](../scripts/pb10-qualification.py) переиспользует
+[PB-08 harness](../scripts/pb08c-qualification.py), не добавляет production hooks.
+[VM controller](../scripts/pb10-vm-matrix.py) автоматизирует существующие KVM ВМ.
+Требуются фиксированный NTFS, standard user, Profile/Portable; Ubuntu ext4,
+Btrfs и XFS. Reboot — реальный reboot гостя с новым boot ID, power-off — QMP
+stop/quit гипервизора с новым запуском. SIGKILL backend не считается power loss.
+
+Windows: source fence, child DDL/revision, до/после target publication,
+до/после activation, confirmed-write, recovery, после explicit restore;
+reboot + power-off, ещё два независимых confirmed-write hard-off на каждый
+режим. Linux: DDL, target publication, activation, confirmed-write, recovery,
+explicit restore; reboot + power-off на каждой из трёх FS.
+
+Confirmed-write checkpoint находится сразу после успешного production
+`campaign_lifecycle.commit(SessionLocal)` при живом lifespan. В одной транзакции
+подтверждаются игровая запись, Session.generation и singleton generation.
+Восстановление проверяет record/hash/gen, UUID/scene/sheet/media/key, integrity/FK,
+исходники и отсутствие seed/fallback. Для restore отдельно проверяются сохранённые
+hashes и отозванные права; backup не изменён.
+
+Матрица выполняется. Не считать её завершённой по перечислению сценариев.
+Результаты и source manifest будут приложены для независимого review.
+Проверки production-кода не являются независимым APPROVED. До такого review
+PR остаётся Draft; Ready/merge/закрытие #51 запрещены текущим заданием.

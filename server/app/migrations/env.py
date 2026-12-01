@@ -11,7 +11,7 @@ if connection.dialect.name != "sqlite" or connection.dialect.driver != "pysqlite
     raise RuntimeError("Laterna migrations require synchronous SQLite.")
 source = context.config.attributes.get("source_state")
 driver = connection.connection.driver_connection
-if (not driver.in_transaction or source not in (SchemaState.EMPTY, SchemaState.ALPHA)
+if (not driver.in_transaction or source not in (SchemaState.EMPTY, SchemaState.ALPHA, SchemaState.CURRENT)
         or inspect_schema(driver) is not source):
     raise RuntimeError("The locked SQLite source does not match the selected migration path.")
 

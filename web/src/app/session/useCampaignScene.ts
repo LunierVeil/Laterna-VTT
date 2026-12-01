@@ -1,3 +1,4 @@
+import { campaignContext, request } from "../../shared/api/campaign-context";
 import { useCallback, useEffect, useState } from "react";
 import { useUi, selectSessionEpoch } from "../../state/public";
 import { projectionActions } from "../../state/bridge";
@@ -11,7 +12,7 @@ export function loadCampaignData(onScene: (id: string) => void): {cancel: () => 
   const current = projectionActions.captureSession();
   const active = () => !controller.signal.aborted && current();
   const read = async (url: string) => {
-    const response = await fetch(url, {signal: controller.signal});
+    const response = await request(url, {signal: controller.signal});
     if (!response.ok) throw new Error(`${url}: ${response.status}`);
     return response.json();
   };
@@ -21,7 +22,7 @@ export function loadCampaignData(onScene: (id: string) => void): {cancel: () => 
   const campaign = read("/api/campaign")
     .then((campaign: {active_scene_id: string; scenes?: SceneInfo[]}) => {
       if (!active()) return;
-      const saved = localStorage.getItem(GM_SCENE);
+      const saved = localStorage.getItem(`${GM_SCENE}:${campaignContext()?.campaign_id ?? ""}`);
       const allowed = campaign.scenes?.some(scene => scene.id === saved);
       onScene(allowed ? saved! : campaign.active_scene_id);
     })
@@ -53,7 +54,7 @@ export function useCampaignScene(
   }, [epoch]);
   const openScene = useCallback((id: string) => {
     if (useUi.getState().sessionEpoch !== epoch || !useUi.getState().me) return;
-    localStorage.setItem(GM_SCENE, id);
+    localStorage.setItem(`${GM_SCENE}:${campaignContext()?.campaign_id ?? ""}`, id);
     setRoute({epoch, id});
   }, [epoch]);
 

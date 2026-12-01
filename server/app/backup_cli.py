@@ -10,7 +10,8 @@ from .data_home import resolve_storage
 from .db import Base
 from .instance_backup import BackupError, verify_backup
 from .instance_restore import restore_backup
-from .storage_preflight import StorageError
+from .storage_preflight import StorageError, open_quiescent_sqlite
+from .schema_catalog import supported_columns
 
 
 def main(argv=None) -> int:
@@ -29,9 +30,10 @@ def main(argv=None) -> int:
             print(f"Backup: SUCCESS\nDataHome: {result['home']}\nFiles: {result['files']}\n"
                   f"Verification: PASSED\nLocation: {result['location']}")
         else:
-            from . import models  # noqa: F401 — register the persistent schema
-
-            schema = {table.name: set(table.columns.keys()) for table in Base.metadata.sorted_tables}
+            if not args.backup.is_absolute():
+                raise BackupError("Укажите абсолютный путь к копии.")
+            with open_quiescent_sqlite(args.backup / "lanterna.db") as source:
+                schema = supported_columns(source)
             if args.command == "verify":
                 if not args.backup.is_absolute():
                     raise BackupError("Укажите абсолютный путь к копии.")

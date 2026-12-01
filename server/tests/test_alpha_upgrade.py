@@ -1,3 +1,4 @@
+from .conftest import create_alpha_schema
 import asyncio
 from contextlib import closing
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -52,7 +53,7 @@ def alpha(tmp_path):
     (uploads / MEDIA_NAME).write_bytes(b"synthetic media\0fixture")
     Path(paths.gm_key).write_bytes(b"synthetic-gm-key\n")
     engine = create_engine(paths.database_url.set(drivername="sqlite"))
-    Base.metadata.create_all(engine)
+    create_alpha_schema(engine)
     with Session(engine) as db, db.begin():
         db.add(Campaign(id=uid(1), name="Alpha", active_scene_id=uid(5), created_at=NOW))
         db.add_all([
@@ -77,11 +78,12 @@ def alpha(tmp_path):
             Message(id=uid(13), campaign_id=uid(1), author_id=uid(3), author="Player", text="Roll",
                     kind="roll", roll_json=json.dumps({"dice": [17], "total": 19}), created_at=NOW),
             Message(id=uid(15), campaign_id=uid(1), author_id=uid(2), author="GM", text="Welcome", created_at=NOW),
-            AuthSession(token_hash=token_digest("fixture-player-session"), user_id=uid(3), created_at=NOW),
-            AuthSession(token_hash=token_digest("fixture-gm-session"), user_id=uid(2), created_at=NOW),
             Invite(token_hash=token_digest("fixture-invite"), campaign_id=uid(1), created_at=NOW, expires_at=NOW,
                    reusable=True, paused=False, token_value="fixture-invite"),
         ])
+    with engine.begin() as conn:
+        for token, user in [("fixture-player-session", uid(3)), ("fixture-gm-session", uid(2))]:
+            conn.exec_driver_sql("INSERT INTO sessions (token_hash,user_id,created_at) VALUES (?,?,?)", (token_digest(token), user, NOW))
     engine.dispose()
     return paths
 
@@ -108,13 +110,18 @@ def read_game_state(database):
         engine = create_async_engine(url)
         try:
             async with AsyncSession(engine) as db:
-                campaign_id = (await db.execute(select(experimental_primary_campaign_id()))).scalar_one()
+                campaign_id = (await db.execute(select(Campaign.id))).scalar_one()
                 campaign = await db.get(Campaign, campaign_id)
                 player = await find_user(db, campaign, "Player")
-                gm = await session_user(db, "fixture-gm-session")
-                active = await session_user(db, "fixture-player-session")
+                async def frozen_session(token):
+                    # Verify preserved historical hashes/users; PB-10 runtime
+                    # deliberately requires a subsequent 0001→PB10 upgrade.
+                    row = (await db.execute(text("SELECT user_id FROM sessions WHERE token_hash=:hash"), {"hash": token_digest(token)})).first()
+                    return await db.get(User, row[0]) if row else None
+                gm = await frozen_session("fixture-gm-session")
+                active = await frozen_session("fixture-player-session")
                 assert active.id == player.id and not active.is_gm and gm.is_gm
-                assert await session_user(db, "missing") is None
+                assert await frozen_session("missing") is None
                 scene = await db.get(Scene, campaign.active_scene_id)
                 hero = await db.get(Character, uid(7))
                 npc = await db.get(Character, uid(9))
