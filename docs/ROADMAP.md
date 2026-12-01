@@ -250,7 +250,7 @@ UX-аудит вкладки «Главное», HP/КД/характерист�
 
 - Personal/shared текущий обзор, физическая модель света и формат хранения
   индивидуальной разведки, её бюджет и детали сброса.
-- DDL/API и детали lifecycle PB-10. Campaign-local User, отдельный owner,
+- Независимая production-приёмка PB-10. Campaign-local User, отдельный owner,
   явный GM, metadata/list/select неактивных кампаний, минимальный online fence,
   offline выбор неоднозначного старого стола, безопасные inactive login/invite
   и сохранение FoW с очисткой transient утверждены 01.12.2026 в

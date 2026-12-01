@@ -685,26 +685,27 @@ PB-12 добавляет единую объектную AccessPolicy и GM/all/
 | ID | Решение владельца | Статус | История выбора / граница |
 | --- | --- | --- | --- |
 | D01 · M1 | Сохранить campaign-local User | APPROVED | M2 global account + memberships рассмотрен и отложен. Одинаковые имена/пароли не объединяют UUID |
-| D02 | Отдельное instance-management полномочие, не наследуемое от GM-local | APPROVED | Автоматическое управление instance любым GM отклонено. Конкретный owner session контракт 6.1 остаётся DRAFT |
+| D02 | Отдельное instance-management полномочие, не наследуемое от GM-local | APPROVED | Автоматическое управление instance любым GM отклонено. Контракт 6.1 принят scope review; параметры кандидата ожидают production review |
 | D03 | Явно создавать GM новой кампании | APPROVED | Select/create не копирует credentials и не переносит роль текущего GM |
 | D04 | Неактивные кампании доступны owner только для metadata/list/select | APPROVED | Игровое чтение/редактирование неактивного мира не входит в PB-10 |
-| D05 | Минимальный безопасный online lifecycle fence | APPROVED | Maintenance-only рассмотрен как альтернатива. Конкретные locks/deadlines/failure recovery в разделе 11 — DRAFT |
+| D05 | Минимальный безопасный online lifecycle fence | APPROVED | Maintenance-only рассмотрен как альтернатива. Контракт раздела 11 принят scope review; реализация кандидата ожидает review |
 | D06 | Явный offline выбор при неоднозначных старых кампаниях | APPROVED | LIMIT 1 и выбор первой по дате не определяют намерение владельца |
 | D07 | Inactive invite/login не дают игрового доступа и не раскрывают чужие данные | APPROVED | Точные тексты отказов и UI могут уточняться без ослабления этого требования |
-| D08 | Persisted FoW и игровые данные сохраняются; transient preview, временный свет и undo очищаются при switch | APPROVED | Новая persisted exploration модель PB-15 не добавляется; детали очистки при отказе switch предложены в DRAFT разделе 11 |
+| D08 | Persisted FoW и игровые данные сохраняются; transient preview, временный свет и undo очищаются при switch | APPROVED | Новая persisted exploration модель PB-15 не добавляется; контракт очистки при отказе принят scope review раздела 11 |
 
 | Замечание | Изменённая проектная граница | Плановые проверки | Статус исправления |
 | --- | --- | --- | --- |
-| PB10-R01 | Owner principal/session, expiry/revoke/rotation/cookie/CSRF, без GM escalation — 6.1 | T27–T28, T30 | Уточнено в DRAFT, ожидает независимого review |
-| PB10-R02 | Обязательный REST generation precondition, delayed requests и A→B→A — 6.2 | T14–T16, T29 | Уточнено в DRAFT, ожидает независимого review |
-| PB10-R03 | Один владелец lifecycle lock, общий deadline, revoke/cancel и recovery — 11.1–11.2 | T17, T30–T32, T34 | Уточнено в DRAFT, ожидает независимого review |
-| PB10-R04 | Compatibility matrix и прежний upgrade/recovery, Windows PERSIST + EXTRA — 7.1–7.2 | T20–T24, T33 | Уточнено в DRAFT, ожидает независимого review |
-| PB10-R05 | Reset Zustand/transport/caches и отдельный игровой вход — 6.3 | T15, T35–T36 | Уточнено в DRAFT, ожидает независимого review |
+| PB10-R01 | Owner principal/session, expiry/revoke/rotation/cookie/CSRF, без GM escalation — 6.1 | T27–T28, T30 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
+| PB10-R02 | Обязательный REST generation precondition, delayed requests и A→B→A — 6.2 | T14–T16, T29 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
+| PB10-R03 | Один владелец lifecycle lock, общий deadline, revoke/cancel и recovery — 11.1–11.2 | T17, T30–T32, T34 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
+| PB10-R04 | Compatibility matrix и прежний upgrade/recovery, Windows PERSIST + EXTRA — 7.1–7.2 | T20–T24, T33 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
+| PB10-R05 | Reset Zustand/transport/caches и отдельный игровой вход — 6.3 | T15, T35–T36 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
 
-OPEN до реализации остаются точное имя/DDL новой revision и окончательные
-DTO/тексты UI. Конкретные предложения R01–R05 представлены в этом документе
-для повторного scope review. Их самостоятельная проверка автором не закрывает
-независимые замечания. Полномочие на production-реализацию не предоставлено.
+В scope review точного `d6b64ac0260ad80e3c2bbca242558cb32d377a15` замечания
+R01–R05 приняты и закрыты; владелец отдельно разрешил production-реализацию.
+Имя/DDL revision, DTO, параметры и тексты текущего кандидата зафиксированы в
+[отчёте реализации](PB10_IMPLEMENTATION.md). Независимое production review
+ещё требуется; собственные проверки автора его не заменяют.
 
 ## 13. Затрагиваемые файлы будущей реализации
 

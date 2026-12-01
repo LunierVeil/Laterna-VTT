@@ -55,7 +55,14 @@ try {
     $Page = Invoke-WebRequest $env:SMOKE_BASE -TimeoutSec 10
     if ($Page.Content -notmatch 'Laterna') { throw 'Packaged frontend missing' }
     $Body = @{key=$env:LANTERNA_GM_KEY; name='Package smoke GM'; password=[guid]::NewGuid().ToString('N')} | ConvertTo-Json
-    Invoke-RestMethod "$env:SMOKE_BASE/api/gm/login" -Method Post -ContentType 'application/json' -Body $Body | Out-Null
+    $Context = Invoke-RestMethod "$env:SMOKE_BASE/api/bootstrap"
+    $Headers = @{
+        'Origin' = $env:SMOKE_BASE
+        'X-Laterna-Request' = '1'
+        'X-Laterna-Campaign-Id' = $Context.campaign_id
+        'X-Laterna-Campaign-Generation' = [string]$Context.generation
+    }
+    Invoke-RestMethod "$env:SMOKE_BASE/api/gm/login" -Method Post -ContentType 'application/json' -Headers $Headers -Body $Body | Out-Null
     & $Python "$PSScriptRoot/package-smoke.py"
     if ($LASTEXITCODE -ne 0) { throw 'Repository smoke-test against packaged application failed' }
     Write-Host 'PASS: extracted embedded Python, frontend and full repository smoke-test'
