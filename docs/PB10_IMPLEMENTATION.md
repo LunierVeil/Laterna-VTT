@@ -84,6 +84,22 @@ python -m app.migration_cli activate
 python -m app.migration_cli select
 ```
 
+На Linux команды выше запускаются из `server` Python-интерпретатором этой
+установки. На Windows embedded Python использует изолированный `._pth`;
+из корня распакованного ZIP явно подключить `server`:
+
+```powershell
+$Entry = "import sys; sys.path.insert(0, 'server'); from app.migration_cli import main; raise SystemExit(main())"
+& .\python\python.exe -X utf8 -c $Entry prepare-beta --source 'C:\Beta0001' --destination 'C:\PB10Data'
+& .\python\python.exe -X utf8 -c $Entry status
+& .\python\python.exe -X utf8 -c $Entry activate
+& .\python\python.exe -X utf8 -c $Entry select
+```
+
+Указать реальные абсолютные пути, остановить прежний runtime и сохранить
+внешнюю регистрацию установки. Не удалять её ради запуска нового ZIP.
+Инструкции PB-10 включены в Windows ZIP и проверяются package smoke.
+
 При нескольких старых Campaign первая команда отказывает до fence/копирования
 и показывает локальному оператору только UUID/имена. Повторить с явным
 `--campaign UUID`. Не выбирать стол через SQL LIMIT 1.
@@ -241,6 +257,7 @@ docs/PB10_QUALIFICATION_EVIDENCE.md
 docs/ROADMAP.md
 docs/STATE_LIFECYCLE.md
 docs/qualification/PB10_SOURCE_MANIFESTS.json
+scripts/build-windows.ps1
 scripts/pb10-qualification.py
 scripts/pb10-vm-matrix.py
 scripts/test-pb08c-standard-user.ps1

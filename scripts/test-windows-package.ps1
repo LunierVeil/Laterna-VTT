@@ -14,6 +14,9 @@ try {
     foreach ($Required in @('python/python.exe','server/app/main.py','server/app/backup_cli.py','server/app/backup_control.py','docs/PB06_BACKUP.md','docs/PB07_AUTOMATIC_BACKUP.md','docs/PB07_RECOVERY_RUNBOOK.md','web/dist/index.html','laterna.bat','laterna.ps1','LICENSE','SOURCE_COMMIT.txt')) {
         if (-not (Test-Path "$App/$Required")) { throw "Package missing $Required" }
     }
+    foreach ($Required in @('docs/PB10_IMPLEMENTATION.md','docs/PB10_CAMPAIGN_CONTEXT.md')) {
+        if (-not (Test-Path "$App/$Required")) { throw "Package missing $Required" }
+    }
     foreach ($Private in @('server/lanterna.db','server/gm_key.txt','server/uploads','.env','data','Laterna Backups','laterna-storage-mode.txt')) {
         if (Test-Path "$App/$Private") { throw "Private data in package: $Private" }
     }
