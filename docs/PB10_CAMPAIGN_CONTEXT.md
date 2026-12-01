@@ -1,7 +1,9 @@
 # PB-10 — сохранённые кампании и доверенный контекст
 
 **DRAFT для независимого scope review.** Реализация PB-10 и миграция данных
-ожидают согласования этого проекта и решений владельца в разделе 12.
+ожидают повторного независимого scope review этого проекта.
+Восемь продуктовых решений утверждены владельцем 01.12.2026 в разделе 12.
+Детали R01–R05 ниже остаются DRAFT до приёмки точного HEAD.
 [Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51) ·
 [PB-11 / #52](https://github.com/LunierVeil/Laterna-VTT/issues/52) ·
 [PB-12 / #53](https://github.com/LunierVeil/Laterna-VTT/issues/53).
@@ -10,7 +12,9 @@
 [PB-09 / PR #105](https://github.com/LunierVeil/Laterna-VTT/pull/105).
 Проверенный production HEAD PB-09 — `f68551dc38ecb29413f561d529a6c09b2271b3d4`.
 Ссылки на код ниже относятся к этому дереву. AS-IS отделён от предложений
-DRAFT и решений OPEN. Критерии будущих тестов обозначены как плановые.
+DRAFT, APPROVED и оставшихся вопросов OPEN. Критерии будущих тестов обозначены
+как плановые. Эта редакция отвечает на scope review PR #106 для HEAD
+`a72dfa1a9a8163e2996ac96d62d96f9e0b00d578` и замечания PB10-R01–R05.
 
 ## 1. Подтверждённое состояние и источники
 
@@ -26,7 +30,8 @@ DRAFT и решений OPEN. Критерии будущих тестов об�
 APPROVED владельцем — один DataHome, одна SQLite, несколько сохранённых
 кампаний одного мастера и одна активная игровая партия на экземпляр.
 Сервер определяет кампанию, пользователя и роль.
-Membership, управление неактивными кампаниями и точный lifecycle остаются OPEN.
+Уточнения membership, управления и lifecycle APPROVED перечислены в разделе 12.
+Их предлагаемые DDL, HTTP и lock-контракты остаются DRAFT.
 
 AS-IS в [models.py](../server/app/models.py):
 
@@ -63,7 +68,7 @@ AS-IS в [models.py](../server/app/models.py):
 | [campaign_lookup](../server/app/campaign_lookup.py), get_campaign и experimental_primary_campaign_id | Первичная строка вместо серверного выбора; два режима выбирают её по разным правилам | Читать singleton active_campaign_id, общий resolver для обоих режимов |
 | [sessions](../server/app/sessions.py), session_user/actor_of | Сессия → User, срок и роль; legacy не сверяет активную кампанию | Свежий JOIN session/user/active state, membership до создания игрового контекста |
 | [auth_http](../server/app/auth_http.py), login/gm_login | Имя ищется в текущем get_campaign; ключ ГМ даёт вход в GM этой кампании | Явно определить игровой login и полномочие instance management, сохранять rate limiting и cookie |
-| auth_http invite_info/invite_accept; [auth](../server/app/auth.py), find_invite/accept_invite | Accept проверяет invite.campaign_id, info работает по bearer-токену, reset читает User по ID | Контекст приглашения проверять отдельно, сверять кампанию reset target; поведение неактивной ссылки OPEN |
+| auth_http invite_info/invite_accept; [auth](../server/app/auth.py), find_invite/accept_invite | Accept проверяет invite.campaign_id, info работает по bearer-токену, reset читает User по ID | Контекст приглашения проверять отдельно, сверять кампанию reset target; неактивная ссылка не выдаёт игровые данные/сессию |
 | [main](../server/app/main.py), GET campaign/scenes/characters | Выборка фильтруется первичной кампанией; legacy Actor может происходить из другой | Resolver до SQL; списки ограничивать ctx.campaign_id и ролью |
 | main get_scene, can_see, _materialize_snapshot | can_see пропускает любого GM, материализация ищет Scene.id; legacy зависит от singleton | Сначала Scene.id AND campaign_id=ctx, затем правила видимости |
 | main scene_preview | Уже проверяет scene.campaign_id == get_campaign.id; это полезный локальный guard | Сохранить 404 и private cache, заменить первичную кампанию на ctx |
@@ -84,7 +89,7 @@ AS-IS в [models.py](../server/app/models.py):
 | [main](../server/app/main.py), upload; media_access _pending | Экспериментальный pending grant привязан к actor/session/campaign/TTL; legacy grant не создаётся | Scoped pending grant для обоих режимов, generation либо очистка старых grants при смене |
 | [hub](../server/app/hub.py), users/connections/broadcast_all | Комнаты по scene UUID, presence/fanout глобальны, send guard включён логикой experimental | Связать комнаты/соединения с ctx; обязательный guard перед send, фильтровать campaign-wide fanout и presence |
 | [drag_preview](../server/app/drag_preview.py) | Stream содержит actor/scene и base_seq, epoch по scene; некоторые проверки после await уже есть | Добавить campaign generation к admission/delivery, очистить старые streams/readers при переключении |
-| [scene_fog](../server/app/scene_fog.py), visual_lighting, hub published_* | FoW сохранён в Scene; undo и временный свет/выданные DTO в памяти по scene/socket | Сохранять FoW данных каждой сцены; transient state не выдавать без ctx; правила сохранения временного света OPEN |
+| [scene_fog](../server/app/scene_fog.py), visual_lighting, hub published_* | FoW сохранён в Scene; undo и временный свет/выданные DTO в памяти по scene/socket | Сохранять persisted FoW; transient preview, временный свет и undo очищать при switch |
 | [schema_catalog](../server/app/schema_catalog.py), storage_preflight | Ровно известный каталог; has_active_campaign_scene ищет любую подходящую пару | Новые каталоги по ревизиям, ровно один instance-state и сцена именно выбранной кампании |
 | [backup_control](../server/app/backup_control.py) | Локальные запросы оператора через защищённый control directory, весь DataHome | Сохранить локальный owner boundary; будущий HTTP backup не выдаёт весь instance любому GM-local |
 | [instance_backup](../server/app/instance_backup.py), instance_restore/automatic_backup | Снимок всей SQLite плюс immutable uploads/ключ, ограничения catalog/manifest | Проверять все кампании и active pointer в одном снимке, поддержать согласованные версии каталога/restore |
@@ -126,19 +131,22 @@ A/B/C и сессии, без пользовательского DataHome. A п�
 
 ## 3. Предлагаемая модель данных
 
-Следующие решения DRAFT. Рекомендуется минимальный вариант M1 из раздела 12.
+DDL ниже DRAFT. Campaign-local модель M1 APPROVED в разделе 12.
 
 | Сущность | Предложение |
 | --- | --- |
 | Campaign | Сохранить UUID, имя, created_at и active_scene_id каждой кампании. Создание новой кампании вместе с первой сценой — одна транзакция. |
 | InstanceState | Одна строка id=1 с CHECK id=1, active_campaign_id NOT NULL FK campaigns.id и generation >= 0. Одно место истины для активной кампании. |
 | User | M1 сохраняет campaign_id, пароль, is_gm и уникальность campaign_id/name. Membership пока равен принадлежности аккаунта кампании. |
-| AuthSession | Сохранить токены и связь с User. Игровой ctx выводится свежим JOIN, отдельный клиентский campaign_id в cookie не является полномочием. Конкретное представление instance-management полномочий OPEN. |
+| AuthSession | Сохранить токены и связь с User. Игровой ctx выводится свежим JOIN, отдельный клиентский campaign_id в cookie не является полномочием. |
+| OwnerSession | Отдельная сессия единственного логического владельца экземпляра, без связи с User и без игровой роли. Минимальные поля и lifecycle описаны в R01, раздел 6.1. |
 | Scene/Folder/Character/Invite/Message | Сохранить campaign_id и UUID. Область внешнего чтения/изменения всегда ограничена ctx. |
 | Token/Wall | Сохранить связь через Scene. Внешние запросы выполняют join/проверку parent campaign; owner/character/folder/JSON ссылки дополнительно проверяются. |
 
 В M1 User.campaign_id не меняется при select. Для новой кампании создаётся
-отдельный аккаунт только по согласованному правилу назначения GM/игроков.
+отдельный GM с явно введёнными credentials. Credentials и роль текущего GM
+не копируются, совпадение имён не связывает аккаунты. Игроки входят по
+обычному игровому login/invite только после активации своей кампании.
 Сессии A сохраняют принадлежность A; выбор B не превращает их в сессии B.
 Перенос существующего аккаунта между кампаниями не является операцией select.
 
@@ -200,16 +208,16 @@ command_dispatch, существующие scene modules и hub.
 
 ## 6. Проект REST и WS контрактов
 
-Это DRAFT контракты после согласования owner/membership модели.
+Это DRAFT контракты утверждённой owner/membership модели.
 
 | Вход | Полномочие и поведение |
 | --- | --- |
-| GET /api/campaigns | Только подтверждённое управление экземпляром либо собственные memberships после выбора модели. Имена чужих/неактивных кампаний игрокам не перечисляются. |
+| GET /api/campaigns | Только действующий owner principal. Ответ содержит минимальные metadata кампаний и текущие active_campaign_id/generation. GM-local и игрок не получают список чужих/неактивных кампаний. |
 | POST /api/campaigns | Instance-management principal; имя валидируется, новый UUID выдаёт сервер. Начальная сцена и назначение GM создаются в одной транзакции. Активная партия от create не меняется. |
 | POST /api/campaigns/{id}/select | Доверенное полномочие, проверка target и текущей generation, затем согласованный fence из раздела 11. Повтор выбора уже активной кампании идемпотентен. |
 | GET /api/campaign | Существующий игровой endpoint, campaign_id и generation добавляются в ответ из серверного ctx. |
-| GET /api/me | Существующие поля пользователя; bootstrap получает ctx отдельными согласованными полями. Login scopes и управление неактивной кампанией OPEN. |
-| Игровые REST endpoints | Cookie → ctx → scoped lookup, 401 для недействительной игровой сессии и 404 для недоступного объекта. |
+| GET /api/me | Bootstrap по игровой cookie. Сохраняет поля пользователя только при допустимом активном membership, добавляет campaign_id/generation. Неактивная сессия получает безопасный auth-required без roster/scene DTO. |
+| Игровые REST endpoints | Cookie → admission → fresh ctx + expected generation → scoped lookup; 401 для недействительной сессии и 404 для недоступного объекта. |
 | WS /ws/scene/{scene_id} | Адрес может сохраняться. Сервер bind к ctx; snapshot/campaign содержат campaign_id и generation как метаданные. |
 
 Origin, cookie attributes, ограничения login/invite и отзыв сессии сохраняются.
@@ -222,6 +230,119 @@ Envelope команд, seq сцены и cmd_id сохраняются. Суще
 используется в drag preview; generation добавляет независимую границу.
 Snapshot → campaign → join и проверка членства сохраняют порядок.
 Ни одно игровое соединение не переносится на новую кампанию автоматически.
+
+### 6.1. PB10-R01 — owner principal/session
+
+Предлагается единственный логический principal владельца экземпляра без
+глобального User, каталога identities или иерархии ролей. Отдельный
+POST /api/instance/login проверяет существующий ключ ГМ через is_gm_key и
+LoginLimiter. Обычный gm_login выдаёт только прежнюю игровую сессию.
+Передача cookie GM-local, is_gm или имени owner не создаёт OwnerSession.
+Ключ не передаётся в URL и не записывается в логи.
+
+Минимальная OwnerSession хранит SHA-256 случайного токена не менее 32 байт,
+created_at, expires_at и независимый случайный CSRF nonce. Nonce можно вернуть
+same-origin bootstrap после перезагрузки страницы; сам по себе он не
+авторизует запрос. Открытый bearer-токен в БД не сохраняется и находится
+только в отдельной host-only cookie lanterna_owner, Path=/, HttpOnly,
+SameSite=Strict. Для доверенного HTTPS используется Secure; существующий
+локальный HTTP сохраняет явно ограниченный транспортом уровень защиты.
+Определение HTTPS учитывает только настроенный доверенный proxy, чужой
+X-Forwarded-Proto не меняет политику cookie.
+
+Предлагаемый абсолютный срок — 30 минут без скользящего продления.
+На каждой management-операции сервер заново читает строку сессии и сверяет
+срок по серверному времени, включая проверку после admission и перед commit.
+Удалённая/истёкшая сессия немедленно непригодна, срок cookie не заменяет проверку.
+Повторная явная проверка ключа ротирует токен и CSRF nonce текущей owner-сессии, старый токен
+отзывается в той же транзакции. Logout удаляет строку, commit предшествует
+подтверждению выхода и очистке cookie. Отзыв всех owner-сессий доступен только
+проверенному владельцу; локальная ротация ключа требует их отзыва в рамках
+остановленного обслуживания. Owner-сессия не меняет membership AuthSession.
+
+Все изменяющие состояние HTTP-входы, включая create/select, игровые mutations,
+logout/revoke и ротацию, проверяют точный разрешённый Origin и CSRF header,
+связанный с соответствующей сессией. CSRF nonce возвращается только
+same-origin bootstrap и хранится в памяти клиента. Для login/invite до сессии
+обязательны разрешённый Origin, JSON и специальный несекретный header,
+который нельзя отправить cross-origin без разрешённого preflight.
+Неподтверждённый Origin и отсутствующий CSRF дают отказ до записи;
+SameSite служит дополнительной защитой. CORS не разрешает чужим origin
+credentialed запросы. Старые игровые cookie остаются действительными,
+CSRF-секрет для них выдаётся авторизованным bootstrap. Existing WS Origin
+проверка сохраняется; owner-cookie не авторизует игровой WS.
+
+Owner может list metadata, create и select, но не читать листы, сцены, медиа
+или редактировать неактивную кампанию. Новая кампания получает явно созданного
+локального GM, игровой вход выполняется отдельно. Inactive login/invite/reset
+до активации возвращают одинаковый безопасный ответ без имён, данных и новой
+игровой сессии; принятие invite и сброс credentials не выполняются.
+Текущие inactive AuthSession сохраняют привязку User, но не дают игрового доступа.
+Вторая учётная система, глобальный IAM и Laterna Identity в PB-10 не вводятся.
+
+### 6.2. PB10-R02 — REST generation precondition
+
+Любое scoped REST чтение, mutation, upload, preview и media требует ожидаемую
+пару campaign_id/generation. JSON/fetch передаёт её в
+X-Laterna-Campaign-Id и X-Laterna-Campaign-Generation. Для browser image/media,
+где нельзя добавить header, используются те же значения в query URL.
+Клиент добавляет query при выдаче URL из текущего ctx; сохранённые ссылки на
+ресурсы остаются прежними. Query не является bearer grant, подписью или
+источником полномочий. Cookie, membership и объектные guards обязательны.
+Private/no-store/Vary сохраняются, кеш не обходит серверный guard.
+
+Исключения — ограниченные auth/bootstrap из 6.1 и /api/me, не выдающие
+scene/roster/media DTO. Они нужны для получения свежей пары и CSRF после входа.
+Gameplay login/invite привязывается к ожидаемой паре из bootstrap, проверяемой
+после admission. Без игровой сессии bootstrap сообщает только непрозрачную
+пару активного контекста без названий или содержимого кампаний. Owner metadata
+читается по отдельной owner-сессии, select требует expected generation текущего
+состояния экземпляра. Целевой UUID при select является отдельным selector.
+
+Порядок обязателен — admission → свежий JOIN session/User/InstanceState →
+membership/active state → сравнение ожидаемой пары → scoped lookup.
+Проверка до ожидания lock не заменяет эту проверку. Отсутствующее precondition
+даёт 428, несовпадение при действующем membership — 409 stale_context,
+недействительная сессия — 401, чужой объект — 404 без раскрытия данных.
+Ошибочный header/query не переключает кампанию и не повышает роль.
+Старый клиент без precondition получает безопасный отказ и запрос обновить UI.
+
+После A(g=7)→B(g=8)→A(g=9) запрос с A/7 отклоняется даже при прежнем User,
+scene_id и seq. Повторная проверка перед commit и выдачей обязательна для
+отложенных результатов. Автоматический retry mutation с новой generation
+запрещён. Bootstrap новой пары не превращает старое намерение в новую команду.
+WS получает аналогичную immutable binding на handshake; её проверяют на
+каждой команде/отправке, не доверяя полям клиента.
+
+### 6.3. PB10-R05 — состояние клиента после switch
+
+Предлагаемая последовательность применяется также в другой вкладке по
+auth-required/stale_context, закрытию transport или свежему bootstrap.
+
+1. При начале select остановить создание игровых команд, увеличить локальный
+   sessionEpoch, отключить retry/reconnect и закрыть прежний transport.
+   Отменить fetch/upload и timers. Поздний ответ проверяет захваченные epoch
+   и серверную пару до любого изменения store или Pixi.
+2. Через существующий state/bridge атомарно очистить campaign-scoped Zustand
+   state — roster, scenes/activeSceneId, characters/sheets, chat, combat,
+   selections и optimistic/pending commands. Сбросить snapshot/reconnect
+   buffers, cached DTO, preview/drag readers, временный свет и undo.
+   Освободить относящиеся к кампании Pixi resources, blob URLs и in-memory
+   media caches. Старый rollback callback также не пишет после смены epoch.
+3. Очистить прежнюю игровую авторизацию клиента. Успешный owner select
+   не выдаёт игровую cookie новой кампании. Даже при возвращении в A UI требует
+   явного игрового входа, после которого получает свежие ctx и snapshot.
+   Существующая серверная сессия A не превращается в членство B.
+4. Разрешено сохранить device preferences и отдельно подтверждённый owner
+   context — HttpOnly owner-cookie и CSRF в памяти до expiry/revoke.
+   Игровые DTO и флаг GM в этот context не входят. Локальный выбор сцены
+   хранится только с campaign ID и повторно валидируется сервером.
+5. Если ответ select потерян или select отказал после закрытия соединений,
+   показать состояние «требуется подключение», перечитать owner metadata,
+   затем выполнить отдельный игровой вход в фактически активную кампанию.
+   Старый snapshot автоматически не восстанавливается.
+
+Один Zustand store, существующие FSD public/bridge и ключи dnd5e/mob сохраняются.
 
 ## 7. План миграции и сохранности
 
@@ -277,11 +398,75 @@ active pointer и generation вместе с данными. Restore всей и
 по своему известному каталогу, затем проходит утверждённый переход на копии.
 Экспорт одной кампании и перенос её между экземплярами остаются отдельными задачами.
 
+### 7.1. PB10-R04 — version compatibility matrix
+
+PB10 далее обозначает будущую единственную дочернюю revision 0001; её имя и
+DDL остаются DRAFT. Принятая 0001_alpha_baseline и её каталог неизменяемы.
+«PB-10 reader» означает код с явно внесёнными и протестированными каталогами
+Alpha/0001/PB10. Сегодня master умеет только принятый набор Alpha/0001.
+
+| Данные / reader или операция | Допустимое поведение | Receipt, fence, activation и recovery |
+| --- | --- | --- |
+| Alpha / исторический Alpha runtime | Только прежний режим исходника до cutover | После принятого fence автоматическое возвращение Alpha запрещено |
+| Alpha / PB-08 runtime либо будущий PB-10 runtime | Игровой startup HOLD; сначала существующий offline copy upgrade к 0001 | Исходник сохранён, проверяемый backup/restore, прежняя явная activation; PB10 не получается прямым stamp Alpha |
+| 0001 / принятый PB-08 runtime | Прежний поддерживаемый startup/backup/restore | Прежние receipt/fence/recovery действуют без изменений |
+| 0001 / будущий PB-10 runtime | Startup HOLD до явного перехода на остановленной копии 0001→PB10; после проверки только PB10 runtime | Существующий протокол получает конкретные source/target catalogs и доказательство сохранности; один activation authority |
+| PB10 / будущий PB-10 runtime | Preflight известного точного каталога, integrity/FK, singleton, active scene, затем runtime | Новая revision/digest согласованы с receipt и activation; перенос либо восстановление только через проверенный путь |
+| PB10 / Alpha или 0001 reader | HOLD до записи, без seed, нового GM key или downgrade | Старый reader не принимает новую схему и не переактивирует Alpha |
+| Backup Alpha или 0001 / PB-10 restore tooling | Проверка исходного manifest/catalog/integrity/media/key в изолированном staging по исходной версии; затем соответствующие переходы выше и проверка результата | Оригинал backup и его digest неизменяемы. Для изменившейся копии создаётся проверяемая связь source→target в существующем протоколе; старый receipt не подменяется новым digest |
+| Backup PB10 / PB-10 restore tooling | Restore всего instance, включая A/B/C, выбранную кампанию/generation и игровые данные | Проверить manifest/catalog/identity, media/key и active state до activation. Копирование одной DB поверх активного instance недопустимо |
+| Backup PB10 / прежний restore tooling | Явный отказ неподдерживаемой версии до публикации | Сохранить backup и рабочую регистрацию; не обходить проверку каталога |
+| Same-revision recovery/rebind 0001 или PB10 / поддерживающий reader | Восстановить только проверенную совместимую копию с совпадающими identity, revision и доказательствами | Старые digest/backup/fence проверки сохраняются. Rebind не разрешает произвольную смену revision |
+| Unknown/newer/drift/corrupt или некорректный active state / любой reader | HOLD до любых startup записей | Без пустого стола, молчаливого repair и fallback. Явный recovery после диагностики |
+
+Перед runtime на PB10 все зависимые операции классификатора, backup manifest,
+restore, pre-upgrade, receipt/fence, activation, recovery и rebind должны
+согласованно знать этот переход. Проверка миграции сравнивает сохранённые
+таблицы и логические данные по source→target, а не требует равенства файлового
+digest БД после DDL. Равенство digest для неизменённой same-revision копии
+сохраняет прежний смысл. Частичный update этой цепочки не допускает startup.
+
+При отказе до activation старый активированный комплект остаётся исходным;
+после начала работы PB10 нельзя автоматически активировать устаревшую копию
+0001/Alpha. Требуется явный recovery совместимой подтверждённой версии.
+Receipt/fence остаются доказательствами существующего протокола PB-08.
+InstanceState выбирает кампанию внутри DataHome и не разрешает его activation.
+
+### 7.2. Windows и критерии повторной qualification
+
+Windows runtime на PB10 сохраняет PERSIST + EXTRA, подтверждение commit и
+принятый SQLite VFS. Backup snapshots, offline migration/restore и startup
+sidecar checks сохраняют собственные принятые режимы PB-08, включая отказ
+на hot journal/WAL/SHM и допустимость только проверенного cold PERSIST journal.
+Новая схема не является разрешением менять journal mode или durability gates.
+
+Для аддитивной revision обязательны изолированные migration/backup/restore,
+startup/recovery fixtures на Windows Profile/Portable и Linux, отказ старого
+reader, повтор после сбоя и сохранность UUID/данных/медиа/ключа. Эти проверки
+дополняют T20–T24 и T33. Документационный PR их выполнение не заявляет.
+
+Повторная платформенная qualification требуется, если реализация меняет
+SQLite/Python/VFS или journal/synchronous; путь подтверждения commit и lifespan;
+NTFS publication/flush/rename; storage locks/lease; sidecar preflight; либо
+receipt/fence/activation/recovery/rebind так, что меняется поведение при crash
+или потере питания. Для затронутого пути повторяются согласованные reboot и
+hypervisor hard power-off с confirmed-write в Profile и Portable, проверкой
+записей, UUID, сцен, листов, медиа и ключа, без fallback/seed. Изменения
+общего recovery пути требуют соответствующих Linux сценариев ext4/Btrfs/XFS.
+В частности, version-aware recovery перехода 0001→PB10 проверяется на crash
+в новых контрольных точках, с power-loss при изменении долговечной публикации.
+
+Изменение только известного каталога/аддитивного DDL само по себе не требует
+повторения всех 114 испытаний PB-08. В реализации фиксируется diff затронутых
+инвариантов и конкретный набор повторов для независимой приёмки. Существующие
+production gates сохраняются до доказательств, process crash не подменяет
+power-loss. Необходимый Windows candidate выполняется с publish=false.
+
 ## 8. План реализации после scope review
 
 | Итерация | Состав и проверяемый выход |
 | --- | --- |
-| I | Согласовать OPEN-решения M1/M2, instance management и fence. Зафиксировать переход существующего DataHome. |
+| I | Проверить утверждённые решения раздела 12 и принять DRAFT R01–R05, включая переход существующего DataHome. |
 | II | Новая revision, поддерживаемые каталоги, singleton active state, resolver и миграционные fixtures A/B/C. Новые внешние multicampaign endpoints пока не публикуются. |
 | III | Scoped SQL во всех REST/WS/scene/campaign/media путях и обязательные guards обоих режимов. Проверить чужие UUID, сессии, ссылки и отрицательные ответы. |
 | IV | Create/list/select, выбранная GM/membership модель и минимальный fence. Подключить frontend bootstrap/reset, восстановление после restart. |
@@ -296,7 +481,7 @@ PB-10 считается готовым только после совместн
 | Критерий Issue | Предлагаемая приёмка | Состояние |
 | --- | --- | --- |
 | Create/list/select A, B, C | Создать три кампании, перечитать после restart, выбирать каждую с единственным active pointer | План |
-| Принадлежность GM/players | Чужая local account/session не получает роль GM выбранной кампании; права owner-management согласованы отдельно | OPEN M1/M2 |
+| Принадлежность GM/players | Чужая local account/session не получает роль GM выбранной кампании; owner не получает игровое membership | M1 и отдельное owner-полномочие APPROVED; реализация плановая |
 | SQL isolation | Все пути таблицы аудита проходят ctx и scoped lookup, включая joins, bulk updates и JSON refs | План |
 | Не доверять ID запроса | Forged campaign/user/role и чужой UUID отвергаются без данных и изменения БД | План |
 | Одна активная партия | Сериализованный select, concurrent select/retry, рестарт и backup дают единственную валидную active state | План |
@@ -337,6 +522,26 @@ PB-10 считается готовым только после совместн
 | T25 | Регрессия | dnd5e/mob, seq/cmd_id, rollback, base_seq preview и reconnect | Прежняя игровая семантика в каждой разрешённой кампании |
 | T26 | CI | Полный backend/frontend, typecheck/build, семь Chromium групп и Windows candidate при изменении gates | Точные SHA, прежний CI required; независимое review перед merge |
 
+T01–T26 сохранены. Следующие плановые сценарии дополняют их по scope review.
+
+| ID | Вид / трассировка | Сценарий | Обязательный исход |
+| --- | --- | --- | --- |
+| T27 | NEG · R01 · принадлежность #51 | Owner expiry/revoke/logout/rotation, replay старого токена и CSRF | Свежая серверная проверка отклоняет токен, нет create/select; срок cookie не влияет. Logout подтверждается после commit |
+| T28 | NEG · R01 · принадлежность #51 | GM-local login, подставленные owner/is_gm, owner-cookie в игровом API/WS; CSRF и чужой Origin | Нет повышения до owner и игрового доступа от owner. State-changing HTTP отвергнут до записи без корректных Origin/CSRF |
+| T29 | NEG · R02 · server-bound context #51 | Задержать REST GET/POST/upload/preview/media A/7 до A→B→A/9, убрать headers/query, подделать generation | Нет DTO/изменения/публикации по A/7; 428 без precondition, 409 stale при действующем membership. Client selector не выдаёт полномочий |
+| T30 | NEG · R03 · isolation #51 | Logout/revoke/expiry после admission, перед commit и перед publication; owner revoke против select | Упорядочение через fence; revoke → commit → уведомление/close. После revoke commit запрещена новая выдача этому principal; уже подтверждённые изменения не откатываются |
+| T31 | NEG · R03 · одна активная #51 | Campaign handler/auth callback/snapshot/send вложены в lifecycle; попытка повторного lock и обратного порядка | Один владелец lock, нет deadlock. Обнаруженный reentrant вход безопасно отвергнут до записи; тайм-аут ограничен |
+| T32 | NEG · R03 · isolation #51 | Stalled HTTP body/media stream/upload/send и select, deadline/cancellation | Ограниченные wait и busy; нет смены до завершения старого body/DB задачи. Нет фонового commit после release или неавторизованной отправки |
+| T33 | Миграция · R04 · зависимости #51 | Все строки version matrix, backup/restore/recovery и повтор после остановки в новых точках | Каталоги и receipt согласованы, 0001 неизменна, PERSIST + EXTRA сохранён; unsupported HOLD без seed/fallback. Повторы qualification по 7.2 |
+| T34 | NEG · R03 · одна активная #51 | Отказ после закрытия старых WS перед commit select; неопределённый исход commit; потеря ответа после успешного commit | До commit остаётся старый pointer/gen и требуется reauth; после commit новый. Неопределённый исход даёт HOLD до проверки, без двойной activation |
+| T35 | NEG · R05 · isolation #51 | Старые DTO/fetch/retry/optimistic rollback/Pixi buffers/storage keys после switch и A→B→A | Нет старого campaign state в Zustand/кешах/рендере. Новый игровой вход обязателен, GM не наследуется, owner context хранится отдельно |
+| T36 | Функция/NEG · решения D06–D08 · #51 | Явный offline выбор из нескольких старых Campaign; inactive invite/login/reset; switch и возврат | Выбранный UUID сохранён без merge аккаунтов; неактивный вход не выдаёт данные/сессию. Persisted FoW/HP/листы/медиа сохранены, preview/временный свет/undo очищены |
+
+Трассировка T01–T26 к Issue #51 сохраняет группы create/list/select (T01–T04),
+принадлежность и недоверенные ID (T05–T12), SQL/transport isolation и контекст
+(T13–T19), одну активную партию и зависимости PB-08/09 (T20–T26).
+T27–T36 проверяют те же критерии на уточнённых границах R01–R05.
+
 Существующие test_auth_session_boundary, test_handlers, test_gameplay_projection,
 test_pb02_projection, test_drag_preview, test_storage_preflight, test_pre_upgrade,
 test_schema_migrations, test_instance_backup/restore и test_offline_cutover
@@ -352,31 +557,95 @@ DB snapshot до/после, seq и отправки получателям, а 
 Причина воспроизводима — legacy допускает стороннего GM к Scene другой кампании.
 Одного UI selector или смены global campaign_id недостаточно.
 
-Рекомендуемый DRAFT fence использует один локальный coordinator для одной партии,
-с согласованным порядком lifecycle → scene lock → DB transaction → commit → publish.
-Рекомендуется переиспользовать hub.lock("campaign") как внешний барьер,
-проверив auth callbacks и handshake на повторное получение и обратный порядок
-locks. Отдельная универсальная инфраструктура блокировок не нужна.
-Операция, уже допущенная к старой generation, заканчивается до публикации нового
-active state. Новые операции на время select получают busy/stale.
-Ожидание scene lock не является разрешением после switch.
-Повторное получение того же невозвратного lock внутри callback запрещено
-структурой вызовов — один владелец передаёт контекст операции дальше.
+### 11.1. PB10-R03 — владение lock и bounded admission
 
-Порядок select предлагается следующий:
+Минимальный online fence APPROVED, его реализация ниже DRAFT. Предлагается
+переиспользовать один hub.lock("campaign") как внешний coordinator. Он
+сериализует конечные игровые операции и select в одном worker. Долгоживущий
+WS не держит lock между командами. Новый mutex/RW-lock, event bus и очереди
+публикации PB-11 для этой гарантии не нужны.
 
-1. Проверить полномочие instance management и target, захватить coordinator.
-2. Прекратить admission старой generation и завершить либо безопасно отклонить
-   старые DB операции и отправки. Streamed HTTP/media/upload также входят
-   в in-flight учёт до окончания ASGI response body; одного ws.close недостаточно.
-   Подтверждение нового active state не обгоняет уже допущенную отправку.
-3. Очистить old previews/readers/pending grants, исключить старые sockets
-   из получателей и закрыть их с прежними безопасными сообщениями.
-4. В одной транзакции записать active_campaign_id и generation.
-   При ошибке оставить прежний указатель; возобновлять старую игру только
-   после повторной авторизации. Клиентский transport уже может быть закрыт.
-5. Разрешить новую generation; выдать контекст/новый snapshot только после
-   авторизации членства. Потеря сети после commit исправляется чтением state.
+Порядок всегда lifecycle → scene lock при необходимости → DB transaction →
+fresh auth/ctx check → commit → fresh recipient check → publish/body complete.
+На admission проверяется ожидаемая generation по разделу 6.2. До release
+завершаются ASGI body/stream/upload и все вложенные sends, не только handler.
+Перед выдачей HTTP body/chunk повторно проверяются сессия, expiry и ctx;
+отправка файла в обход этого guard не допускается.
+Сетевой upload body принимается после admission; temporary files и pending
+grants при отказе не становятся доступными другой generation.
+
+Только внешняя HTTP/WS/background граница владеет lifecycle lock и передаёт
+признак владения вместе с ctx внутренним вызовам. Campaign handlers, auth
+callbacks и hub.send под этим admission повторно lock не получают. Standalone
+snapshot/send/cleanup сначала получают собственное admission. Scene lock
+никогда не запрашивает lifecycle снизу. Select не захватывает scene locks
+для отмены старых задач. Тест T31 проверяет граф вызовов и безопасный отказ
+при ошибочном reentrant входе до записи.
+
+Предлагаемые верхние пределы ожидания фиксируются здесь для проверки;
+они являются DRAFT параметрами реализации, существующие timeout tests не
+ослабляются.
+
+| Участок | Максимум | Исход по истечении |
+| --- | --- | --- |
+| Обычное admission, включая ожидание scene lock | 2 секунды суммарно | 409 busy, без записи/DTO; клиент не повторяет mutation автоматически |
+| Ожидание lifecycle lock для select | 5 секунд | 409 busy, active pointer/generation не меняются |
+| Допущенная HTTP/WS операция, включая streaming/media/upload и весь fanout | 30 секунд суммарно от admission | Отмена, rollback незавершённой транзакции и завершение body/cleanup до release; после уже успешного commit прекращается только доставка |
+| Select после получения lock | 10 секунд суммарно | Отказ по фазе, описанной ниже; deadline не разрешает переключить state поверх незавершённой операции |
+| Отдельный hub.send / close | Прежние 5 / 2 секунды внутри общего бюджета | Отсоединить получателя; суммарный fanout не умножает общий deadline |
+
+Нет неограниченного ожидания глобального lock или N последовательных send
+timeouts без общего лимита. Сетевое завершение/rollback входит в бюджет.
+При timeout задача отменяется и ожидается её терминальный исход. Нельзя
+оставить detached DB commit, upload или publication после release. Если
+commit уже начат, cancellation не считается доказательством rollback.
+При неопределённом исходе либо незавершимой в бюджете задаче admission
+закрывается в HOLD, select отвечает 503 и не открывает новый контекст.
+Lock освобождается с сохранением запрета admission. Возобновление возможно
+только после подтверждения завершения всех задач и проверки persisted state,
+либо перезапуска остановленного worker с прежним startup preflight.
+Для восстановленного worker старые задачи уже не исполняются. Новый persisted
+журнал переключений или источник activation authority для HOLD не вводится.
+
+### 11.2. Порядок select, revoke и восстановление
+
+1. Проверить owner session, CSRF, target и expected generation, получить
+   lifecycle lock в пределах deadline. После lock заново проверить owner и
+   свежий InstanceState. Старые операции уже завершили commit/body/publish
+   либо admission остаётся HOLD. Новые ожидающие операции ещё не допущены.
+2. При выборе уже активной кампании вернуть её generation без закрытия
+   соединений и без очистки состояния. Для реального switch снять старые
+   sockets с fanout, отменить timers/отложенные previews/LOS results, очистить
+   pending grants, transient preview, временный свет и undo старой кампании.
+   Закрыть старые sockets в общем бюджете. Persisted FoW и игровые данные
+   не меняются. Поздняя задача проходит новое admission и отклоняется по
+   старой generation, даже при A→B→A.
+3. Ещё раз проверить owner session/expiry и expected generation перед commit.
+   Одной транзакцией записать новый active_campaign_id и generation+1.
+   До её подтверждённого завершения новый контекст не открывается.
+4. После успешного commit открыть admission для новой generation. Отправить
+   только management metadata. Новый игровой snapshot требует отдельной
+   игровой авторизации и fresh membership. Ошибка отправки после commit
+   не откатывает выбор и не повторяет mutation.
+
+Logout/revoke, удаление User и смена прав используют тот же внешний порядок,
+поэтому их commit сериализован с gameplay commit/select. Если revoke ожидает
+уже допущенную операцию, она может завершить commit раньше revoke. Если revoke
+завершился первым, следующая операция/отправка отозванной сессии отклоняется.
+Независимо от этого expiry проверяется по времени перед commit и send.
+Revoke → commit → уведомление/close сохраняется. Send callback не возвращается
+за тем же lock; после revoke commit приватный payload этому principal уже
+не отправляется. Сам revoke не отменяет ранее подтверждённые игровые записи.
+Owner logout отзывает owner session, игровая session имеет отдельный logout;
+ни один из них не выдаёт новое полномочие. Owner revoke и select проверяются
+T30 как две сериализованные операции.
+
+| Момент отказа select | Восстановление |
+| --- | --- |
+| До получения lock либо до закрытия старых sockets | Прежний pointer/gen; безопасный busy/отказ. Новая кампания не открывается |
+| После закрытия sockets, до подтверждённого commit, rollback доказан | Прежний pointer/gen. Открыть прежнее admission только после cleanup; игровые клиенты заново авторизуются, transient state очищен |
+| Commit не имеет доказанного исхода или старая задача не закончена | HOLD, 503. Проверить DB/завершение задач до admission; никакого автоматического второго select или seed |
+| Commit успешен, затем потеря ответа/процесса | Перечитать persisted pointer/gen, startup preflight проверяет их. Авторизоваться в фактически активной кампании, не откатывать на старую |
 
 Hub.send обязан проверять binding и перед фактической отправкой, включая
 broadcast_all, presence, character updates, ping и preview. Уже захваченный
@@ -386,14 +655,10 @@ broadcast_all, presence, character updates, ping и preview. Уже захвач
 Кадр, уже переданный транспорту до barrier, может прибыть позже. Клиентская
 проверка server generation и reset буферов отбрасывает такой старый кадр;
 серверный fence запрещает новую выдачу от старого binding после смены state.
-Простой fence может ждать медленного клиента или отказывать в select как busy;
-оптимизация fanout и UX медленных клиентов относится к PB-11.
-
-Это минимальная часть lifecycle, необходимая для безопасности PB-10, и
-**требует согласования границы с владельцем**. Альтернатива — PB-10 допускает
-смену только при остановленной игре/в согласованном maintenance режиме,
-а online select подключается совместно с PB-11. Выбор альтернативы меняет
-пользовательский select и не принимается молча.
+Простой fence может отказывать в select как busy при медленном клиенте;
+оптимизация fanout и UX медленных клиентов относится к PB-11. Утверждён
+минимальный online fence, maintenance-only остаётся исторической рассмотренной
+альтернативой и не заменяет утверждённый scope.
 
 PB-11 завершает lifecycle UI, reconnect/presence, управляемый queued fanout,
 сценарии slow clients и удобство переключения. Между PB-10 и PB-11 не
@@ -402,22 +667,36 @@ PB-12 добавляет единую объектную AccessPolicy и GM/all/
 поиск/title/snippet и отзыв. Обязательную campaign/media isolation PB-10
 нельзя откладывать до PB-12. Полные материалы и ACL inheritance здесь не реализуются.
 
-## 12. Открытые решения владельцу
+## 12. Решения владельца и статус scope review
 
-| Решение | Варианты и стоимость | Рекомендация DRAFT |
-| --- | --- | --- |
-| M1/M2 аккаунты и membership | M1 сохраняет User внутри кампании, минимум миграции, отдельные логины одного человека. M2 вводит global account + memberships, удобнее один вход, но меняет session, роли, ownership и преобразование старых аккаунтов. | M1 для PB-10; не объединять одинаковые имена/пароли и UUID автоматически. |
-| Instance management | GM любой кампании автоматически управляет всем экземпляром либо отдельное право владельца, подтверждённое ключом ГМ. Первый вариант расширяет власть аккаунтов; второй требует явного owner session/scope. | Отдельно подтверждённое право управления, переиспользовать проверку ключа, limiter и session primitives. Конкретная схема owner session/продления требует решения до DDL/API. |
-| Назначение GM новой кампании | Новый локальный GM с явными credentials либо копирование/связывание текущего аккаунта | Явное создание аккаунта в новой кампании; перенос credentials/связь аккаунтов только по отдельному выбору владельца. |
-| Неактивные кампании | Только owner metadata/list/select либо полноценное редактирование неактивных миров | Только metadata и select для PB-10. Полноценное редактирование требует отдельного scope. |
-| Switch в PB-10 | Минимальный online fence сейчас либо maintenance-only и совместная интеграция с PB-11 | Минимальный локальный fence из раздела 11, согласовать перенос этой части PB-11 до реализации. |
-| Старые несколько Campaign | Детерминированный выбор первой либо явный выбор владельца | Явный offline выбор, исключить молчаливое назначение по legacy LIMIT 1. |
-| Inactive invite/login | Показывать/принимать приглашения неактивной кампании либо ждать её активации | До активации безопасный ограниченный ответ без чужих имён и без игровой сессии. Окончательный UX согласовать. |
-| Временный свет и undo | Сохранять ephemeral состояние при возвращении в кампанию либо очищать при switch | Сохраняемый FoW оставить в Scene, остальные transient state правила согласовать без введения новой persisted exploration модели. |
+Источник APPROVED — явный ответ владельца «Утверждаю все восемь решений»
+01.12.2026 на перечень рекомендаций текущего задания. Утверждение относится
+к продуктовым границам ниже. Оно не означает приёмку предлагаемого DDL/API,
+параметров времени или production-реализации.
 
-Все эти предложения остаются OPEN до решения владельца.
-Дополнительная таблица membership, перенос существующих accounts и разрешение
-редактирования неактивной кампании этим документом не утверждаются.
+| ID | Решение владельца | Статус | История выбора / граница |
+| --- | --- | --- | --- |
+| D01 · M1 | Сохранить campaign-local User | APPROVED | M2 global account + memberships рассмотрен и отложен. Одинаковые имена/пароли не объединяют UUID |
+| D02 | Отдельное instance-management полномочие, не наследуемое от GM-local | APPROVED | Автоматическое управление instance любым GM отклонено. Конкретный owner session контракт 6.1 остаётся DRAFT |
+| D03 | Явно создавать GM новой кампании | APPROVED | Select/create не копирует credentials и не переносит роль текущего GM |
+| D04 | Неактивные кампании доступны owner только для metadata/list/select | APPROVED | Игровое чтение/редактирование неактивного мира не входит в PB-10 |
+| D05 | Минимальный безопасный online lifecycle fence | APPROVED | Maintenance-only рассмотрен как альтернатива. Конкретные locks/deadlines/failure recovery в разделе 11 — DRAFT |
+| D06 | Явный offline выбор при неоднозначных старых кампаниях | APPROVED | LIMIT 1 и выбор первой по дате не определяют намерение владельца |
+| D07 | Inactive invite/login не дают игрового доступа и не раскрывают чужие данные | APPROVED | Точные тексты отказов и UI могут уточняться без ослабления этого требования |
+| D08 | Persisted FoW и игровые данные сохраняются; transient preview, временный свет и undo очищаются при switch | APPROVED | Новая persisted exploration модель PB-15 не добавляется; детали очистки при отказе switch предложены в DRAFT разделе 11 |
+
+| Замечание | Изменённая проектная граница | Плановые проверки | Статус исправления |
+| --- | --- | --- | --- |
+| PB10-R01 | Owner principal/session, expiry/revoke/rotation/cookie/CSRF, без GM escalation — 6.1 | T27–T28, T30 | Уточнено в DRAFT, ожидает независимого review |
+| PB10-R02 | Обязательный REST generation precondition, delayed requests и A→B→A — 6.2 | T14–T16, T29 | Уточнено в DRAFT, ожидает независимого review |
+| PB10-R03 | Один владелец lifecycle lock, общий deadline, revoke/cancel и recovery — 11.1–11.2 | T17, T30–T32, T34 | Уточнено в DRAFT, ожидает независимого review |
+| PB10-R04 | Compatibility matrix и прежний upgrade/recovery, Windows PERSIST + EXTRA — 7.1–7.2 | T20–T24, T33 | Уточнено в DRAFT, ожидает независимого review |
+| PB10-R05 | Reset Zustand/transport/caches и отдельный игровой вход — 6.3 | T15, T35–T36 | Уточнено в DRAFT, ожидает независимого review |
+
+OPEN до реализации остаются точное имя/DDL новой revision и окончательные
+DTO/тексты UI. Конкретные предложения R01–R05 представлены в этом документе
+для повторного scope review. Их самостоятельная проверка автором не закрывает
+независимые замечания. Полномочие на production-реализацию не предоставлено.
 
 ## 13. Затрагиваемые файлы будущей реализации
 
