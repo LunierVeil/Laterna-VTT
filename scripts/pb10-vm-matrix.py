@@ -99,6 +99,13 @@ def main():
     parser.add_argument('--candidate',type=Path)
     parser.add_argument('--points',nargs='+',choices=WINDOWS_POINTS)
     args = parser.parse_args()
+    paths = subprocess.check_output(['git','ls-files','server/app'],cwd=ROOT,text=True).splitlines()
+    source = {name:hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in paths}
+    committed = {name:hashlib.sha256(subprocess.check_output(['git','show','HEAD:'+name],cwd=ROOT)).hexdigest() for name in paths}
+    if source != committed:
+        raise RuntimeError('Application tree differs from the committed qualification source')
+    head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    print('SOURCE_HEAD',head,'APP_TREE_SHA256',hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),flush=True)
     if args.platform == 'windows':
         if args.label not in ('profile','portable') or args.candidate is None:
             parser.error('Windows requires Profile/Portable and a synthetic candidate ZIP')

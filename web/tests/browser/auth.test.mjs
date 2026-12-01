@@ -54,9 +54,14 @@ test('PB10: owner creates three campaigns, switches A→B→C→A and requires f
  const master=await pageFor(gm);
  const a=(await(await gm.request.get(`${api}/api/bootstrap`)).json()).campaign_id;
  assert.equal((await gm.request.get(`${api}/api/campaigns`)).status(),401,'ordinary GM is not instance owner');
+ const upload=await gm.request.post(`${api}/api/uploads`,{data:await master.locator('canvas').screenshot(),headers:{'Content-Type':'image/png'}});
+ assert.equal(upload.status(),200);const image=(await upload.json()).url;
+ await command('scene.update',{background_url:image});
+ await until(()=>master.evaluate(()=>window.observedStage.map.texture.width>1),'A map texture loaded');
  const character=(await command('character.create',{name:'PB10 private A'})).payload.character;
  await openSheet(master,character.id);await closeSheet(master);
- await master.evaluate(()=>{window.retiredStage=window.observedStage;});
+ await master.evaluate(()=>{window.retiredStage=window.observedStage;window.retiredTexture=window.observedStage.map.texture;});
+ assert.ok(await master.evaluate(()=>window.retiredStage.mediaResources.size>0),'retired stage owns loaded A media');
  const manager=await confirmInstanceOwner(master);
  const names=['PB10 campaign B','PB10 campaign C'];
  for(const name of names){
@@ -78,12 +83,14 @@ test('PB10: owner creates three campaigns, switches A→B→C→A and requires f
  await switchTo(names[0]);
  assert.equal(await master.evaluate(()=>window.retiredStage.isAlive),false,'old Pixi stage destroyed');
  assert.equal(await master.evaluate(()=>window.retiredStage.mediaResources.size),0,'old media ownership retired');
+ await until(()=>master.evaluate(()=>window.retiredTexture.destroyed),'old A GPU texture destroyed');
  assert.equal((await gm.request.get(`${api}/api/campaign`)).status(),401,'owner session does not confer gameplay membership');
  await manager.getByRole('button',{name:'Закрыть',exact:true}).click();
  await master.getByRole('textbox',{name:'Имя',exact:true}).fill('Independent GM');
  await master.getByLabel('Пароль',{exact:true}).fill('campaign-password123');
  await master.getByRole('button',{name:'Войти за стол',exact:true}).click();await master.locator('canvas').waitFor();
  assert.equal(JSON.stringify(await(await gm.request.get(`${api}/api/characters`)).json()).includes(character.id),false);
+ assert.equal((await gm.request.get(`${api}${image}`)).status(),404,'B cannot reuse private A media');
  await master.getByRole('button',{name:'Кампании',exact:true}).click();
  await manager.getByRole('heading',{name:'Новая кампания',exact:true}).waitFor();
  await switchTo(names[1]);await switchTo(original);
@@ -91,6 +98,6 @@ test('PB10: owner creates three campaigns, switches A→B→C→A and requires f
  await manager.getByRole('button',{name:'Закрыть',exact:true}).click();
  await loginFixtureGm(master);
  assert.ok((await(await gm.request.get(`${api}/api/characters`)).json()).some(item=>item.id===character.id),'persisted A sheet retained');
- await probe(control,sceneId);await command('character.delete',{id:character.id});
+ await probe(control,sceneId);await command('character.delete',{id:character.id});await command('scene.update',{background_url:null});
  await master.close();
 });

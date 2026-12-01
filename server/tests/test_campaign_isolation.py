@@ -56,7 +56,7 @@ def worlds(tmp_path, monkeypatch, request):
                 db.add(campaign)
                 await db.flush()
                 scene = Scene(id=f"s{key}", campaign_id=key, name=f"PRIVATE-{key.upper()}", seq=17,
-                              fog_json="[]", background_url=f"/uploads/{key * 32}.png")
+                              fog_json=json.dumps([{"id":f"fog-{key}","x":160,"y":160,"w":20,"h":20}]), background_url=f"/uploads/{key * 32}.png")
                 db.add(scene)
                 await db.flush()
                 campaign.active_scene_id = scene.id

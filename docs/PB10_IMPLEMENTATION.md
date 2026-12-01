@@ -161,11 +161,18 @@ Red исходного Campaign Lookup подтверждён на отдель�
 Новые Red дополнительно воспроизвели старый WS retry после epoch и выдачу
 foreign owner UUID из повреждённого Character; соответствующие Green пройдены.
 
-В рабочем дереве подтверждены backend 1172 passed / 2 skipped (xdist loadfile,
+В рабочем дереве подтверждены backend 1173 passed / 2 skipped (xdist loadfile,
 4 workers), frontend 143 passed, typecheck/build, 39 основных Chromium cases
 и восемь HTTP UUID cases, 58 служебных unittest. Browser inventory увеличен
 на один owner/campaign testcase; прежние 38 и восемь HTTP проверок сохранены.
-Exact-SHA CI ещё необходимо зафиксировать после push.
+Добавлено 47 backend cases, 7 frontend unit cases и один Chromium case;
+прежние проверки сохранены. T19/T24 дополнительно проверяют непустой FoW,
+whole-instance A/B/C restore и реально загруженную/уничтоженную GPU texture.
+[Fast CI60205dd](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46605916738)
+и [Windows candidate60205dd](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46605979712)
+успешны: Full CI required, package smoke и standard-user NTFS qualification,
+publish=false. Проверки последнего test/doc HEAD публикуются в описании PR;
+исторический run не выдаётся за CI нового SHA.
 
 [PB-10 qualification harness](../scripts/pb10-qualification.py) переиспользует
 [PB-08 harness](../scripts/pb08c-qualification.py), не добавляет production hooks.
@@ -187,7 +194,136 @@ Confirmed-write checkpoint находится сразу после успешн
 исходники и отсутствие seed/fallback. Для restore отдельно проверяются сохранённые
 hashes и отозванные права; backup не изменён.
 
-Матрица выполняется. Не считать её завершённой по перечислению сценариев.
-Результаты и source manifest будут приложены для независимого review.
+Матрица завершена: Windows Profile22 + Portable22, Linux36 и шесть целевых
+Portable повторов настоящего CI ZIP — PASS. Разные source snapshots, их точный
+diff, boot IDs, source hashes и исходные Red/незавершённые попытки сохранены в
+[обезличенном evidence](PB10_QUALIFICATION_EVIDENCE.md).
+Source qualification применяется к совпадающим production files; последующие
+test/doc коммиты не меняют эти файлы.
 Проверки production-кода не являются независимым APPROVED. До такого review
 PR остаётся Draft; Ready/merge/закрытие #51 запрещены текущим заданием.
+
+
+## Ограничения и состояние приёмки
+
+- Один рабочий runtime и одна активная игровая кампания. Неактивные кампании
+  дают owner только metadata/list/select; игровые роли между ними не переносятся.
+- Существующий единый lifecycle lock сериализует операции, включая response
+  body. Длинная операция может дать bounded busy; функциональные deadline/race
+  проверки и Chromium пройдены. Отдельного количественного stress/SLA benchmark
+  в этом PR нет; новые очереди и распределённая инфраструктура не вводятся.
+- Старые клиенты без bootstrap/preconditions требуют обновления вместе с backend;
+  новая схема не запускается прежними readers и не даёт fallback к Alpha/0001.
+- Квалификация относится к перечисленным локальным FS/VM. Не заявляется
+  физическое отключение питания хоста, поддержка network/cloud-sync storage,
+  live editing неактивной кампании, PB-11 либо AccessPolicy PB-12.
+- Известные воспроизведённые blockers в перечисленных сценариях закрыты тестами.
+  Независимое production review точного нового HEAD остаётся обязательным;
+  PB-10 не объявляется завершённым и Issue #51 не закрывается этим отчётом.
+
+## Файлы кандидата
+
+Полный [diff PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106/files)
+содержит production, fixtures, клиентские adapters и документацию.
+Ниже repository-relative inventory относительно проверенного master
+`ba0209501a75445aec930d8a7792be97eccd0799` для этого кандидата.
+
+```text
+README.md
+docs/ARCHITECTURE.md
+docs/BETA_DECISIONS.md
+docs/CI_CD.md
+docs/PB06_BACKUP.md
+docs/PB09A_BACKEND_MODULARITY.md
+docs/PB10_CAMPAIGN_CONTEXT.md
+docs/PB10_IMPLEMENTATION.md
+docs/PB10_QUALIFICATION_EVIDENCE.md
+docs/ROADMAP.md
+docs/STATE_LIFECYCLE.md
+docs/qualification/PB10_SOURCE_MANIFESTS.json
+scripts/pb10-qualification.py
+scripts/pb10-vm-matrix.py
+scripts/test-pb08c-standard-user.ps1
+scripts/test-windows-package.ps1
+scripts/tests/test_ci_structure.py
+scripts/windows-datahome-smoke.py
+server/app/alpha_upgrade.py
+server/app/auth.py
+server/app/auth_http.py
+server/app/backup_cli.py
+server/app/campaign_context.py
+server/app/campaign_http.py
+server/app/campaign_lifecycle.py
+server/app/campaign_lookup.py
+server/app/campaign_transport.py
+server/app/command_dispatch.py
+server/app/db.py
+server/app/handlers.py
+server/app/hub.py
+server/app/instance_restore.py
+server/app/main.py
+server/app/media_access.py
+server/app/migration_cli.py
+server/app/migrations/env.py
+server/app/migrations/versions/0002_campaign_context.py
+server/app/models.py
+server/app/offline_cutover.py
+server/app/pre_upgrade.py
+server/app/recipient_projection.py
+server/app/roles.py
+server/app/schema_catalog.py
+server/app/schema_migrations.py
+server/app/sessions.py
+server/smoke_test.py
+server/tests/conftest.py
+server/tests/http_client.py
+server/tests/test_alpha_upgrade.py
+server/tests/test_auth_session_boundary.py
+server/tests/test_automatic_backup.py
+server/tests/test_backend_contracts.py
+server/tests/test_backup_cli.py
+server/tests/test_campaign_context.py
+server/tests/test_campaign_isolation.py
+server/tests/test_campaign_lifecycle.py
+server/tests/test_campaign_management.py
+server/tests/test_campaign_restore.py
+server/tests/test_campaign_upgrade.py
+server/tests/test_gameplay_projection.py
+server/tests/test_handlers.py
+server/tests/test_instance_backup.py
+server/tests/test_instance_restore.py
+server/tests/test_pb00_baseline.py
+server/tests/test_pb02_projection.py
+server/tests/test_schema_migrations.py
+server/tests/test_storage_preflight.py
+web/src/app/App.tsx
+web/src/app/session/access.ts
+web/src/app/session/useCampaignScene.ts
+web/src/app/session/useSceneConnection.ts
+web/src/features/access/ui/Login.tsx
+web/src/features/campaign-management/ui/CampaignManager.tsx
+web/src/features/character-management/ui/SheetRow.tsx
+web/src/features/scene-management/ui/ScenesPanel.tsx
+web/src/features/scene-management/ui/VisualLightingSettings.tsx
+web/src/pages/table/ui/TablePage.tsx
+web/src/shared/api/campaign-context.ts
+web/src/shared/api/protocol.ts
+web/src/shared/api/scene-socket.ts
+web/src/shared/api/upload.ts
+web/src/state/bridge.ts
+web/src/state/session.ts
+web/src/systems/dnd5e/ui/CharacterCatalog.tsx
+web/src/systems/dnd5e/ui/legacy/CharacterSheetView.tsx
+web/src/widgets/scene-canvas/lib/stage.ts
+web/src/widgets/table-header/ui/TopBar.tsx
+web/tests/browser/auth.test.mjs
+web/tests/browser/fixture.mjs
+web/tests/browser/inventory.json
+web/tests/browser/scenes.test.mjs
+web/tests/browser/tokens.test.mjs
+web/tests/campaign-context.test.ts
+web/tests/session-access.test.ts
+web/tests/session-loading.test.ts
+web/tests/upload.test.ts
+web/tests/wall-lifecycle.test.ts
+```
