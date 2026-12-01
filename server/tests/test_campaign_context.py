@@ -114,7 +114,7 @@ def test_unfenced_beta_upgrade_is_rejected_before_write(tmp_path):
 
 def test_context_rechecks_membership_role_and_generation():
     from app.campaign_context import current, resolve
-    from app.models import InstanceState, User
+    from app.models import InstanceState, Scene, User
     from app.sessions import create_session
 
     async def check():
@@ -125,6 +125,9 @@ def test_context_rechecks_membership_role_and_generation():
             async with async_sessionmaker(engine, expire_on_commit=False)() as db:
                 db.add_all([Campaign(id="a"), Campaign(id="b")])
                 await db.flush()
+                db.add_all([Scene(id="sa", campaign_id="a"), Scene(id="sb", campaign_id="b")])
+                await db.flush()
+                await db.execute(text("UPDATE campaigns SET active_scene_id='s' || id"))
                 db.add(InstanceState(id=1, active_campaign_id="a", generation=7))
                 user = User(campaign_id="a", name="GM", password_hash="synthetic", is_gm=True)
                 db.add(user)

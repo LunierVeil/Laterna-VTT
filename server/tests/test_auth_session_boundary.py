@@ -83,6 +83,11 @@ def test_campaign_lookup_and_recipient_tie_break(monkeypatch):
             newer = Campaign(id="a", name="Newer", created_at=older + timedelta(days=1))
             db.add_all([tied, newer, primary])
             await db.flush()
+            for campaign in (tied, newer, primary):
+                scene = Scene(id="scene-" + campaign.id, campaign_id=campaign.id)
+                db.add(scene)
+                await db.flush()
+                campaign.active_scene_id = scene.id
             db.add(InstanceState(id=1, active_campaign_id=primary.id, generation=0))
             primary_user = User(campaign_id=primary.id, name="Same Name", password_hash="unused")
             foreign_gm = User(campaign_id=tied.id, name="Same Name", password_hash="unused", is_gm=True)
@@ -100,7 +105,7 @@ def test_campaign_lookup_and_recipient_tie_break(monkeypatch):
             subject = await recipient(db, auth.session_id(primary_raw))
             assert subject is not None
             actor, campaign_id, active_id = subject
-            assert (actor.id, actor.is_gm, campaign_id, active_id) == (primary_user.id, False, primary.id, None)
+            assert (actor.id, actor.is_gm, campaign_id, active_id) == (primary_user.id, False, primary.id, primary.active_scene_id)
             assert await recipient(db, auth.session_id(foreign_raw)) is None
 
     asyncio.run(check())

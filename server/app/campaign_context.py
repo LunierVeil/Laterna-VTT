@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import json
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +20,13 @@ class CampaignContext:
     active_scene_id: str | None
 
 
+# Frozen 0001 has no FK for active_scene_id. Correlate only Campaign: an
+# optional requested Scene join must never substitute for its active parent.
+_VALID_ACTIVE_SCENE = select(Scene.id).where(
+    Scene.id == Campaign.active_scene_id, Scene.campaign_id == Campaign.id,
+).correlate(Campaign).exists()
+
+
 async def resolve(db: AsyncSession, session_hash: str, *, scene_id: str | None = None) -> CampaignContext | None:
     if not session_hash:
         return None
@@ -28,7 +36,7 @@ async def resolve(db: AsyncSession, session_hash: str, *, scene_id: str | None =
              .join(Campaign, Campaign.id == User.campaign_id)
              .join(InstanceState, InstanceState.active_campaign_id == Campaign.id)
              .where(AuthSession.token_hash == session_hash, InstanceState.id == 1,
-                    AuthSession.generation == InstanceState.generation))
+                    AuthSession.generation == InstanceState.generation, _VALID_ACTIVE_SCENE))
     if scene_id is not None:
         query = query.join(Scene, Scene.campaign_id == Campaign.id).where(
             Scene.id == scene_id, User.is_gm | (Scene.id == Campaign.active_scene_id))
@@ -54,7 +62,10 @@ def same_principal(left: Actor, right: Actor) -> bool:
 
 async def active_pair(db: AsyncSession) -> tuple[str, int]:
     row = (await db.execute(select(InstanceState.active_campaign_id, InstanceState.generation)
-                            .where(InstanceState.id == 1))).one()
+                            .join(Campaign, Campaign.id == InstanceState.active_campaign_id)
+                            .where(InstanceState.id == 1, _VALID_ACTIVE_SCENE))).one_or_none()
+    if row is None:
+        raise HTTPException(503, "campaign context HOLD")
     return row[0], row[1]
 
 

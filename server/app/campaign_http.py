@@ -136,6 +136,9 @@ def create_campaign_router(*, clear_transient, disconnect) -> APIRouter:
         target = await db.get(Campaign, campaign_id)
         if target is None:
             raise HTTPException(404, "кампания не найдена")
+        target_scene = await db.get(Scene, target.active_scene_id) if target.active_scene_id else None
+        if target_scene is None or target_scene.campaign_id != target.id:
+            raise HTTPException(409, "кампания недоступна: неверная активная сцена")
         cid, generation = await active_pair(db)
         if cid != target.id:
             await disconnect()

@@ -266,19 +266,29 @@ async def campaign_users(db: AsyncSession, campaign: Campaign) -> list[dict]:
 async def campaign_view(db: AsyncSession, campaign: Campaign, actor: Actor) -> dict:
     # Список игроков видят все: имена и так видны в чате и присутствии, а
     # клиенту он нужен, чтобы показать, чей это токен.
-    users = await campaign_users(db, campaign)
     active = await db.get(Scene, campaign.active_scene_id) if campaign.active_scene_id else None
+    if active is None or active.campaign_id != campaign.id:
+        raise HTTPException(503, "campaign context HOLD")
+    users = await campaign_users(db, campaign)
     if not actor.is_gm:
         message = protocol.campaign(campaign.active_scene_id, None, users)
         message["active_scene_name"] = active.name if active else ""
         return message
     scenes = (
         await db.execute(
-            select(Scene).where(Scene.campaign_id == campaign.id).order_by(Scene.sort_order.asc().nulls_last(), Scene.created_at, Scene.id)
+            select(Scene).where(
+                Scene.campaign_id == campaign.id,
+                Scene.folder_id.is_(None) | Scene.folder_id.in_(
+                    select(SceneFolder.id).where(SceneFolder.campaign_id == campaign.id)),
+            ).order_by(Scene.sort_order.asc().nulls_last(), Scene.created_at, Scene.id)
         )
     ).scalars()
     invites = await db.execute(
-        select(Invite).where(Invite.campaign_id == campaign.id).order_by(Invite.created_at)
+        select(Invite).where(
+            Invite.campaign_id == campaign.id,
+            Invite.user_id.is_(None) | Invite.user_id.in_(
+                select(User.id).where(User.campaign_id == campaign.id)),
+        ).order_by(Invite.created_at)
     )
     msg = protocol.campaign(
         campaign.active_scene_id, [{"id": s.id, "name": s.name, "folder_id": s.folder_id,

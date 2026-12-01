@@ -140,7 +140,7 @@ Windows сохраняет runtime **PERSIST + EXTRA**, cold/hot sidecar preflig
 | T05 | context + isolation + прежние [handlers](../server/tests/test_handlers.py): подставленные ID/роль не создают authority |
 | T06 | isolation + [PB-02](../server/tests/test_pb02_projection.py): чужие сцена/preview/media — 404, private/no-store, отсутствие содержимого B |
 | T07 | context + [auth boundary](../server/tests/test_auth_session_boundary.py) + PB-02: inactive, expiry/revoke/removed principal и свежая роль |
-| T08 | isolation + handlers: foreign token/wall/folder/character/owner, включая повреждённый Character.owner_id; нет DTO и изменения DB/seq |
+| T08 | isolation + handlers: foreign token/wall/folder/character/owner, включая повреждённые Character.owner_id, active_scene_id и foreign folder/reset-user UUID в каталоге; нет DTO и изменения DB/seq |
 | T09 | isolation: foreign combat token JSON даёт fail-closed, без name/HP B |
 | T10 | isolation + handlers: scoped bulk detach и отказ при повреждённых cross references; B и seq неизменны |
 | T11 | isolation + [invites](../server/tests/test_handlers.py): inactive invite/info/reset и отсутствие membership/data leak |
@@ -177,17 +177,17 @@ Red исходного Campaign Lookup подтверждён на отдель�
 Новые Red дополнительно воспроизвели старый WS retry после epoch и выдачу
 foreign owner UUID из повреждённого Character; соответствующие Green пройдены.
 
-В рабочем дереве подтверждены backend 1173 passed / 2 skipped (xdist loadfile,
+В рабочем дереве подтверждены backend 1181 passed / 2 skipped (xdist loadfile,
 4 workers), frontend 143 passed, typecheck/build, 39 основных Chromium cases
 и восемь HTTP UUID cases, 58 служебных unittest. Browser inventory увеличен
 на один owner/campaign testcase; прежние 38 и восемь HTTP проверок сохранены.
-Добавлено 47 backend cases, 7 frontend unit cases и один Chromium case;
+Добавлено 55 backend case, 7 frontend unit cases и один Chromium case;
 прежние проверки сохранены. T19/T24 дополнительно проверяют непустой FoW,
 whole-instance A/B/C restore и реально загруженную/уничтоженную GPU texture.
 [Fast CI60205dd](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46605916738)
 и [Windows candidate60205dd](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46605979712)
 успешны: Full CI required, package smoke и standard-user NTFS qualification,
-publish=false. Проверки последнего test/doc HEAD публикуются в описании PR;
+publish=false. Проверки последнего HEAD публикуются в описании PR;
 исторический run не выдаётся за CI нового SHA.
 
 [PB-10 qualification harness](../scripts/pb10-qualification.py) переиспользует
@@ -214,8 +214,13 @@ hashes и отозванные права; backup не изменён.
 Portable повторов настоящего CI ZIP — PASS. Разные source snapshots, их точный
 diff, boot IDs, source hashes и исходные Red/незавершённые попытки сохранены в
 [обезличенном evidence](PB10_QUALIFICATION_EVIDENCE.md).
-Source qualification применяется к совпадающим production files; последующие
-test/doc коммиты не меняют эти файлы.
+Source qualification применяется к совпадающим storage/commit files.
+После неё отдельно закрыт T08 parent guard (S5): восемь Red→Green сценариев
+запрещают foreign active_scene_id перед DTO/login/select и foreign parent UUID
+в каталоге. Изменены
+только read/parent checks; storage, lifespan, схема и commit неизменны.
+Полный backend 1181/2, профильный Chromium auth/network/smoke — 4 passed;
+новый exact-HEAD CI указан в PR. Повтор VM по неизменным инвариантам не требуется.
 Проверки production-кода не являются независимым APPROVED. До такого review
 PR остаётся Draft; Ready/merge/закрытие #51 запрещены текущим заданием.
 

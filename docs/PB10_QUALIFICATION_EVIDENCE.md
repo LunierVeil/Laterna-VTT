@@ -5,11 +5,15 @@
 
 ## Исходники и границы доказательств
 
-Production-код зафиксирован в `4967432ae461aa5f28726cc74fea2d0ae1979c0e`.
+Первый production-срез зафиксирован в `4967432ae461aa5f28726cc74fea2d0ae1979c0e`.
 `60205dd8a2d90eeae47ab278cf3e91606c59579c` меняет только документацию и Windows smoke adapters.
-Последующие test/doc изменения не меняют `server/app` и `web/src`.
+После этого в S5 закрыт воспроизведённый T08: повреждённый active_scene_id
+не может раскрыть чужое имя/UUID или стать target select; каталог не выдаёт
+foreign folder/reset-user UUID. Изменены только
+read/parent checks в campaign_context, campaign_http и campaign_view в main.
+Source S5 перечислен ниже; новый exact-HEAD CI указывается в PR.
 Полный [source manifest](qualification/PB10_SOURCE_MANIFESTS.json) содержит
-68 application files для каждого из четырёх срезов, hashes контроллеров и harness.
+68 application files для каждого из пяти срезов, hashes контроллеров и harness.
 
 | Срез | Использование | Canonical hash карты path→file SHA-256 |
 | --- | --- | --- |
@@ -17,9 +21,16 @@ Production-код зафиксирован в `4967432ae461aa5f28726cc74fea2d0ae
 | S2 | Storage fix public restore, основная Profile матрица | `e23405129557ecf6e5fdb5f2298fc38f75856ba5d90a016e006fce58d5c9ff98` |
 | S3 | Git source60205dd, финальная Linux матрица | `74d3ab9780ae9312137cb9b8e889ea68b96dfeee090a9afa400c50c77f5e1824` |
 | S4 | Настоящий Windows CI ZIP60205dd, целевые Portable повторы | `41c8408c7418a72b080f7926a8d1e1132c2373234518ef5f6b116daaf03f6ef9` |
+| S5 | Финальные T08 parent guards | `6ada129acecada4bb5f712e97283cfcb1521497b1b78fbae48a8e046b87f59a5` |
 
 S2→S3 отличается только `auth.py` и `auth_http.py` (scoped inactive invite/reset).
 Проверенные storage/commit/migration/recovery пути идентичны по SHA-256.
+S3→S5 меняет только три файла с read/parent checks. Все остальные application files
+идентичны; AST main отличается только campaign_view, lifespan/seed/handshake
+не меняются. Schema, SQLite/VFS/journal, commit, locks и filesystem publication
+не изменены. По критериям 7.2 спецификации повтор VM power-loss не требуется;
+полный backend и профильный Chromium повторены для нового guard;
+результат нового exact-HEAD CI указывается в PR.
 S1→S3 дополнительно меняет guards Character owner, список персонажей,
 сообщение CLI при неоднозначном выборе и public restore directory barriers.
 Именно public restore повторён на final storage fix во всех FS и обоих Windows
@@ -39,7 +50,7 @@ Python 3.12.10 / SQLite 3.49.1: `python312.dll`, `python312.zip`, `sqlite3.dll`
   qualification Profile/Portable — success; `publish=false`, publish skipped.
 - [Fast CI push60205dd](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46605916738),
   attempt1: backend/frontend success. Это историческое доказательство этого SHA;
-  актуальные проверки последнего test/doc HEAD указываются в описании PR.
+  актуальные проверки последнего HEAD указываются в описании PR.
 
 ## Метод
 
@@ -80,6 +91,7 @@ VM/disks, controllers и необезличенные локальные диа�
 | Portable настоящий CI ZIP S4 | after-restore reboot/hard-off и confirmed-write reboot + три независимых hard-off — 6 PASS |
 | Итого перечислено ниже | 86 успешных сценариев; разные source срезы явно обозначены |
 | Public restore Red→Green | Первоначальный hard-off после restore терял опубликованный каталог на всех трёх Linux FS. После существующих file/directory barriers PB-08 финальные reboot/hard-off PASS, данные/сессии проверены |
+| Runtime parent T08 Red→Green | Чужой active_scene_id ранее раскрывал имя сцены/принимался select. Восемь legacy/experimental сценариев active-scene/folder/reset-user воспроизведены; S5 закрывает выдачу чужих данных без изменения DB/pointer/sessions |
 | Windows package smoke Red→Green | Run46604336511: старый тестовый POST без Origin/precondition →403. Test-only adapter исправлен; повтор46605979712 полностью success |
 | Profile подготовка и controller | Первичная полная распаковка timeout до испытаний; восстановление VM, setup без перезаписи mapped Python. Отдельный прерванный controller SIGTERM143 не засчитан; полная последующая матрица22 PASS |
 

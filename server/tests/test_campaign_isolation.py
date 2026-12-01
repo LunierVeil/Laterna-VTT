@@ -247,3 +247,61 @@ def test_inactive_expired_invite_and_corrupt_reset_never_mutate_other_campaign(w
         assert 'Private campaign b' not in result.text
     with sqlite3.connect(database) as db:
         assert list(db.iterdump()) == before
+
+
+@pytest.mark.parametrize('damage',['selected','inactive-target'])
+def test_cross_campaign_active_scene_reference_is_denied_before_dto_or_select(worlds,damage):
+    """T08/T21: frozen active_scene_id has no FK; runtime must validate parent."""
+    client,tokens,database=worlds
+    headers=game_headers(client,tokens['a'])
+    owner=owner_headers(client)
+    with sqlite3.connect(database) as db:
+        if damage=='selected':
+            db.execute("UPDATE campaigns SET active_scene_id='sb' WHERE id='a'")
+        else:
+            db.execute("UPDATE campaigns SET active_scene_id='sa' WHERE id='b'")
+        db.commit();before=list(db.iterdump())
+    if damage=='selected':
+        result=client.get('/api/campaign',headers=headers)
+        assert result.status_code in (401,503)
+        assert 'PRIVATE-B' not in result.text and 'sb' not in result.text
+        result=client.post('/api/login',headers={**headers,'x-laterna-request':'1'},json={
+            'name':'GM','password':'qualification-password'})
+        assert result.status_code==503
+        assert client.get('/api/bootstrap').status_code==503
+    else:
+        result=select(client,owner,'b','a',7)
+        assert result.status_code in (404,409)
+        assert client.get('/api/campaigns').json()['active_campaign_id']=='a'
+        assert 'PRIVATE-A' not in result.text
+    with sqlite3.connect(database) as db:
+        assert list(db.iterdump())==before
+
+
+@pytest.mark.parametrize("parent", ["folder", "reset-user"])
+def test_campaign_catalog_does_not_project_foreign_parent_ids(worlds, parent):
+    """T08: campaign-scoped catalog rows must also validate projected parents."""
+    client, tokens, database = worlds
+    headers = game_headers(client, tokens["a"])
+    with sqlite3.connect(database) as db:
+        if parent == "folder":
+            foreign = "foreign-folder-b"
+            db.execute("INSERT INTO scene_folders(id,campaign_id,name,created_at) VALUES (?,?,?,?)",
+                       (foreign, "b", "Private folder B", "2026-01-01"))
+            db.execute("UPDATE scenes SET folder_id=? WHERE id='sa'", (foreign,))
+        else:
+            foreign = db.execute("SELECT id FROM users WHERE campaign_id='b'").fetchone()[0]
+            db.execute("UPDATE invites SET campaign_id='a',user_id=? WHERE token_hash=?",
+                       (foreign, token_digest("foreign-invite")))
+        db.commit()
+        before = list(db.iterdump())
+    result = client.get("/api/campaign", headers=headers)
+    assert result.status_code == 200, result.text
+    assert foreign not in result.text
+    if parent == "folder":
+        assert result.json()["scenes"] == []
+        assert result.json()["folders"] == []
+    else:
+        assert result.json()["invites"] == []
+    with sqlite3.connect(database) as db:
+        assert list(db.iterdump()) == before
