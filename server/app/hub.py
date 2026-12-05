@@ -101,11 +101,6 @@ class Hub:
                     self.published_tokens[ws] = frozenset(t['id'] for t in message['scene']['tokens'])
                     self.published_visuals[ws] = message['scene'].get('visuals')
                 return True
-        except asyncio.CancelledError:
-            for sid, candidate, _ in self.connections():
-                if candidate is ws:
-                    self.leave(sid, ws)
-            raise
         except Exception:
             for sid, candidate, _ in self.connections():
                 if candidate is ws:

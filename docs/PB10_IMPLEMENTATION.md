@@ -248,8 +248,10 @@ password 401 остаётся обычным отказом preauth и не сб
 **F02.** Все сетевые close в main/hub используют inline `Hub.close` с
 индивидуальным timeout 2 секунды. Прямые `auth_required` sends используют
 существующий bounded hub send. `kick` снимает всех выбранных получателей с
-fanout до первого await; внешний cancel send удаляет peer и published caches
-и распространяется наружу. Общий select budget остаётся 10 секунд; нет
+fanout до первого await. Отмена вызывающей задачи распространяется и завершает
+send inline; она сама по себе не отзывает другого авторизованного получателя.
+Guard denial, ошибка транспорта и собственный send timeout продолжают удалять
+peer и published caches. Общий select budget остаётся 10 секунд; нет
 create_task/shield для send/close/commit. Прежние commit/uncertain/HOLD,
 известный rollback и lost-response recovery сохранены.
 
@@ -257,7 +259,8 @@ create_task/shield для send/close/commit. Прежние commit/uncertain/HOL
 
 Red воспроизведён до правок production-кода, а окончательные unit/backend
 регрессии дополнительно выполнены на изолированной `git archive` копии reviewed
-SHA с новыми тестами. Использовались только синтетические DB/uploads/ключи.
+SHA с новыми тестами. Исправление отмены чужого fanout дополнительно имеет
+отдельный Red на промежуточном remediation SHA `532415185f19e1fd3ba11bdc364706fc3824354d`. Использовались только синтетические DB/uploads/ключи.
 
 | Проверка | Red на reviewed SHA | Green remediation | Критерии |
 | --- | --- | --- | --- |
@@ -265,7 +268,7 @@ SHA с новыми тестами. Использовались только с
 | `node web/tests/session-connection.test.ts` | auth_required оставляет старый context | 8 passed; Zustand и transport очищены | T15, T35 |
 | `node web/tests/session-access.test.ts` | поздний GM setup callback применён после transport invalidation | 4 passed; callback/session не применяются | T35 |
 | `pytest server/tests/test_campaign_lifecycle.py -k 'kick_' -q` | 6 failures в legacy/experimental: select busy вместо success и оставшийся peer после deadline/cancel | 6 passed; два зависших close завершаются примерно за 4 секунды, select commit успешен; отмена/deadline до commit сохраняет pointer/gen/seq | T14, T17, T30–T32, T34 |
-| `pytest server/tests/test_campaign_lifecycle.py -k cancelled_send -q` | 2 failures: отменённый send оставляет peer в fanout | 2 passed; propagation, caches и inline completion | T30–T32 |
+| `pytest server/tests/test_campaign_lifecycle.py -k cancelled_fanout -q` | 2 failures на `5324151`: отмена чужого presence fanout ошибочно отзывает живого peer | 2 passed; propagation/inline completion, peer/caches сохранены, следующий chat проходит свежий production guard | T30–T32 |
 | `npm --prefix web run test:browser -- --suite auth` | 1 passed / 1 failed: отдельный player получил auth_required, но transport context не очищен | 2 passed; сохранены все прежние assertions | T15, T19, T24, T35–T36 |
 
 Chromium использует независимые owner/GM и player contexts с разными cookie jars.
@@ -302,8 +305,26 @@ web/tests/session-access.test.ts
 web/tests/session-connection.test.ts
 ```
 
+Первый exact-HEAD CI выявил регрессию промежуточного `5324151`:
+[Windows candidate47454821508](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47454821508),
+attempt 1: 1188 passed / 1 failed / 2 skipped; `test_dice_menu_results_two_clients_and_history[12]`
+не получил player chat после закрытия соседнего сокета. Семь Chromium groups
+прошли, но gate failed, package/native qualification skipped.
+[Fast push47454791086](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47454791086)
+отменён по 15-минутному deadline backend; он не считается success.
+Диагноз: добавленный cleanup при произвольном `CancelledError` принимал отмену
+задачи чужого presence fanout за отказ получателя. Механизм подтверждён
+детерминированной регрессией; точный исходный CI interleaving локально не
+воспроизведён. Этот cleanup удалён;
+существующие dice assertions и все семь параметров сохранены. Детерминированная
+регрессия использует реальный actor/recipient guard и проверяет следующую выдачу.
+После исправления lifecycle/hub/handlers — 83 passed, включая все семь dice
+параметров без изменения assertions; полный backend повторён — 1189 passed /
+2 skipped; Chromium auth/network/smoke повторён — 4 passed. Первичный отказ
+сохраняется как evidence, новый полный CI запускается отдельно.
+
 Внутренние `backend_review`, `frontend_review`, `architecture` проверили diff;
-найденные пробелы закрыты тестами отмены send и Chromium late DTO/rollback/retry.
+найденные пробелы закрыты тестами caller cancellation и Chromium late DTO/rollback/retry.
 Итоговые отчёты и привязка к опубликованному HEAD передаются вместе с PR.
 Они не заменяют независимое production review.
 

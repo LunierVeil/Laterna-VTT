@@ -259,33 +259,42 @@ def test_kick_cancellation_removes_all_old_sockets_without_detached_work(worlds,
         assert db.execute("SELECT DISTINCT seq FROM scenes").fetchall() == [(17,)]
 
 
-def test_cancelled_send_removes_recipient_and_finishes_inline(worlds, monkeypatch):
-    client, _, _ = worlds
-    # Isolate transport cancellation after authorization; a rejected actor would
-    # already leave the hub before the stalled auth_required send.
-    monkeypatch.setattr(hub, 'recipient_guard', None)
+def test_cancelled_fanout_preserves_another_authorized_recipient(worlds):
+    client, tokens, _ = worlds
+    # A disconnecting socket can cancel its presence fanout to a healthy peer.
+    # Caller cancellation does not prove that this recipient lost authority.
     async def check():
         entered = asyncio.Event()
         finished = False
+        delivered = []
         class Stalled:
             async def send_json(self, message):
                 nonlocal finished
-                entered.set()
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    finished = True
-        from app.roles import Actor
+                if message['type'] == 'presence':
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        finished = True
+                else:
+                    delivered.append(message)
+        async with main.projection_session() as db:
+            actor = await main.session_actor(db, {main.auth.SESSION_COOKIE: tokens['a']})
+        assert actor is not None
         peer = Stalled()
-        await hub.join('sa', peer, Actor(id='old', name='Old', is_gm=True))
+        await hub.join('sa', peer, actor)
         hub.published_tokens[peer] = frozenset({'old-token'})
         hub.published_visuals[peer] = {'old': True}
-        task = asyncio.create_task(hub.send(peer, {'type': 'heartbeat'}))
+        task = asyncio.create_task(hub.broadcast_all({'type': 'presence', 'users': []}))
         await entered.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert finished and task.done()
-        assert not hub.connections()
-        assert peer not in hub.published_tokens and peer not in hub.published_visuals
+        assert [ws for _, ws, _ in hub.connections()] == [peer]
+        assert hub.published_tokens[peer] == frozenset({'old-token'})
+        assert hub.published_visuals[peer] == {'old': True}
+        message = {'type': 'chat', 'message': {'id': 'confirmed'}}
+        assert await hub.send(peer, message)
+        assert delivered == [message]
     client.portal.call(check)
