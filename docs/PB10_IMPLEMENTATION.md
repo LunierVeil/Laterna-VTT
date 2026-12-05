@@ -2,6 +2,9 @@
 
 **Кандидат в Draft PR #106; production review reviewed HEAD — CHANGES REQUIRED.** Issue #51
 остаётся OPEN. PB-11 и PB-12 не входят в изменение.
+Повторный review `2a2a263cf4adf8c3c3e994774251cefee59a966a`: F01 и первоначальный
+F02 закрыты; требуется F03. Дополнительные изменения migrations/public restore
+по результатам этого review не требуются.
 
 Основание: [утверждённая спецификация](PB10_CAMPAIGN_CONTEXT.md),
 [Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51),
@@ -289,7 +292,7 @@ HTTP UUID: **8 passed**; окончательный усиленный auth: **2
 Изменён существующий PB10 testcase, inventory/counts/gates не ослаблены.
 Результаты групп точного опубликованного HEAD приведены в PR вместе с CI.
 Markdown links: 727 PASS; fences, исходная T01–T36, inventory и
-`git diff --check` PASS. Изменено 11 файлов remediation; полный PR inventory — 99:
+`git diff --check` PASS. На этапе F01–F02 изменено 11 файлов remediation; PR inventory до F03 — 99:
 
 ```text
 docs/PB10_IMPLEMENTATION.md
@@ -342,6 +345,118 @@ candidate запускается на полном новом HEAD с `publish=f
 PR #106 остаётся Draft, Issue #51 OPEN, master не изменяется; Ready/merge,
 PB-11/PB-12 не выполняются. Следующий шаг — повторное независимое production
 review нового полного HEAD.
+
+## Targeted production remediation F03 — 05.12.2026
+
+Reviewed HEAD: `2a2a263cf4adf8c3c3e994774251cefee59a966a`, base master
+`ba0209501a75445aec930d8a7792be97eccd0799`. Независимый verdict — CHANGES REQUIRED.
+F01 и первоначальный F02 закрыты повторным review. D01–D10 и исходные T01–T36
+не меняются. Полный новый HEAD, exact-HEAD CI run IDs/attempt/event и итоговые
+результаты записаны в [PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106).
+
+### Воспроизведение и минимальное исправление
+
+На reviewed HEAD после failed select A→B прежняя cookie/session остаётся
+действительной в A7. `kick` снимает два реальных WebSocket с hub, но первый
+close зависает; deadline/cancellation до commit оставляет второй физически
+открытым. Production `handle_raw` принимал от него `scene.update` (включая seq)
+и `character.create`. Нарушение подтверждено DB dump diff в legacy и experimental,
+с настоящими server WebSocket/Actor из production handshake и действительной
+сессией, а не заведомо невалидным Actor.
+
+В существующий Hub добавлен только read-предикат регистрации точной пары
+socket/scene/actor. `handle_raw` проверяет его под существующим lifecycle admission
+до parsing/dispatch/mutation вместе с прежним `current(db, actor, scene_id)`.
+Проверки session/campaign/generation/scene и проверки перед commit остаются.
+Retired transport получает canonical auth_required и bounded close, но cookie не
+отзывается глобально: новая авторизованная transport connection в прежней A
+работает после failed select. Отмена чужого fanout не исключает здорового peer.
+Все оставшиеся прямые network send/close в `command_dispatch.py` заменены
+существующими hub helpers: send 5s, close 2s, общий select 10s сохранён.
+
+Для select используется узкий `before_close` callback существующего `kick`:
+**prefetch scene IDs → retire всех → clear transient → send/close → прежний commit**.
+Тот же чистый SQL read перенесён из cleanup в router до retirement, под тем же
+admission и на уже открытом session. После retirement в cleanup нет DB read;
+preview-end для снятых readers отвергается `hub.send` до guard/network await.
+Остальные preview maps, fog undo, временный свет и pending grants очищаются
+синхронно. Это свойство конкретного production callback, не гарантия для любых
+асинхронных callbacks. Отмена prefetch происходит до retirement и сохраняет
+работающие connections/transient; отмена первого close видит уже завершённый
+cleanup. Новых connection managers, queues, таблиц или протоколов нет.
+
+### RED → GREEN, проверки и T01–T36
+
+[Новая интеграционная регрессия](../server/tests/test_campaign_retired_socket.py)
+использует real TestClient WebSocket handshakes и production ASGI select/router,
+production dispatcher и recipient guards. Исходные данные полностью synthetic.
+
+| Сценарий | Red | Green / гарантия | Трассировка |
+| --- | --- | --- | --- |
+| Два авторизованных WS в A; hung first close; deadline/cancel до commit; retired second отправляет scene/campaign mutation | 8 failures на reviewed SHA: DB/seq либо character table изменились | 8 passed: исходный DB dump/seq/A7 сохранены, session current=True, mutation отвергнута, private fanout отсутствует, fresh registered connection выполняет scene.update | T14, T17, T30–T32, T34–T36 |
+| Transient cleanup после retirement | После одного inbound guard те же 8 cases всё ещё RED на retained preview maps | GREEN после retire→cleanup→close: previews/latest/last/closed, fog undo, visual settings и campaign pending grants пусты при отменённом select | T32, T34–T36 |
+| Отмена реального prefetch await | 2 failures на reviewed SHA: retirement уже произошёл | 2 passed: peer зарегистрирован, DB/pointer/gen/pending unchanged, production DB dependency close завершён; дальнейшая команда того же WS успешна | T17, T31–T32, T34 |
+
+Команды и состояния:
+
+- Red: `server/.venv/bin/python -m pytest server/tests/test_campaign_retired_socket.py -q`
+  на reviewed production code + новые tests: 8 поведенческих failures.
+- Повтор Red окончательных 10 cases: `git archive` reviewed SHA в отдельную
+  временную копию + новый test file; Python 3.12 pytest — 10 failures. Рабочий
+  production diff при этом не откатывался.
+- Green F03 + management + F02 lifecycle: 34 passed до дополнительных двух
+  prefetch cases. Финальный F03 + gameplay-projection: 22 passed.
+- Полный backend Python 3.12: **1199 passed / 2 skipped**; 10 новых cases.
+  Frontend: **149 passed**; typecheck/production build PASS; scripts **58 passed**.
+- Обязательный Chromium inventory — прежние **39 + 8 HTTP UUID**, без новых
+  counts/gates. Финальный локальный полный повтор — **39 passed + 8 passed**;
+  результаты exact-HEAD candidate публикуются отдельно в PR.
+- Первичный Chromium full: 38 passed / 1 failed — `Alpha tools` desktop Alt-ping;
+  отдельный неизменённый UI repeat: 3 passed. Исходный отказ не засчитывается
+  как success; итоговый полный повтор и CI фиксируются отдельно в PR.
+- Предварительные диагностические прогоны задерживались в TestClient shutdown
+  после prefetch-cancellation: они не засчитываются как PASS. Стек указывает на
+  `asyncio.runners._cancel_all_tasks` / blocking portal teardown. Production DB
+  dependency close отдельно отслеживается assertion и завершается. Новые fixtures
+  ждут полного окончания admitted publication после scene event перед teardown;
+  ASGI receive выдаёт одно тело, затем отменяемое ожидание. Принудительный close
+  чужой DB-сессии, sleeps, ослабление assertions или изменения runtime/storage
+  не добавлены. Финальные полные backend repeats Python 3.12 и Python 3.14 —
+  **1199 passed / 2 skipped** в каждом; candidate использует Python 3.12.
+
+Два прежних fixture адаптированы к production contract без ослабления assertions:
+management callback вызывает cleanup и проверяет непустые trusted scene IDs;
+post-scene-lock auth test теперь регистрирует свой synthetic transport с
+действительным actor и снимает его в finally. Все прежние checks/call counts
+сохранены. F01 browser A→B→C→A и F02 caller-fanout cancellation остаются в
+обязательных suites. Полная исходная матрица T01–T36 сохранена побайтно;
+новые cases дополняют указанные критерии, не заменяют их.
+
+F03 меняет 8 файлов:
+
+```text
+docs/PB10_IMPLEMENTATION.md
+server/app/campaign_http.py
+server/app/command_dispatch.py
+server/app/hub.py
+server/app/main.py
+server/tests/test_campaign_management.py
+server/tests/test_campaign_retired_socket.py
+server/tests/test_gameplay_projection.py
+```
+
+### Qualification и остановка F03
+
+Storage, migrations, backup/restore, activation authority, commit/flush/HOLD и
+lifespan не менялись. Перенос того же read scene IDs и online transport/transient
+cleanup не меняет долговечную публикацию или crash recovery. По §7.2 повтор VM
+reboot/hypervisor power-loss не требуется. Новый Windows candidate запускается
+на полном новом SHA с `publish=false`, `pb08c_qualification=true`, включая native
+NTFS Profile/Portable. Историческая qualification сохраняет свои source hashes.
+
+Внутренние backend/architecture review проверяют новый diff и точный HEAD;
+это не независимое production approval. PR остаётся Draft, Issue #51 OPEN,
+master без изменений; merge, REPO-01, PB-11/PB-12 и следующие PB не выполняются.
 
 ## Ограничения и состояние приёмки
 
@@ -427,6 +542,7 @@ server/tests/test_campaign_isolation.py
 server/tests/test_campaign_lifecycle.py
 server/tests/test_campaign_management.py
 server/tests/test_campaign_restore.py
+server/tests/test_campaign_retired_socket.py
 server/tests/test_campaign_upgrade.py
 server/tests/test_gameplay_projection.py
 server/tests/test_handlers.py

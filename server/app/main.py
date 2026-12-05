@@ -645,16 +645,16 @@ app.include_router(create_auth_router(
 ))
 
 
-async def clear_campaign_transient(campaign_id):
+async def clear_campaign_transient(campaign_id, scene_ids):
     from .scene_fog import _fog_history
     from .media_access import _pending
-    async with projection_session() as db:
-        ids = set(await db.scalars(select(Scene.id).where(Scene.campaign_id == campaign_id)))
+    # Select prefetched IDs before retirement. All preview readers have already
+    # left the hub, so preview-end cannot suspend on network I/O here.
     await previews.clear_scene()
     previews.latest.clear()
     previews.last.clear()
     previews.closed.clear()
-    for scene_id in ids:
+    for scene_id in scene_ids:
         _fog_history.pop(scene_id, None)
         visual_lighting.forget(scene_id)
     for name, grant in list(_pending.items()):
@@ -664,7 +664,7 @@ async def clear_campaign_transient(campaign_id):
 
 app.include_router(create_campaign_router(
     clear_transient=clear_campaign_transient,
-    disconnect=lambda: kick(lambda actor: True),
+    disconnect=lambda before_close: kick(lambda actor: True, before_close=before_close),
 ))
 
 
@@ -906,12 +906,14 @@ async def kick_user(user_id: str) -> None:
     await kick(lambda actor: actor.id == user_id)
 
 
-async def kick(match) -> None:
+async def kick(match, *, before_close=None) -> None:
     """Закрыть сокеты, чья сессия больше не действует, и отправить на вход."""
     peers = [(scene_id, ws) for scene_id, ws, actor in hub.connections() if match(actor)]
     # Remove every old recipient before any network wait can exhaust the budget.
     for scene_id, ws in peers:
         hub.leave(scene_id, ws)
+    if before_close is not None:
+        await before_close()
     for _, ws in peers:
         await hub.send(ws, {"type": "auth_required"})
         await hub.close(ws, code=4401)

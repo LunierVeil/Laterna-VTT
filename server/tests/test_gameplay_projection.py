@@ -287,6 +287,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
             async def close(self, code):
                 self.codes.append(code)
         ws = Socket()
+        await main.hub.join(room.scene, ws, subject[0])
         async def command():
             with pytest.raises(WebSocketDisconnect):
                 await main.handle_raw(ws, room.scene, subject[0], json.dumps({
@@ -310,6 +311,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
                 assert (await db.get(Scene, room.scene)).seq == before
                 assert (await db.get(Token, room.own)).name == old_name
         finally:
+            main.hub.leave(room.scene, ws)
             async with SessionLocal() as db:
                 if change == 'session':
                     db.add(AuthSession(**saved_session))

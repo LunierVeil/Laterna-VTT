@@ -141,8 +141,9 @@ def create_campaign_router(*, clear_transient, disconnect) -> APIRouter:
             raise HTTPException(409, "кампания недоступна: неверная активная сцена")
         cid, generation = await active_pair(db)
         if cid != target.id:
-            await disconnect()
-            await clear_transient(cid)
+            # Finish the only cleanup DB read before retiring any transport.
+            scene_ids = set(await db.scalars(select(Scene.id).where(Scene.campaign_id == cid)))
+            await disconnect(lambda: clear_transient(cid, scene_ids))
             await require_owner(db, request)
             state = await db.get(InstanceState, 1, populate_existing=True)
             state.active_campaign_id, state.generation = campaign_id, generation + 1

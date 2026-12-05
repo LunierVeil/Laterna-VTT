@@ -30,7 +30,7 @@ def create_command_dispatcher(
     """Bind application projections and transport effects at composition time."""
     async def _handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
         if not await recipient_current(scene_id, actor, {}):
-            await websocket.close(code=4401)
+            await hub.close(websocket, code=4401)
             raise WebSocketDisconnect(code=4401)
         try:
             command = protocol.Command.model_validate_json(raw)
@@ -44,7 +44,7 @@ def create_command_dispatcher(
                 return
             async with scene_lock(scene_id):
                 if not await recipient_current(scene_id, actor, {}):
-                    await websocket.close(code=4401)
+                    await hub.close(websocket, code=4401)
                     raise WebSocketDisconnect(code=4401)
                 async with projection_session() as db:
                     scene = await db.get(Scene, scene_id)
@@ -75,7 +75,7 @@ def create_command_dispatcher(
                 return
             async with scene_lock(scene_id):
                 if not await recipient_current(scene_id, actor, {}):
-                    await websocket.close(code=4401)
+                    await hub.close(websocket, code=4401)
                     raise WebSocketDisconnect(code=4401)
                 async with SessionLocal() as db:
                     scene = await db.get(Scene, scene_id)
@@ -116,7 +116,7 @@ def create_command_dispatcher(
         async with scene_lock(scene_id):
             # The LOS workload can delay admission: the pre-lock check is no lease.
             if not await recipient_current(scene_id, actor, {}):
-                await websocket.close(code=4401)
+                await hub.close(websocket, code=4401)
                 raise WebSocketDisconnect(code=4401)
             async with SessionLocal() as db:
                 scene = await db.get(Scene, scene_id)
@@ -213,10 +213,10 @@ def create_command_dispatcher(
     async def handle_raw(websocket, scene_id, actor, raw):
         async with operation():
             async with SessionLocal() as db:
-                allowed = await current(db, actor, scene_id=scene_id)
+                allowed = hub.registered(scene_id, websocket, actor) and await current(db, actor, scene_id=scene_id)
             if not allowed:
-                await websocket.send_json({"type": "auth_required"})
-                await websocket.close(code=4401)
+                await hub.send(websocket, {"type": "auth_required"})
+                await hub.close(websocket, code=4401)
                 raise WebSocketDisconnect(code=4401)
             await _handle_raw(websocket, scene_id, actor, raw)
 

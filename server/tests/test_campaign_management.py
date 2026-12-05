@@ -28,11 +28,13 @@ def management(tmp_path, monkeypatch):
     monkeypatch.setattr(persistence, "SessionLocal", sessions)
     calls = []
 
-    async def clear(cid):
+    async def clear(cid, scene_ids):
+        assert scene_ids
         calls.append(("clear", cid))
 
-    async def disconnect():
+    async def disconnect(before_close):
         calls.append(("disconnect",))
+        await before_close()
 
     @asynccontextmanager
     async def lifespan(_):

@@ -49,6 +49,11 @@ class Hub:
     def connections(self) -> list[tuple[str, WebSocket, Actor]]:
         return [(sid, ws, a) for sid, room in self._rooms.items() for ws, a in room.items()]
 
+    def registered(self, scene_id: str, ws: WebSocket, actor: Actor) -> bool:
+        """Transport membership is separate from a still-valid session cookie."""
+        bound = self._rooms.get(scene_id, {}).get(ws)
+        return bound is not None and bound == actor
+
     async def broadcast_all(self, message: dict) -> None:
         for _, ws, _ in self.connections():
             await self.send(ws, message)
