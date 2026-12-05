@@ -248,10 +248,10 @@ async def send_initial(websocket: WebSocket, scene_id: str, actor: Actor, messag
             # Session still valid, but scene changed: preserve SPA navigation,
             # discard captured frames and publish only a freshly checked control.
             if await send_initial(websocket, scene_id, actor, redirect, scene_bound=False):
-                await websocket.close(code=4000)
+                await hub.close(websocket, code=4000)
         else:
-            await websocket.send_json({"type": "auth_required"})
-            await websocket.close(code=4401)
+            await hub.send(websocket, {"type": "auth_required"})
+            await hub.close(websocket, code=4401)
         return False
     return await hub.send(websocket, message, actor=actor)
 
@@ -322,7 +322,7 @@ async def publish_campaign(db: AsyncSession, campaign: Campaign) -> None:
         if gone or scene_id not in existing or not can_see(actor, campaign, scene_id):
             hub.leave(scene_id, ws)
             try:
-                await ws.close(code=4000)
+                await hub.close(ws, code=4000)
             except Exception:
                 pass
 
@@ -769,7 +769,7 @@ def _loopback_host(name: str | None) -> bool:
 @app.websocket("/ws/scene/{scene_id}")
 async def scene_socket(websocket: WebSocket, scene_id: str):
     if not origin_allowed(websocket):
-        await websocket.close(code=4403)
+        await hub.close(websocket, code=4403)
         return
     await websocket.accept()
     actor = None
@@ -783,12 +783,12 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
                 pair = await active_pair(db)
                 expected = (websocket.query_params.get("campaign_id"), websocket.query_params.get("generation"))
                 if actor is None:
-                    await websocket.send_json({"type": "auth_required"})
-                    await websocket.close(code=4401)
+                    await hub.send(websocket, {"type": "auth_required"})
+                    await hub.close(websocket, code=4401)
                     return
                 if expected != (pair[0], str(pair[1])):
-                    await websocket.send_json({"type": "auth_required"})
-                    await websocket.close(code=4409)
+                    await hub.send(websocket, {"type": "auth_required"})
+                    await hub.close(websocket, code=4409)
                     return
             async with scene_lock(scene_id):
                 async with projection_session() as db:
@@ -797,7 +797,7 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
                     snap = await scene_snapshot(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
                 if snap is None:
                     if await send_initial(websocket, scene_id, actor, view, scene_bound=False):
-                        await websocket.close(code=4000)
+                        await hub.close(websocket, code=4000)
                     return
                 you = {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm}
                 if actor.is_gm:
@@ -819,7 +819,7 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
                 continue
             await handle_raw(websocket, scene_id, actor, raw)
     except HTTPException:
-        await websocket.close(code=4413)
+        await hub.close(websocket, code=4413)
     except (WebSocketDisconnect, WebSocketDisconnected):
         pass
     finally:
@@ -854,7 +854,7 @@ async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
             # No trusted projection: close, never leave a stale positive view.
             await hub.send(ws, {'type': 'auth_required'})
             hub.leave(scene_id, ws)
-            await ws.close(code=4401)
+            await hub.close(ws, code=4401)
             continue
         visible = frozenset(t['id'] for t in snap['tokens'])
         previous = hub.published_tokens.get(ws, frozenset())
@@ -908,14 +908,13 @@ async def kick_user(user_id: str) -> None:
 
 async def kick(match) -> None:
     """Закрыть сокеты, чья сессия больше не действует, и отправить на вход."""
-    for scene_id, ws, actor in hub.connections():
-        if match(actor):
-            hub.leave(scene_id, ws)
-            await hub.send(ws, {"type": "auth_required"})
-            try:
-                await ws.close(code=4401)
-            except Exception:
-                pass
+    peers = [(scene_id, ws) for scene_id, ws, actor in hub.connections() if match(actor)]
+    # Remove every old recipient before any network wait can exhaust the budget.
+    for scene_id, ws in peers:
+        hub.leave(scene_id, ws)
+    for _, ws in peers:
+        await hub.send(ws, {"type": "auth_required"})
+        await hub.close(ws, code=4401)
 
 
 # Application wiring supplies projections without a command → main import.

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { SceneSocket } from "../../shared/api/scene-socket";
-import { campaignContext } from "../../shared/api/campaign-context";
+import { campaignContext, clearCampaignContext } from "../../shared/api/campaign-context";
 import type { Message, Scene, UserInfo } from "../../shared/api/protocol";
 import type { SceneStage } from "../../widgets/scene-canvas/lib/stage";
 import { useUi, selectSessionEpoch } from "../../state/public";
@@ -80,6 +80,7 @@ export function connectScene({
       return;
     }
     if (msg.type === "auth_required") {
+      clearCampaignContext();
       setLoginNotice("сессия кончилась - войди снова");
       ui.setMe(null);
       return;

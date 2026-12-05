@@ -66,6 +66,14 @@ class Hub:
         for ws, actor in list(self._rooms.get(scene_id, {}).items()):
             await self.send(ws, make(actor))
 
+    async def close(self, ws: WebSocket, *, code: int) -> None:
+        """Close inline within the caller's lifecycle deadline; never detach work."""
+        try:
+            async with asyncio.timeout(2):
+                await ws.close(code=code)
+        except Exception:
+            pass
+
     async def send(self, ws: WebSocket, message: dict, *, actor=None) -> bool:
         from .campaign_lifecycle import nested
         async with nested():
@@ -84,7 +92,7 @@ class Hub:
                             if peer is ws:
                                 self.leave(sid, ws)
                         await ws.send_json({"type": "auth_required"})
-                        await ws.close(code=4401)
+                        await self.close(ws, code=4401)
                         return False
                     if subject[1] is not None and message.get("type") in {"snapshot", "campaign"}:
                         message = dict(message, campaign_id=subject[1].campaign_id, generation=subject[1].generation)
@@ -93,15 +101,16 @@ class Hub:
                     self.published_tokens[ws] = frozenset(t['id'] for t in message['scene']['tokens'])
                     self.published_visuals[ws] = message['scene'].get('visuals')
                 return True
+        except asyncio.CancelledError:
+            for sid, candidate, _ in self.connections():
+                if candidate is ws:
+                    self.leave(sid, ws)
+            raise
         except Exception:
             for sid, candidate, _ in self.connections():
                 if candidate is ws:
                     self.leave(sid, ws)
-            try:
-                async with asyncio.timeout(2):
-                    await ws.close(code=1011)
-            except Exception:
-                pass
+            await self.close(ws, code=1011)
             return False
 
 

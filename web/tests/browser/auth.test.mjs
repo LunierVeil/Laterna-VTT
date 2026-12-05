@@ -52,6 +52,19 @@ test('Final shared invite: one copied link for independent users, repeat login, 
 
 test('PB10: owner creates three campaigns, switches A→B→C→A and requires fresh game login',{timeout:120000},async()=>{
  const master=await pageFor(gm);
+ // Separate cookie jar and SPA: this tab cannot receive the owner's local reset.
+ const guest=await browser.newContext({viewport:{width:1280,height:900}});
+ const invitation=await command('invite.create');
+ assert.equal((await guest.request.post(`${api}/api/invite/accept`,{data:{token:invitation.payload.token,name:'Switch player',password:'switch-password123'}})).status(),200);
+ const observer=await pageFor(guest,{trackSockets:true});
+ await observer.evaluate(()=>{window.oldPlayerStage=window.observedStage;});
+ const login=async()=>{
+  await observer.getByRole('textbox',{name:'Имя',exact:true}).fill('Switch player');
+  await observer.getByLabel('Пароль',{exact:true}).fill('switch-password123');
+  const response=observer.waitForResponse(r=>r.url().endsWith('/api/login'));
+  await observer.getByRole('button',{name:'Войти за стол',exact:true}).click();
+  return response;
+ };
  const a=(await(await gm.request.get(`${api}/api/bootstrap`)).json()).campaign_id;
  assert.equal((await gm.request.get(`${api}/api/campaigns`)).status(),401,'ordinary GM is not instance owner');
  const upload=await gm.request.post(`${api}/api/uploads`,{data:await master.locator('canvas').screenshot(),headers:{'Content-Type':'image/png'}});
@@ -80,7 +93,49 @@ test('PB10: owner creates three campaigns, switches A→B→C→A and requires f
   await until(()=>master.evaluate(async()=>{const s=(await import('/src/state/store.ts')).useUi.getState();return s.me===null&&Object.keys(s.characters).length===0&&s.openCharacterId===null&&!s.connected;}),'campaign-scoped store cleared');
   assert.equal(await master.locator('canvas').count(),0);
  }
+ // Hold a real A DTO after HTTP completion, ignoring abort to exercise the epoch guard.
+ await observer.evaluate(async sid=>{
+  window.oldAppFrame=window.sceneSockets[0].onmessage;
+  const {request,onCampaignReset}=await import('/src/shared/api/campaign-context.ts');
+  window.stopResetProbe=onCampaignReset(()=>{window.socketsAtReset??=window.sceneSockets.length;});
+  const {projectionActions}=await import('/src/state/bridge.ts');
+  const nativeFetch=window.fetch;
+  window.fetch=async (...args)=>{
+   const response=await nativeFetch(...args);
+   if(String(args[0]).includes('pb10-late')){
+    const held=new Response(await response.arrayBuffer(),{status:response.status,headers:response.headers});
+    window.oldDtoReady=true;
+    return new Promise(resolve=>{window.releaseOldDto=()=>resolve(held);});
+   }
+   return response;
+  };
+  window.oldRead=request('/api/characters?pb10-late=1').then(r=>r.json()).then(data=>{
+   projectionActions.setCharacters(data);window.oldDtoApplied=true;
+  }).catch(()=>{window.oldDtoRejected=true;});
+  const {SceneSocket}=await import('/src/shared/api/scene-socket.ts');
+  window.oldTransport=new SceneSocket(sid);window.oldFrames=0;window.oldRollbacks=0;
+  await new Promise(resolve=>{window.oldTransport.on(m=>{if(m.type==='snapshot')resolve();});window.oldTransport.connect();});
+  window.oldTransport.on(()=>{window.oldFrames++;});
+  const wire=window.sceneSockets.at(-1);const send=wire.send;wire.send=()=>{};
+  window.pendingOldCommand=window.oldTransport.send('chat.say',{text:'withheld synthetic command'},{apply:()=>{},revert:()=>{window.oldRollbacks++;}});
+  wire.send=send;window.oldFrame=wire.onmessage;
+  // A distinct transport has a retry already scheduled before invalidation.
+  window.retryTransport=new SceneSocket(sid);
+  await new Promise(resolve=>{window.retryTransport.on(m=>{if(m.type==='snapshot')resolve();});window.retryTransport.connect();});
+  const retryWire=window.sceneSockets.at(-1);
+  await new Promise(resolve=>{const close=retryWire.onclose;retryWire.onclose=e=>{close(e);resolve();};retryWire.close();});
+ },sceneId);
+ await until(()=>observer.evaluate(()=>window.oldDtoReady),'old A DTO held');
  await switchTo(names[0]);
+ await until(()=>observer.received.some(m=>m.type==='auth_required'),'independent player receives auth_required');
+ await until(()=>observer.evaluate(async()=>{
+  const s=(await import('/src/state/store.ts')).useUi.getState();
+  const c=await import('/src/shared/api/campaign-context.ts');
+  return s.me===null&&!s.connected&&Object.keys(s.characters).length===0&&s.openCharacterId===null&&c.campaignContext()===null;
+ }),'player store and campaign transport context cleared');
+ await until(()=>observer.evaluate(()=>!window.oldPlayerStage.isAlive&&window.oldPlayerStage.mediaResources.size===0),'player Pixi destroyed');
+ assert.equal(await observer.locator('canvas').count(),0);
+
  assert.equal(await master.evaluate(()=>window.retiredStage.isAlive),false,'old Pixi stage destroyed');
  assert.equal(await master.evaluate(()=>window.retiredStage.mediaResources.size),0,'old media ownership retired');
  await until(()=>master.evaluate(()=>window.retiredTexture.destroyed),'old A GPU texture destroyed');
@@ -91,13 +146,47 @@ test('PB10: owner creates three campaigns, switches A→B→C→A and requires f
  await master.getByRole('button',{name:'Войти за стол',exact:true}).click();await master.locator('canvas').waitFor();
  assert.equal(JSON.stringify(await(await gm.request.get(`${api}/api/characters`)).json()).includes(character.id),false);
  assert.equal((await gm.request.get(`${api}${image}`)).status(),404,'B cannot reuse private A media');
+ const bScene=(await(await gm.request.get(`${api}/api/campaign`)).json()).active_scene_id;
+ await probe(control,bScene);const bInvite=await command('invite.create');
+ const registration=await browser.newContext();
+ assert.equal((await registration.request.post(`${api}/api/invite/accept`,{data:{token:bInvite.payload.token,name:'Switch player',password:'switch-password123'}})).status(),200);await registration.close();
+ assert.equal((await login()).status(),200);await observer.locator('canvas').waitFor();
+ await observer.evaluate(async()=>{
+  window.releaseOldDto();await window.oldRead;window.framesBeforeLate=window.oldFrames;
+  window.oldAppFrame({data:JSON.stringify({type:'character',character:{id:'late-A',name:'private A'}})});
+  window.oldFrame({data:JSON.stringify({type:'error',cmd_id:window.pendingOldCommand,message:'late A rollback'})});
+  window.oldFrame({data:JSON.stringify({type:'character',character:{id:'late-A',name:'private A'}})});
+ });
+ const socketsAfterB=await observer.evaluate(()=>window.sceneSockets.length);
+ assert.equal(socketsAfterB,await observer.evaluate(()=>window.socketsAtReset+1),'only the B app socket opens after reset');
+ await observer.waitForTimeout(1200);
+ assert.equal(await observer.evaluate(()=>window.sceneSockets.length),socketsAfterB,'old retry never reconnects after B login');
+ assert.deepEqual(await observer.evaluate(async()=>({rejected:window.oldDtoRejected,applied:!!window.oldDtoApplied,rollbacks:window.oldRollbacks,lateFrames:window.oldFrames-window.framesBeforeLate,
+  oldCharacter:!!(await import('/src/state/store.ts')).useUi.getState().characters['late-A']})),
+  {rejected:true,applied:false,rollbacks:0,lateFrames:0,oldCharacter:false},'old DTO, rollback and frames never apply');
+ await observer.evaluate(()=>{window.oldTransport.close();window.retryTransport.close();window.stopResetProbe();});
+ assert.equal(await observer.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().me.is_gm),false);
+ assert.equal((await guest.request.get(`${api}/api/campaigns`)).status(),401,'player never acquires owner session');
  await master.getByRole('button',{name:'Кампании',exact:true}).click();
  await manager.getByRole('heading',{name:'Новая кампания',exact:true}).waitFor();
- await switchTo(names[1]);await switchTo(original);
+ await switchTo(names[1]);
+ await observer.getByRole('button',{name:'Войти за стол',exact:true}).waitFor();
+ // Already on login with C metadata, then an external switch to A.
+ await observer.evaluate(async()=>{await (await import('/src/shared/api/campaign-context.ts')).bootstrap();});
+ await switchTo(original);
+ assert.equal((await guest.request.get(`${api}/api/campaign`)).status(),401,'B session never revives in A');
+ const attempts=[];observer.on('request',r=>{if(r.url().endsWith('/api/login'))attempts.push(r);});
+ assert.equal((await login()).status(),409);await observer.locator('.gate-error').waitFor();
+ assert.equal(attempts.length,1,'stale preauth is never replayed');
+ assert.equal(await observer.evaluate(async()=> (await import('/src/shared/api/campaign-context.ts')).campaignContext()),null);
+ assert.equal((await login()).status(),200);await observer.locator('canvas').waitFor();
+ assert.equal(attempts.length,2,'next explicit login bootstraps without reload');
+ assert.equal(await observer.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().me.is_gm),false);
+
  assert.equal((await gm.request.get(`${api}/api/campaign`)).status(),401,'A cookie does not revive after A→B→C→A');
  await manager.getByRole('button',{name:'Закрыть',exact:true}).click();
  await loginFixtureGm(master);
  assert.ok((await(await gm.request.get(`${api}/api/characters`)).json()).some(item=>item.id===character.id),'persisted A sheet retained');
  await probe(control,sceneId);await command('character.delete',{id:character.id});await command('scene.update',{background_url:null});
- await master.close();
+ await guest.close();await master.close();
 });

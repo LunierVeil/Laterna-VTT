@@ -63,7 +63,10 @@ export async function request(url: string, options: RequestInit = {}): Promise<R
     const response = await fetch(url, {...options, headers, signal: controller.signal, credentials: "same-origin"});
     if (captured !== epoch) throw new Error("Контекст изменился");
     const preauth = ["/api/login", "/api/gm/login", "/api/invite/info", "/api/invite/accept"].includes(url);
-    if (!preauth && (response.status === 401 || response.status === 409 && (await response.clone().json()).detail === "stale_context")) {
+    const stale = response.status === 409 && (await response.clone().json().catch(() => ({}))).detail === "stale_context";
+    // Reading the error body can race a reset and a newer bootstrap too.
+    if (captured !== epoch) throw new Error("Контекст изменился");
+    if (stale || !preauth && response.status === 401) {
       clearCampaignContext();
     }
     if (preauth && response.ok) await bootstrap();

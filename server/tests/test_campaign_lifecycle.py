@@ -174,3 +174,118 @@ def test_unknown_commit_confirmation_closes_admission_without_reverting_data(wor
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT active_campaign_id,generation FROM instance_state").fetchone() == ("b", 8)
         assert db.execute("SELECT DISTINCT seq FROM scenes").fetchall() == [(17,)]
+
+
+def test_kick_bounds_each_close_and_drains_every_old_recipient(worlds):
+    client, _, database = worlds
+    owner = owner_headers(client)
+
+    async def prepare():
+        class Stalled:
+            def __init__(self):
+                self.closing = False
+                self.cancelled = False
+            async def send_json(self, message):
+                assert message == {"type": "auth_required"}
+            async def close(self, **kwargs):
+                self.closing = True
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    self.cancelled = True
+        peers = [Stalled(), Stalled()]
+        from app.roles import Actor
+        for peer in peers:
+            await hub.join("sa", peer, Actor(id="old", name="Old", is_gm=True))
+        return peers
+    peers = client.portal.call(prepare)
+    import time
+    started = time.monotonic()
+    result = select(client, owner, "b", "a", 7)
+    elapsed = time.monotonic() - started
+    assert result.status_code == 200, result.text
+    assert 3.8 <= elapsed < 6, elapsed
+    assert all(peer.cancelled for peer in peers)
+    assert not hub.connections()
+    assert lifecycle.SELECT_SECONDS == 10
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT active_campaign_id,generation FROM instance_state").fetchone() == ("b", 8)
+        assert db.execute("SELECT DISTINCT seq FROM scenes").fetchall() == [(17,)]
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["deadline", "cancelled"])
+def test_kick_cancellation_removes_all_old_sockets_without_detached_work(worlds, monkeypatch, cancel):
+    client, _, database = worlds
+    monkeypatch.setattr(lifecycle, "SELECT_SECONDS", .1)
+
+    async def check():
+        entered = asyncio.Event()
+        finished = []
+        class Stalled:
+            async def send_json(self, message):
+                pass
+            async def close(self, **kwargs):
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    finished.append(self)
+        peers = [Stalled(), Stalled()]
+        from app.roles import Actor
+        for peer in peers:
+            await hub.join("sa", peer, Actor(id="old", name="Old", is_gm=True))
+        async def run():
+            async with lifecycle.operation(selecting=True):
+                await main.kick(lambda actor: True)
+                raise AssertionError("stalled close must exhaust the select budget")
+        task = asyncio.create_task(run())
+        await entered.wait()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(HTTPException) as error:
+                await task
+            assert error.value.status_code == 409
+        assert not hub.connections(), "all old peers leave before the first network await"
+        assert finished == [peers[0]] and task.done()
+        assert not lifecycle._hold
+        async with lifecycle.operation(selecting=True):
+            pass
+    client.portal.call(check)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT active_campaign_id,generation FROM instance_state").fetchone() == ("a", 7)
+        assert db.execute("SELECT DISTINCT seq FROM scenes").fetchall() == [(17,)]
+
+
+def test_cancelled_send_removes_recipient_and_finishes_inline(worlds, monkeypatch):
+    client, _, _ = worlds
+    # Isolate transport cancellation after authorization; a rejected actor would
+    # already leave the hub before the stalled auth_required send.
+    monkeypatch.setattr(hub, 'recipient_guard', None)
+    async def check():
+        entered = asyncio.Event()
+        finished = False
+        class Stalled:
+            async def send_json(self, message):
+                nonlocal finished
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    finished = True
+        from app.roles import Actor
+        peer = Stalled()
+        await hub.join('sa', peer, Actor(id='old', name='Old', is_gm=True))
+        hub.published_tokens[peer] = frozenset({'old-token'})
+        hub.published_visuals[peer] = {'old': True}
+        task = asyncio.create_task(hub.send(peer, {'type': 'heartbeat'}))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finished and task.done()
+        assert not hub.connections()
+        assert peer not in hub.published_tokens and peer not in hub.published_visuals
+    client.portal.call(check)

@@ -71,3 +71,18 @@ test("late GM login response cannot replace a newer identity or reopen setup", a
     assert.equal(useUi.getState().me?.id, "new"); assert.deepEqual(setup, []); fetch.mock.restore();
   }
 });
+
+test('late GM login body after a transport epoch change cannot install a session or setup', async t=>{
+  clearCampaignContext();await useUi.getState().setMe(null);
+  let resolve!: (value:unknown)=>void, started!: ()=>void;
+  const body=new Promise(done=>{resolve=done;});const reading=new Promise<void>(done=>{started=done;});
+  t.mock.method(globalThis,'fetch',async url=>url==='/api/bootstrap' ? Response.json(wireContext) :
+    {ok:true,status:200,json:()=>{started();return body;}} as Response);
+  const setup:string[]=[];const pending=access.gmKeyLogin('key',key=>setup.push(key));
+  await reading;
+  // An identity lease alone cannot observe transport-only invalidation.
+  const {invalidateGameplayTransport}=await import('../src/shared/api/campaign-context.ts');
+  invalidateGameplayTransport();resolve({id:'old-gm',name:'Old',is_gm:true,needs_setup:true});
+  assert.equal(await pending,null);assert.equal(useUi.getState().me,null);assert.deepEqual(setup,[]);
+  t.after(clearCampaignContext);
+});

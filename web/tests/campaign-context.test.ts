@@ -60,3 +60,34 @@ test("identity invalidation suppresses old socket rollback, frames, sends and sc
   const retry=new SceneSocket("retry");t.after(()=>retry.close());retry.connect();peers[1].onopen();peers[1].close();
   invalidateGameplayTransport();t.mock.timers.tick(1000);assert.equal(peers.length,2);
 });
+
+for (const url of ['/api/login', '/api/gm/login', '/api/invite/info', '/api/invite/accept']) {
+  test(`stale preauth ${url} clears context without replay; next explicit attempt bootstraps`, async t => {
+    clearCampaignContext();let active=a;const calls:string[]=[];
+    t.mock.method(globalThis,'fetch',async (path)=>{
+      calls.push(String(path));
+      if(path==='/api/bootstrap')return Response.json(active);
+      return campaignContext()?.generation===7
+        ? Response.json({detail:'stale_context'},{status:409}) : Response.json({detail:'wrong password'},{status:401});
+    });
+    await bootstrap();active=laterA;
+    await request(url,{method:'POST'});
+    assert.equal(campaignContext(),null);
+    assert.deepEqual(calls,['/api/bootstrap',url],'no automatic replay or bootstrap');
+    const denied=await request(url,{method:'POST'});
+    assert.equal(denied.status,401);assert.deepEqual(campaignContext(),laterA,'bad password preserves fresh preauth metadata');
+    assert.deepEqual(calls,['/api/bootstrap',url,'/api/bootstrap',url]);t.after(clearCampaignContext);
+  });
+}
+
+test('old stale response body cannot clear a newer epoch',async t=>{
+  clearCampaignContext();const body=deferred<any>();const parsing=deferred<void>();let active=a;
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url==='/api/bootstrap')return Response.json(active);
+    return {status:409,clone:()=>({json:()=>{parsing.resolve();return body.promise;}})} as Response;
+  });
+  await bootstrap();const old=request('/api/login',{method:'POST'});const rejected=assert.rejects(old,/Контекст изменился/);
+  await parsing.promise;clearCampaignContext();active=laterA;await bootstrap();
+  body.resolve({detail:'stale_context'});await rejected;
+  assert.deepEqual(campaignContext(),laterA);t.after(clearCampaignContext);
+});

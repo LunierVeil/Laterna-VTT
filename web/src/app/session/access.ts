@@ -1,4 +1,4 @@
-import { campaignContext, invalidateGameplayTransport, request } from "../../shared/api/campaign-context";
+import { campaignContext, campaignEpoch, invalidateGameplayTransport, request } from "../../shared/api/campaign-context";
 import { projectionActions } from "../../state/bridge";
 import type { UserInfo } from "../../shared/api/protocol";
 
@@ -32,13 +32,14 @@ export async function gmKeyLogin(
   onSetup: (key: string) => void,
 ): Promise<string | null> {
   const current = projectionActions.captureSession();
+  const epoch = campaignEpoch();
   const res = await request("/api/gm/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ key }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!current()) return null;
+  if (!current() || epoch !== campaignEpoch()) return null;
   if (res.ok && data.needs_setup) onSetup(key);
   else if (res.ok) acceptSession(data as UserInfo);
   else return data.detail || "ключ ГМ не подошёл";

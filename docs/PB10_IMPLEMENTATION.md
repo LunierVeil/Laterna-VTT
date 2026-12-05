@@ -1,6 +1,6 @@
 # PB-10 — реализация и приёмка
 
-**Кандидат в Draft PR #106; production review ещё не получено.** Issue #51
+**Кандидат в Draft PR #106; production review reviewed HEAD — CHANGES REQUIRED.** Issue #51
 остаётся OPEN. PB-11 и PB-12 не входят в изменение.
 
 Основание: [утверждённая спецификация](PB10_CAMPAIGN_CONTEXT.md),
@@ -225,6 +225,103 @@ Source qualification применяется к совпадающим storage/co
 PR остаётся Draft; Ready/merge/закрытие #51 запрещены текущим заданием.
 
 
+## Production review remediation F01–F02 — 05.12.2026
+
+Исправления относительно reviewed HEAD
+`d70d331964b2af38e060d70164e3ea27bb8aa9b8`, base
+`ba0209501a75445aec930d8a7792be97eccd0799`. D01–D10 и исходная матрица
+T01–T36 не изменены. Ниже — проверки remediation дерева; результаты выше
+относятся к предыдущим срезам. Полный SHA опубликованного кандидата, новые
+Fast CI/Windows run IDs, attempt, event и результаты фиксируются в
+[описании PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106).
+
+**F01.** Актуальный `auth_required` сбрасывает CampaignContext до повторного
+входа и очищает private projection через существующий bridge/reset.
+`409 stale_context` обрабатывается также для login/GM/invite/info/accept;
+password 401 остаётся обычным отказом preauth и не сбрасывает свежие metadata.
+Ни login, ни invite/reset, ни mutation автоматически не повторяются. Следующая
+явная попытка получает bootstrap. После чтения тела 409 epoch проверяется
+повторно; GM login проверяет transport epoch после чтения собственного DTO.
+`Login.post` уже содержит такой guard и сохранён. Owner cookie/CSRF и owner UI
+не зависят от gameplay reset; серверные guards не менялись.
+
+**F02.** Все сетевые close в main/hub используют inline `Hub.close` с
+индивидуальным timeout 2 секунды. Прямые `auth_required` sends используют
+существующий bounded hub send. `kick` снимает всех выбранных получателей с
+fanout до первого await; внешний cancel send удаляет peer и published caches
+и распространяется наружу. Общий select budget остаётся 10 секунд; нет
+create_task/shield для send/close/commit. Прежние commit/uncertain/HOLD,
+известный rollback и lost-response recovery сохранены.
+
+### Red → Green и трассировка
+
+Red воспроизведён до правок production-кода, а окончательные unit/backend
+регрессии дополнительно выполнены на изолированной `git archive` копии reviewed
+SHA с новыми тестами. Использовались только синтетические DB/uploads/ключи.
+
+| Проверка | Red на reviewed SHA | Green remediation | Критерии |
+| --- | --- | --- | --- |
+| `node web/tests/campaign-context.test.ts` | 5 failures: четыре stale preauth сохраняют A7, поздний stale body не отвергается | 10 passed; без replay, password distinction, новый epoch сохранён | T15, T35–T36 |
+| `node web/tests/session-connection.test.ts` | auth_required оставляет старый context | 8 passed; Zustand и transport очищены | T15, T35 |
+| `node web/tests/session-access.test.ts` | поздний GM setup callback применён после transport invalidation | 4 passed; callback/session не применяются | T35 |
+| `pytest server/tests/test_campaign_lifecycle.py -k 'kick_' -q` | 6 failures в legacy/experimental: select busy вместо success и оставшийся peer после deadline/cancel | 6 passed; два зависших close завершаются примерно за 4 секунды, select commit успешен; отмена/deadline до commit сохраняет pointer/gen/seq | T14, T17, T30–T32, T34 |
+| `pytest server/tests/test_campaign_lifecycle.py -k cancelled_send -q` | 2 failures: отменённый send оставляет peer в fanout | 2 passed; propagation, caches и inline completion | T30–T32 |
+| `npm --prefix web run test:browser -- --suite auth` | 1 passed / 1 failed: отдельный player получил auth_required, но transport context не очищен | 2 passed; сохранены все прежние assertions | T15, T19, T24, T35–T36 |
+
+Chromium использует независимые owner/GM и player contexts с разными cookie jars.
+A→B, явный игровой вход в B без reload, B→C→A, отказ старой B-сессии и новый
+явный вход в A проверены. Между C→A игрок уже находится на login screen со
+старой metadata: первая попытка получает 409, без replay, следующая — 200.
+Проверены пустой Zustand/transport, уничтоженный Pixi/media, отсутствие owner
+эскалации. Реальный ответ A удержан после завершения HTTP и освобождён после
+входа B с игнорированием abort; его DTO отвергнут epoch guard. Для старого
+SceneSocket удержана optimistic command и запланирован retry; поздние error/
+character frames реального app socket и отдельного transport не применяются,
+rollback не вызывается, новый socket после B не создаётся старым retry.
+
+Полный backend: **1189 passed, 2 skipped** (`-n 4 --dist loadfile`);
+frontend: **149 passed**; `npm --prefix web run build` (включая typecheck) PASS;
+scripts unittest: **58 passed**. Полный локальный Chromium: **39 passed**,
+HTTP UUID: **8 passed**; окончательный усиленный auth: **2 passed**.
+Изменён существующий PB10 testcase, inventory/counts/gates не ослаблены.
+Результаты групп точного опубликованного HEAD приведены в PR вместе с CI.
+Markdown links: 727 PASS; fences, исходная T01–T36, inventory и
+`git diff --check` PASS. Изменено 11 файлов remediation; полный PR inventory — 99:
+
+```text
+docs/PB10_IMPLEMENTATION.md
+server/app/hub.py
+server/app/main.py
+server/tests/test_campaign_lifecycle.py
+web/src/app/session/access.ts
+web/src/app/session/useSceneConnection.ts
+web/src/shared/api/campaign-context.ts
+web/tests/browser/auth.test.mjs
+web/tests/campaign-context.test.ts
+web/tests/session-access.test.ts
+web/tests/session-connection.test.ts
+```
+
+Внутренние `backend_review`, `frontend_review`, `architecture` проверили diff;
+найденные пробелы закрыты тестами отмены send и Chromium late DTO/rollback/retry.
+Итоговые отчёты и привязка к опубликованному HEAD передаются вместе с PR.
+Они не заменяют независимое production review.
+
+### Qualification и stop gate
+
+По §7.2 повтор VM reboot/hard power-off для этого diff не требуется:
+SQLite/Python/VFS, journal/synchronous, flush/commit/HOLD, lifespan,
+storage locks/lease, NTFS publication, sidecar preflight, receipt/fence/
+activation/recovery/rebind не менялись. Изменены только frontend epoch/reset и
+ожидания сетевого send/close/очистка recipients. Историческая S1–S5 VM evidence
+сохраняет свои source hashes и не объявляется новым VM прогоном. Новый Windows
+candidate запускается на полном новом HEAD с `publish=false` и
+`pb08c_qualification=true`, включая native Profile/Portable synthetic qualification.
+
+PR #106 остаётся Draft, Issue #51 OPEN, master не изменяется; Ready/merge,
+PB-11/PB-12 не выполняются. Следующий шаг — повторное независимое production
+review нового полного HEAD.
+
 ## Ограничения и состояние приёмки
 
 - Один рабочий runtime и одна активная игровая кампания. Неактивные кампании
@@ -345,6 +442,7 @@ web/tests/browser/scenes.test.mjs
 web/tests/browser/tokens.test.mjs
 web/tests/campaign-context.test.ts
 web/tests/session-access.test.ts
+web/tests/session-connection.test.ts
 web/tests/session-loading.test.ts
 web/tests/upload.test.ts
 web/tests/wall-lifecycle.test.ts
