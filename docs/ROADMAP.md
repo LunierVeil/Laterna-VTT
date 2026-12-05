@@ -8,7 +8,12 @@
 и [журналу квалификации](PB08C_QUALIFICATION_EVIDENCE.md).
 Статус PB-09 актуализирован после merge PR #105 в master
 `ba0209501a75445aec930d8a7792be97eccd0799`.
-PB-10: scope принят на `d6b64ac…`; production-кандидат в Draft PR #106 ожидает независимой приёмки.
+PB-10 реализован и принят 05.12.2026: независимая production-приёмка HEAD
+`3dff6381523d1883e69abbd61a8480d2a987c777` — APPROVED, F01–F03 закрыты.
+[PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106) объединён в master
+`5c1529005ea328870ba0fccb3227f10525687754`; [Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51) закрыт.
+[Full CI 47527083481](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47527083481)
+подтвердил актуальный test merge перед слиянием; все 11 jobs успешны.
 **APPROVED** обозначает решение владельца, **AS-IS** — подтверждённую часть
 реализации на указанной ревизии. Сверка истории слияний, кода и спецификаций
 не заменяет повторную функциональную приёмку.
@@ -96,7 +101,7 @@ Checklist, не дублируются здесь как новый релиз. 
 | PB-07 | [#48](https://github.com/LunierVeil/Laterna-VTT/issues/48) | Закрыт · автоматические копии и предобновительный снимок ([PB-07](PB07_AUTOMATIC_BACKUP.md), [PR #94](https://github.com/LunierVeil/Laterna-VTT/pull/94)) |
 | PB-08 | [#49](https://github.com/LunierVeil/Laterna-VTT/issues/49) | Реализован и принят · [A/B](PB08_ALEMBIC.md), [Offline Copy Upgrade with Explicit Activation](PB08C_OFFLINE_ACTIVATION.md), Linux и Windows Profile/Portable · [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100) |
 | PB-09 | [#50](https://github.com/LunierVeil/Laterna-VTT/issues/50) | Реализован и принят · auth/session HTTP, campaign lookup, группы scene commands и диспетчер · [PR #105](https://github.com/LunierVeil/Laterna-VTT/pull/105), [границы и проверки](PB09A_BACKEND_MODULARITY.md) |
-| PB-10 | [#51](https://github.com/LunierVeil/Laterna-VTT/issues/51) | Открыт · [scope принят](PB10_CAMPAIGN_CONTEXT.md), [production-кандидат и приёмка](PB10_IMPLEMENTATION.md) в Draft PR #106 |
+| PB-10 | [#51](https://github.com/LunierVeil/Laterna-VTT/issues/51) | Реализован и принят · сохраняемые кампании, trusted context и авторизация транспорта · [контракты](PB10_CAMPAIGN_CONTEXT.md), [реализация и приёмка](PB10_IMPLEMENTATION.md), [PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106) |
 | PB-11 | [#52](https://github.com/LunierVeil/Laterna-VTT/issues/52) | Открыт · жизненный цикл WebSocket при смене кампании |
 | PB-12 | [#53](https://github.com/LunierVeil/Laterna-VTT/issues/53) | Открыт · единый AccessPolicy для объектов и материалов |
 | PB-13 | [#54](https://github.com/LunierVeil/Laterna-VTT/issues/54) | Открыт · защищённые медиа и превью, отзыв доступа |
@@ -250,12 +255,6 @@ UX-аудит вкладки «Главное», HP/КД/характерист�
 
 - Personal/shared текущий обзор, физическая модель света и формат хранения
   индивидуальной разведки, её бюджет и детали сброса.
-- Независимая production-приёмка PB-10. Campaign-local User, отдельный owner,
-  явный GM, metadata/list/select неактивных кампаний, минимальный online fence,
-  offline выбор неоднозначного старого стола, безопасные inactive login/invite
-  и сохранение FoW с очисткой transient утверждены 01.12.2026 в
-  [реестре решений](BETA_DECISIONS.md#уточнения-pb-10-от-01122026--approved).
-  [Контракты R01–R05](PB10_CAMPAIGN_CONTEXT.md) приняты на `d6b64ac…`; независимая приёмка production-кандидата ещё требуется.
 - PB-08C принят в [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100); история выбора протокола и квалификации сохранена в [спецификации](PB08C_OFFLINE_ACTIVATION.md) и [журнале](PB08C_QUALIFICATION_EVIDENCE.md).
 - Набор пяти паттернов PB-19, права на текстуры, алгоритм и представление результата.
 - Backup interval/retention/encryption/формат, RTO, дисковые пороги и restore UX.
