@@ -108,7 +108,7 @@ explicit ambient full, без новых источников и automatic FoW:
 
 ## Формальная синхронизация документов — отдельно для Owner Review
 
-[ROADMAP](ROADMAP.md), [Beta-решения](BETA_DECISIONS.md), LTR-DEC и G1–G6 этим PR
+[Публичная roadmap](PUBLIC_ROADMAP.md), [Beta-решения](BETA_DECISIONS.md), LTR-DEC и G1–G6 этим PR
 не редактируются и не переутверждаются. Предложение для отдельного Owner Review:
 уточнить их описание рабочего порядка с учётом приоритета LOS/свет → полноценный FoW
 с памятью → остальные Beta features, сохранив обязательную вставку необходимого B

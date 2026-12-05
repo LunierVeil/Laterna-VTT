@@ -1,16 +1,9 @@
 # Локальная разработка и Pull Request
 
-**AS-IS, DOCS-00:** frontend FSD до FSD-09b завершён. Design System
-**Foundation/Components v0.3 реализована**: канонические токены и компоненты доступны
-в shared/styles и shared/ui, но **весь пользовательский интерфейс ещё не переведён**
-на них. Полный редизайн и завершённая интеграция всех экранов не заявляются.
-Исторический baseline FSD-09b — `ff9681769978e295a763bcdea8aba536b7967566`;
-для новой работы проверяются актуальные master, ветка и HEAD PR.
-Backend modular monolith, устойчивый
-DataHome/Alembic и расширенная Beta — будущая работа по [BETA_DECISIONS](BETA_DECISIONS.md).
-Ручные B01/B02 через Porthole и исходный B14 не закрываются автоматизацией;
-см. [BUGS](BUGS.md). Текущие пути: app/App.tsx, pages/table, widgets/scene-canvas,
-shared/api/scene-socket.ts, state/public и systems/dnd5e (относительно web/src).
+Публичный checkout самодостаточен: отдельные закрытые репозитории, private credentials
+и локальные инструкции не нужны для установки, tests/build/CI или Windows packaging.
+Frontend использует один Zustand store и FSD; backend/DataHome/Alembic/campaign lifecycle
+реализованы в объёме профильных контрактов. Beta 0.5 ещё не выпущена.
 
 ## Окружение
 
@@ -90,154 +83,56 @@ HTTPS-прокси, сессионные настройки и стойкие п
 
 ## Все проверки
 
-Только изолированные временные данные. Из корня:
+Используйте только изолированные временные DB/uploads/keys. Из корня:
 
 ```bash
-server/.venv/bin/python -m pytest server/tests -q
+server/.venv/bin/python -m pip install -r server/requirements.txt -r server/requirements-ci.txt
 server/.venv/bin/python -m unittest discover -s scripts/tests -v
+server/.venv/bin/python -m pytest server/tests -q -n 4 --dist loadfile
 python3 scripts/check-doc-links.py
-npm --prefix web run typecheck
 npm --prefix web test
+npm --prefix web run typecheck
 npm --prefix web run build
-cd web
-npx --no-install playwright install --with-deps chromium
-npm run test:browser
+PYTHON="$PWD/server/.venv/bin/python" node --test web/tests/srd-npc-adapter.contract.mjs
 ```
 
-pytest/Chromium fixtures устанавливают временные DATABASE_URL/UPLOAD_DIR/GM_KEY_FILE,
-порты и тестовые аккаунты. Не направлять smoke_test.py вручную на пользовательский
-сервер: он меняет сущности. Оригинальный smoke выполняется отдельной suite с
-временной SQLite; backend/frontend counts сверяются на каждом SHA, не хардкодятся.
-
-[Подтверждённый CI master №41884690439](https://github.com/LunierVeil/Laterna-VTT/actions/runs/41884690439):
-backend/frontend и Chromium **38/38**, без failed/skipped/cancelled. На том же коде
-локально: 169 backend, 118 frontend unit, 31 scripts tests; typecheck/build успешны.
-Для DOCS-00 эти старые результаты не выдаются за новый запуск.
+Для contract test задайте PYTHON абсолютным путём к venv, если запускаете из другого
+cwd; fixtures обычных тестов не должны подключаться к пользовательскому серверу.
+smoke_test.py меняет сущности, не направляйте его вручную на живую кампанию.
 
 ### Изолированные Chromium suites
 
-Manifest — [run.mjs](../web/tests/browser/run.mjs), strict expected counts —
-[ci_gate.py](../scripts/ci_gate.py); **13 suites, 37 UI cases + 1 smoke = 38**:
-
-| Группа | Suites | Cases |
-| --- | --- | --- |
-| sheets | sheets, sheet-lifecycle | 9 |
-| tokens | tokens, network | 8 |
-| scenes | scenes, auth | 5 |
-| interaction | chat-dice, ui, smoke, design-system, components-v03, initiative, catalog | 16 |
-
-Из web: `CHROMIUM_PATH=/usr/bin/chromium npm run test:browser -- --suite scenes`
-или `npm run test:browser -- --group tokens`. Системный Chromium допустим локально;
-CI устанавливает pinned Playwright browser. Неизвестная группа отвергается.
-
-Каждый файл получает собственные DB/uploads/key, API/Vite, browser/contexts;
-runner последователен внутри группы, GitHub matrix — четыре независимых runners.
-Fixture [fixture.mjs](../web/tests/browser/fixture.mjs) закрывает процессы/contexts
-в cleanup. BROWSER_RESULTS_DIR содержит подпапки suites, logs/screenshots/startup.json;
-BROWSER_JUNIT=/absolute/path/results.xml включает новый JUnit, старый файл удаляется.
-Тестовые БД и ключи не включаются в artifacts. Без sleep/ослабления assertions/gate.
+Установите pinned Playwright Chromium и выполните из web `npm run test:browser`.
+Фактические группы/testcase identities задаёт [inventory.json](../web/tests/browser/inventory.json),
+а не исторические counts в отчётах. Группы: sheets, sheet-layout, tokens, scenes,
+interaction, auth; HTTP UUID cases проверяются отдельной группой http-uuid в Full CI.
+Fixtures создают собственные данные/порты и очищают процессы. Проверки/timeouts
+не ослабляются; [CI gate](../scripts/ci_gate.py) проверяет SHA/run/attempt и инвентарь.
+Подробнее — [CI/CD](CI_CD.md).
 
 ## Работа через PR и CI
 
-Канонический [Git workflow](../AGENTS.md#git-workflow) задаёт действия
-от выбора ветки до проверки master после merge. Для новой рабочей ветки
-используйте чистое дерево, сохранив существующую работу. Подготовка задачи,
-Draft PR и передача контекста описаны в [Codex Workflow](agent-workflow/CODEX_WORKFLOW.md).
-
-Ruleset master требует PR, CI required от GitHub Actions и up-to-date branch;
-required approvals = 0 для одного владельца. Не обходить защиту и не менять настройки
-без разрешения. Нулевое required approvals не отменяет независимое архитектурное
-review. Windows candidate — отдельный ручной запуск без публикации;
-выпуск не должен следовать из обычного push master.
+[Публичные правила](../AGENTS.md#git-workflow) и [CI/CD](CI_CD.md) задают требования
+к точному HEAD/base/test merge. Fast CI не разрешает merge. Неизвестные или
+пропущенные обязательные jobs не равны SUCCESS. Независимое review и branch
+protection сохраняются. Исторические evidence относятся только к своей ревизии.
 
 ## Обновление и сохранность данных
 
-### Что реализовано
+Реализованы DataHome/startup preflight/ownership, проверяемые manual/automatic и
+pre-upgrade backups, Alembic lifecycle, offline activation и campaign context.
+Перед upgrade следуйте [PB-08](PB08_ALEMBIC.md) и [offline activation](PB08C_OFFLINE_ACTIVATION.md).
+Сохраняйте исходную Alpha, БД вместе с нужными журналами, uploads и GM keys;
+проверяйте backup/restore до перехода. Не делайте автоматический fallback после
+активации новой версии и не запускайте старый reader на новой схеме.
 
-- [PB-05](PB05_DATAHOME.md#этап-b--startup-preflight) определяет пути DataHome
-  и проверяет существующее хранилище до записи при запуске.
-- [PB-06](PB06_BACKUP.md#этап-b--проверяемое-восстановление) реализует проверяемые
-  резервные копии экземпляра и восстановление в новый DataHome.
-- [PB-07 B](PB07_AUTOMATIC_BACKUP.md#расписание-и-конфигурация) добавляет
-  автоматические резервные копии и retention.
-- [PB-07 C](PB07_AUTOMATIC_BACKUP.md#pb-07-c--предобновительный-gate) проверяет
-  схему и условия долговечной записи, публикует и проверяет снимок под блокировками.
-  Перед вызовом действия записи gate создаёт и синхронизирует маркер
-  `.laterna-upgrade-in-progress`, который блокирует обычный запуск и повторный
-  проход gate. Допускается только файловая SQLite в едином DataHome с точной
-  схемой PB-07 B.
+[Recovery runbook](PB07_RECOVERY_RUNBOOK.md), [backup CLI](PB06_BACKUP.md),
+[платформенные гарантии](PB10_QUALIFICATION_EVIDENCE.md). Изменение runtime durability
+требует соответствующей повторной qualification; документационная чистка сама
+по себе не подтверждает новые FS/OS гарантии.
 
-### Что ещё предстоит
+## Локальные необязательные инструменты
 
-[PB-08A](PB08_ALEMBIC.md) добавляет изолированную ревизию для пустой SQLite
-и распознавание каталога. В PB-08 остаются интеграция Alembic в startup,
-миграции подтверждённых Alpha-схем,
-финализация маркера после успешной миграции и восстановление после прерванной
-миграции. На Windows Profile и Portable gate останавливается до создания снимка
-и вызова действия записи. Миграции на Windows запрещены до подтверждения
-контракта долговечной публикации. Проверяемые backup/restore на Windows работают
-по контракту PB-06.
-
-### Сохранность исходных данных
-
-Перед заменой приложения остановить стол и сохранить **БД + uploads + ключи**
-вне заменяемой папки по [REPOSITORY_MIGRATION](REPOSITORY_MIGRATION.md).
-Для живой SQLite использовать штатный backup Laterna. Ручное копирование файла
-работающей базы может пропустить изменения в WAL. Сохранять исходный комплект
-с возможными WAL/SHM, а копию восстанавливать только в новый DataHome.
-Для экспорта одной кампании нужен отдельный процесс.
-
-Из чистой установки исходников после резервного копирования:
-
-```bash
-git status --short
-git pull --ff-only
-server/.venv/bin/python -m pip install -r server/requirements.txt
-npm --prefix web ci
-npm --prefix web run build
-```
-
-При незакоммиченных изменениях остановиться, сохранить их отдельно; без reset/clean.
-Для замены приложения на Windows при совместимом хранилище распаковать проверенный
-ZIP в новую папку. При переносе использовать только копию DB/uploads/key,
-а Python/app/dist брать из нового ZIP. Сохранить старую папку до проверки.
-Запуск Alpha может выполнить добавочные schema checks. Для отката данных
-нужен проверяемый снимок.
-Не применять эти инструкции как разрешение на реальное обновление в docs-only задаче.
-
-## Историческая диагностика CI (HISTORICAL)
-
-Следующие результаты относятся к восстановлению CI, а не к текущему count 38.
-Базы/наблюдения оставлены без пересчёта; новая проблема требует нового воспроизведения.
-
-### Диагностика Final scenes
-
-При восстановлении CI локальный полный прогон прошёл 27/27, а отдельная группа
-scenes/auth — 5/5. Зависание третьего canvas не воспроизведено. В дополнительном
-прогоне под нагрузкой mount мобильного renderer занял около 5,2 с; общий запуск
-страницы — около 8 с (таймаут canvas отсчитывается после навигации).
-Это наблюдение, не доказательство первопричины прежней ошибки.
-
-Фикстура сохраняет startup.json: длительность pageFor, интервалы SceneStage.mount,
-число contexts/pages, предупреждения консоли и признак ошибки. Существующие
-таймауты, проверки StrictMode и assertions сценариев сохранены. Приложение и Scene
-Engine не менялись. При повторном падении сравнивайте mount с загрузкой ресурсов,
-ошибками страницы и серверными логами; не увеличивайте таймаут вслепую.
-
-
-По результатам первого GitHub run 41449174292 B10 исчерпал общий лимит на
-перебор двух типов листа. Теперь PC/NPC выполняются как самостоятельные тесты;
-все шесть ширин, вкладки, view/edit и проверки переполнения сохранены.
-В touch preview snapshot может прийти раньше нового renderer. После смены сцены
-тест ждёт новый живой SceneStage и сразу проверяет отсутствие previews; ожидание
-не подменяется polling до исчезновения неправильного preview.
-
-
-Управляющий protocol-клиент фикстуры открывает `/api/health` на origin Vite,
-использует cookies ГМ и probe WebSocket. Он не загружает SPA и не создаёт Pixi
-renderer: его canvas нигде не проверялся, а постоянный software WebGL redraw
-конкурировал с реальными GM/player/touch страницами. Все игровые страницы по-прежнему
-запускаются через pageFor с прежним ожиданием canvas и проверками StrictMode.
-
-
-[Design System](DESIGN_SYSTEM.md), [архитектурные границы](FSD_SYSTEM_BOUNDARIES.md).
+Локальные подсказки/config не входят в product build и не должны попадать в Git,
+source snapshots или release artifacts. Публичные технические правила остаются в
+[AGENTS](../AGENTS.md), [web](../web/AGENTS.md) и [server](../server/AGENTS.md).

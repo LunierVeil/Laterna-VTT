@@ -1,15 +1,9 @@
 # PB-10 — сохранённые кампании и доверенный контекст
 
-**Scope APPROVED; production-кандидат ожидает независимого review.**
-Владелец принял scope review точного HEAD
-`d6b64ac0260ad80e3c2bbca242558cb32d377a15`, закрыл R01–R05 на уровне проекта
-и разрешил итерации II–V. Восемь продуктовых решений D01–D08 сохранены ниже.
-[Реализация, дополнительные решения D09–D10 и трассировка T01–T36](PB10_IMPLEMENTATION.md)
-описывают текущий кандидат. Это не одобрение production-кода и не разрешение
-на Ready, merge или закрытие Issue.
-[Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51) ·
-[PB-11 / #52](https://github.com/LunierVeil/Laterna-VTT/issues/52) ·
-[PB-12 / #53](https://github.com/LunierVeil/Laterna-VTT/issues/53).
+**PB-10 реализован и принят.** Действующие API/правила и compatibility описаны
+ниже; итоговые D09–D10, T01–T36, F01–F03 и evidence — в
+[отчёте реализации](PB10_IMPLEMENTATION.md). Исторические названия разделов
+«проект»/«предлагаемая» сохраняют ссылки; они не разрешают новые изменения схемы.
 
 Основание аудита — master `ba0209501a75445aec930d8a7792be97eccd0799` после слияния
 [PB-09 / PR #105](https://github.com/LunierVeil/Laterna-VTT/pull/105).
@@ -26,7 +20,7 @@ master. Упоминания DRAFT/будущей реализации в исх
 
 ## 1. Подтверждённое состояние и источники
 
-[ROADMAP](ROADMAP.md), [LTR-DEC-001 и G1](BETA_DECISIONS.md),
+[ROADMAP](PUBLIC_ROADMAP.md), [LTR-DEC-001 и G1](BETA_DECISIONS.md),
 [границы PB-09](PB09A_BACKEND_MODULARITY.md),
 [PB-05 DataHome](PB05_DATAHOME.md), [PB-06 backup/restore](PB06_BACKUP.md),
 [PB-07 snapshot/gates](PB07_AUTOMATIC_BACKUP.md), [PB-08A/B](PB08_ALEMBIC.md),
@@ -470,20 +464,6 @@ hypervisor hard power-off с confirmed-write в Profile и Portable, прове�
 production gates сохраняются до доказательств, process crash не подменяет
 power-loss. Необходимый Windows candidate выполняется с publish=false.
 
-## 8. План реализации после scope review
-
-| Итерация | Состав и проверяемый выход |
-| --- | --- |
-| I | Проверить утверждённые решения раздела 12 и принять DRAFT R01–R05, включая переход существующего DataHome. |
-| II | Новая revision, поддерживаемые каталоги, singleton active state, resolver и миграционные fixtures A/B/C. Новые внешние multicampaign endpoints пока не публикуются. |
-| III | Scoped SQL во всех REST/WS/scene/campaign/media путях и обязательные guards обоих режимов. Проверить чужие UUID, сессии, ссылки и отрицательные ответы. |
-| IV | Create/list/select, выбранная GM/membership модель и минимальный fence. Подключить frontend bootstrap/reset, восстановление после restart. |
-| V | Полная матрица security/migration/backup/WS и существующие dnd5e/mob/seq тесты; независимая приёмка точного HEAD. |
-
-Это связанные итерации, а не требование пяти PR или пяти ревью.
-PB-10 считается готовым только после совместного безопасного подключения
-контекста и доступных пользователям операций.
-
 ## 9. Критерии Issue #51
 
 | Критерий Issue | Предлагаемая приёмка | Состояние |
@@ -701,31 +681,6 @@ PB-12 добавляет единую объектную AccessPolicy и GM/all/
 | PB10-R04 | Compatibility matrix и прежний upgrade/recovery, Windows PERSIST + EXTRA — 7.1–7.2 | T20–T24, T33 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
 | PB10-R05 | Reset Zustand/transport/caches и отдельный игровой вход — 6.3 | T15, T35–T36 | Scope APPROVED на d6b64ac; production review кандидата отдельно |
 
-В scope review точного `d6b64ac0260ad80e3c2bbca242558cb32d377a15` замечания
-R01–R05 приняты и закрыты; владелец отдельно разрешил production-реализацию.
-Имя/DDL revision, DTO, параметры и тексты текущего кандидата зафиксированы в
-[отчёте реализации](PB10_IMPLEMENTATION.md). Независимое production review
-ещё требуется; собственные проверки автора его не заменяют.
-
-## 13. Затрагиваемые файлы будущей реализации
-
-Предполагаемые production файлы — models, campaign_lookup, sessions/auth/auth_http,
-command_dispatch, command_support, scene_objects/catalog/combat, handlers, main,
-recipient_projection, media_access, hub, drag_preview, gameplay_visibility,
-schema_catalog/schema_migrations и новая Alembic revision.
-Возможны небольшие campaign_context и campaign service/router.
-
-Для version compatibility затрагиваются storage_preflight, alpha_upgrade,
-offline_cutover, instance_backup/restore и соответствующие fixtures.
-Объём ограничен поддержкой новой ревизии и инвариантов state.
-
-Frontend — shared/api/protocol и scene-socket, app/session/useCampaignScene
-и useSceneConnection, state session/campaign/model через public/bridge.
-Существующий один Zustand store сохраняется.
-
-В текущем документационном PR production-файлы, DDL и пользовательские данные
-не меняются. Issue #51 остаётся открытым.
-
 ## 14. Риски и меры против регрессий
 
 | Риск | Проверяемая мера |
@@ -740,101 +695,3 @@ Frontend — shared/api/protocol и scene-socket, app/session/useCampaignScene
 | Старый клиент применяет поздний ответ | Reset session/campaign epoch, закрытие retry timers и сброс Pixi buffer |
 | Медленный клиент задерживает switch | Безопасный busy/wait и прежние send deadlines, дальнейшая оптимизация PB-11 |
 | Расширение задачи до PB-12 или global IAM | Scope review этого проекта, отдельные OPEN-решения и проверяемые критерии #51 |
-
-Архитектурный проект готов к независимому scope review. Доказательство полноты
-реализации PB-10 будет получено только отдельной реализацией и её приёмкой.
-
-## Приложение — воспроизведение AS-IS аудита
-
-Сохранить код ниже во временный файл /tmp/pb10-audit-probe.py и выполнить
-из корня принятой ревизии в Python-окружении с server/requirements.txt.
-Команды `python /tmp/pb10-audit-probe.py legacy` и
-`python /tmp/pb10-audit-probe.py experimental` запускаются отдельными
-процессами. Строка AUDIT_RESULT сравнивается с таблицей раздела 2.
-Токены не печатаются. tests.conftest создаёт и удаляет отдельный temporary
-DataHome каждого процесса. Прямое заполнение тестовой БД создаёт предпосылку
-нескольких кампаний; запросы и mutation проходят настоящие REST/WS handlers.
-
-```python
-"""Synthetic multi-campaign probe, never opens the checkout's DataHome."""
-import sys, json
-from datetime import datetime, timezone
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd() / 'server'))
-import tests.conftest
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-from PIL import Image
-from app import main, config, auth
-from app.db import SessionLocal
-from app.models import Campaign, Scene, User, Character
-from starlette.websockets import WebSocketDisconnect
-experimental = sys.argv[1] == 'experimental'
-config.EXPERIMENTAL_VISIBILITY = experimental
-with TestClient(main.app) as client:
-
-    async def seed():
-        async with SessionLocal() as db:
-            a = (await db.scalars(select(Campaign))).first()
-            a.created_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
-            b = Campaign(name='B', created_at=datetime(2021, 1, 1, tzinfo=timezone.utc))
-            c = Campaign(name='C', created_at=datetime(2022, 1, 1, tzinfo=timezone.utc))
-            db.add_all([b, c])
-            await db.flush()
-            scene_b = Scene(campaign_id=b.id, name='PRIVATE-B', background_url='/uploads/' + 'e' * 32 + '.png')
-            db.add(scene_b)
-            await db.flush()
-            b.active_scene_id = scene_b.id
-            scene_c = Scene(campaign_id=c.id, name='PRIVATE-C')
-            db.add(scene_c)
-            await db.flush()
-            c.active_scene_id = scene_c.id
-            ga = User(campaign_id=a.id, name='GM-A', password_hash='unused', is_gm=True)
-            gb = User(campaign_id=b.id, name='GM-B', password_hash='unused', is_gm=True)
-            db.add_all([ga, gb])
-            await db.flush()
-            ta = await auth.create_session(db, ga)
-            tb = await auth.create_session(db, gb)
-            await db.commit()
-            return (a.id, b.id, scene_b.id, ta, tb)
-    a, b, sb, ta, tb = client.portal.call(seed)
-    Image.new('RGB', (1, 1)).save(config.UPLOAD_DIR / ('e' * 32 + '.png'))
-    ha = {'cookie': f'{auth.SESSION_COOKIE}={ta}'}
-    hb = {'cookie': f'{auth.SESSION_COOKIE}={tb}'}
-    result = {'mode': sys.argv[1]}
-    r = client.get('/api/campaign', headers=hb)
-    result['foreign_GM_reads_primary'] = {'status': r.status_code, 'primary_users': r.status_code == 200 and any((u['name'] == 'GM-A' for u in r.json()['users']))}
-    r = client.get('/api/scenes/' + sb, headers=ha)
-    result['primary_GM_reads_B_scene'] = {'status': r.status_code, 'name': r.json().get('name') if r.status_code == 200 else None}
-    r = client.get('/api/scenes/' + sb + '/preview', headers=ha)
-    result['primary_GM_B_preview'] = r.status_code
-    result['unauth_B_background'] = client.get('/uploads/' + 'e' * 32 + '.png').status_code
-    file = 'f' * 32 + '.png'
-    Image.new('RGB', (1, 1)).save(config.UPLOAD_DIR / file)
-    result['unauth_unlinked_upload'] = client.get('/uploads/' + file).status_code
-    try:
-        with client.websocket_connect('/ws/scene/' + sb, headers=ha) as ws:
-            msg = ws.receive_json()
-            result['primary_GM_B_WS_first_message'] = msg['type']
-            if msg['type'] == 'snapshot':
-                result['primary_GM_B_WS_scene_name'] = msg['scene']['name']
-                ws.receive_json()
-                ws.receive_json()
-                ws.send_json({'type': 'cmd', 'id': 'audit-cross-write', 'name': 'scene.update', 'payload': {'width': 777}})
-                reply = ws.receive_json()
-                result['primary_GM_B_WS_write'] = reply.get('name')
-
-                async def width():
-                    async with SessionLocal() as db:
-                        return (await db.get(Scene, sb)).width
-                result['B_width_after_command'] = client.portal.call(width)
-            else:
-                try:
-                    ws.receive_json()
-                except WebSocketDisconnect as exc:
-                    result['WS_close'] = exc.code
-    except WebSocketDisconnect as exc:
-        result['WS_close'] = exc.code
-    print('AUDIT_RESULT ' + json.dumps(result, sort_keys=True))
-
-```

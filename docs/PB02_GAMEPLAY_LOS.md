@@ -37,19 +37,6 @@ fresh session/role/scope и повторный DB capture; stale результ�
 Не заявляется атомарная защита произвольного внешнего writer между последней
 проверкой и hand-off в transport, межпроцессный coordinator или hard CPU stop.
 
-## Порядок безопасных коммитов
-
-1. Capture/policy и regression tests без runtime callers: промежуточный коммит
-   сохраняет прежнее поведение и не создаёт частично защищённый периметр.
-2. Подключение всех existing recipients/REST/WS/media/preview и bounded fresh
-   publication, без нового message type. Existing snapshot обновляет проекцию,
-   существующее event сохраняет seq/cmd_id; full snapshots не источник roll animations.
-3. Chromium игрового сценария, конкурентные negative tests и инструкции проверки.
-
-Нет PB-03 renderer, PB-04 editor, persistent sources/exploration, DDL или миграций.
-Новый incompatible persisted scope требует необходимого migration gate заранее.
-ROADMAP/BETA_DECISIONS/CI не изменяются. Итог оставляется Draft для независимого review.
-
 ## Реализованный transport/perimeter
 
 `scene_snapshot()` снимает согласованный physical SQLite read capture, отпускает

@@ -201,35 +201,6 @@ cleanup; рядом startup.json/logs/screenshots существующей fixtu
 отдельно от других прогонов. Повторный запуск создаёт новые DB/actors/ports;
 для сравнения результатов использовать разные BROWSER_RESULTS_DIR.
 
-## Риски и решения до соответствующего этапа
-
-- **Перед PB-01:** согласовать numerical contract: units/grid independence,
-  epsilon, касание/коллинеарность, zero-length/дубли, вершина угла, observer на
-  стене и допустимые диапазоны. Alpha segments_intersect обслуживает movement;
-  его epsilon/семантика не становятся автоматически оптикой LOS.
-- **Перед оптической интеграцией PB-01/PB-02:** определить window/door и
-  blocks_sight/emits_light compatibility. Seed-data window не утверждает правила.
-- **Перед PB-02/выдачей клиенту:** согласовать public occluder projection и
-  сокрытие secret geometry; разделить role access/current LOS/explored/manual fog,
-  сохранить или отдельно изменить owner exception. Чистая геометрия может
-  разрабатываться независимо, но не становится авторизацией сама по себе.
-- **PB-02:** закрыть anonymous access к restricted media; не лечить это CSS,
-  случайным URL или клиентским polygon. Сохранить seq/noop/add/remove переходы.
-- **Migration gate:** новая схема/несовместимый persisted JSON требует необходимой
-  части DataHome/backup/Alembic до такого изменения. PB-00 их не добавляет.
-- Для будущего LOS нужны дополнительные degeneracy/security/failure tests;
-  текущие 10 сцен — foundation, не исчерпывающий набор пограничных полигонов.
-- Производительность SwiftShader не переносится на GPU клиента. Нужны отдельные
-  production/hardware measurements; Issue #16 не исправлена.
-
-Исторический LATERNA_SCENE_CORE_AUDIT.md от 02.11.2026 доступен в материалах
-владельца. Проверены P0-01/02/03/04/06 и SC-023/027: projection, ACL/LOS/FoW,
-delivery/idempotency, media и migration risks. Его старые пути и предлагаемый
-полный Scene Core rewrite не становятся утверждённым scope PB-00.
-
-Реализация геометрии PB-01 не начиналась. Этот отчёт фиксирует локальную
-подготовку; статус публикации и результаты Fast CI указываются в Draft PR PB-00.
-
 ## Итог локальных проверок
 
 | Проверка | Результат |

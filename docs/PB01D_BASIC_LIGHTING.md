@@ -202,26 +202,3 @@ Fast CI выполняется для каждого из трёх логиче�
 в [прототипе контекста](PB01D_COMPUTATION_CONTEXT.md), его review отдельное.
 Результат CI master базы не выдаётся за Full CI новой реализации. Manifest,
 expected counts, strict gate и таймауты не изменялись.
-
-## Вопросы перед PB-01d-3 — не реализация
-
-1. **D10:** какие N стен/S источников/Q запросов и CPU/memory/latency budgets
-   считать допустимыми? Как выражать отмену/исчерпание бюджета явным unavailable,
-   без частично положительного результата? Пределы не выводить из одного benchmark.
-2. **D10:** где исполнять расчёт, как объединять/отменять устаревшие задания и
-   избежать блокировки event loop? Offload сам по себе не уменьшает стоимость.
-3. **D11:** как получить geometry и реальные источники одним доказанно согласованным
-   read-context, без JOIN walls×sources и смешивания версий после door/source move?
-   Объектная identity этого модуля не заменяет read-transaction/version contract.
-4. **D11:** какие version/freshness/lifetime checks применять к результату перед
-   будущей композицией? Нет разрешения использовать долгоживущий старый snapshot
-   как authorization lease, даже если он immutable.
-5. Реальные token/map source bindings, enabled/disabled, numeric limits и persistence
-   требуют отдельного scope. D06 по-прежнему запрещает автоматически трактовать
-   emits_light/vision_range; при новом persisted data сначала migration gate.
-6. W3, darkvision, personal/shared vision, FoW и серверное раскрытие объектов остаются
-   отдельными решениями. G/L не объединять в разрешение доступа; чувствительные
-   источники/геометрию не отправлять клиенту без будущей PB-02 policy/projection.
-
-PB-01d-3, lighting runtime, Ready/merge этой реализации и Windows release не
-запускаются автоматически. Следующий шаг — независимое review конкретного HEAD.

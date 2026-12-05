@@ -1,25 +1,24 @@
 # PB-10 — реализация и приёмка
 
-**Кандидат в Draft PR #106; production review reviewed HEAD — CHANGES REQUIRED.** Issue #51
-остаётся OPEN. PB-11 и PB-12 не входят в изменение.
-Повторный review `2a2a263cf4adf8c3c3e994774251cefee59a966a`: F01 и первоначальный
-F02 закрыты; требуется F03. Дополнительные изменения migrations/public restore
-по результатам этого review не требуются.
+**PB-10 принят.** Independent production review HEAD
+`3dff6381523d1883e69abbd61a8480d2a987c777` — APPROVED; F01–F03 закрыты.
+[PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106) объединён в master
+`5c1529005ea328870ba0fccb3227f10525687754`, Issue #51 CLOSED.
+Fast CI `47525266471`, Windows candidate `47525288580` и Full CI `47527083481`
+успешны для принятой ревизии. Исторические RED/CHANGES REQUIRED ниже относятся
+к указанным там более ранним HEAD, а не к текущему статусу приёмки.
 
 Основание: [утверждённая спецификация](PB10_CAMPAIGN_CONTEXT.md),
 [Issue #51](https://github.com/LunierVeil/Laterna-VTT/issues/51),
 master `ba0209501a75445aec930d8a7792be97eccd0799`.
-В задании владельца принято независимое scope review точного HEAD
-`d6b64ac0260ad80e3c2bbca242558cb32d377a15`: R01–R05 закрыты на уровне проекта,
-разрешены итерации II–V. Это одобрение проекта, а не новых production-изменений.
 
 ## Решения владельца при реализации
 
 | ID | Статус и источник | Контракт |
 | --- | --- | --- |
 | D01–D08 | APPROVED, 01.12.2026; сохранены в разделе 12 спецификации | Campaign-local User, отдельное owner-полномочие, явный GM новой кампании, metadata/list/select неактивных кампаний, bounded online fence, offline выбор, безопасный inactive login/invite, persisted FoW и очистка transient |
-| D09 | APPROVED, явный ответ владельца: «Привязать AuthSession к generation, сохранить хеши» | Новое nullable поле только в дочерней revision. Старый bearer не оживает при A→B→A даже с узнанной текущей generation; для игры нужен новый вход |
-| D10 | APPROVED, явный ответ владельца: «Да, отзывать сессии при явном restore» | Public restore сохраняет хеши и игровые данные, обнуляет AuthSession.generation и завершает OwnerSession. В Alpha/0001 без generation истекает существующий срок сессии. Внутренние crash recovery/rebind/upgrade копии остаются точными |
+| D09 | APPROVED: session generation binding | Новое nullable поле только в дочерней revision. Старый bearer не оживает при A→B→A даже с узнанной текущей generation; для игры нужен новый вход |
+| D10 | APPROVED: explicit restore revocation | Public restore сохраняет хеши и игровые данные, обнуляет AuthSession.generation и завершает OwnerSession. В Alpha/0001 без generation истекает существующий срок сессии. Внутренние crash recovery/rebind/upgrade копии остаются точными |
 
 OPEN-решения будущих PB не повышаются до APPROVED. Числа deadlines, код
 и реализация миграционного перехода являются проверяемым кандидатом этого PR.
@@ -227,7 +226,6 @@ Source qualification применяется к совпадающим storage/co
 Проверки production-кода не являются независимым APPROVED. До такого review
 PR остаётся Draft; Ready/merge/закрытие #51 запрещены текущим заданием.
 
-
 ## Production review remediation F01–F02 — 05.12.2026
 
 Исправления относительно reviewed HEAD
@@ -342,10 +340,6 @@ activation/recovery/rebind не менялись. Изменены только 
 candidate запускается на полном новом HEAD с `publish=false` и
 `pb08c_qualification=true`, включая native Profile/Portable synthetic qualification.
 
-PR #106 остаётся Draft, Issue #51 OPEN, master не изменяется; Ready/merge,
-PB-11/PB-12 не выполняются. Следующий шаг — повторное независимое production
-review нового полного HEAD.
-
 ## Targeted production remediation F03 — 05.12.2026
 
 Reviewed HEAD: `2a2a263cf4adf8c3c3e994774251cefee59a966a`, base master
@@ -454,10 +448,6 @@ reboot/hypervisor power-loss не требуется. Новый Windows candida
 на полном новом SHA с `publish=false`, `pb08c_qualification=true`, включая native
 NTFS Profile/Portable. Историческая qualification сохраняет свои source hashes.
 
-Внутренние backend/architecture review проверяют новый diff и точный HEAD;
-это не независимое production approval. PR остаётся Draft, Issue #51 OPEN,
-master без изменений; merge, REPO-01, PB-11/PB-12 и следующие PB не выполняются.
-
 ## Ограничения и состояние приёмки
 
 - Один рабочий runtime и одна активная игровая кампания. Неактивные кампании
@@ -472,115 +462,5 @@ master без изменений; merge, REPO-01, PB-11/PB-12 и следующ�
   физическое отключение питания хоста, поддержка network/cloud-sync storage,
   live editing неактивной кампании, PB-11 либо AccessPolicy PB-12.
 - Известные воспроизведённые blockers в перечисленных сценариях закрыты тестами.
-  Независимое production review точного нового HEAD остаётся обязательным;
-  PB-10 не объявляется завершённым и Issue #51 не закрывается этим отчётом.
-
-## Файлы кандидата
-
-Полный [diff PR #106](https://github.com/LunierVeil/Laterna-VTT/pull/106/files)
-содержит production, fixtures, клиентские adapters и документацию.
-Ниже repository-relative inventory относительно проверенного master
-`ba0209501a75445aec930d8a7792be97eccd0799` для этого кандидата.
-
-```text
-README.md
-docs/ARCHITECTURE.md
-docs/BETA_DECISIONS.md
-docs/CI_CD.md
-docs/PB06_BACKUP.md
-docs/PB09A_BACKEND_MODULARITY.md
-docs/PB10_CAMPAIGN_CONTEXT.md
-docs/PB10_IMPLEMENTATION.md
-docs/PB10_QUALIFICATION_EVIDENCE.md
-docs/ROADMAP.md
-docs/STATE_LIFECYCLE.md
-docs/qualification/PB10_SOURCE_MANIFESTS.json
-scripts/build-windows.ps1
-scripts/pb10-qualification.py
-scripts/pb10-vm-matrix.py
-scripts/test-pb08c-standard-user.ps1
-scripts/test-windows-package.ps1
-scripts/tests/test_ci_structure.py
-scripts/windows-datahome-smoke.py
-server/app/alpha_upgrade.py
-server/app/auth.py
-server/app/auth_http.py
-server/app/backup_cli.py
-server/app/campaign_context.py
-server/app/campaign_http.py
-server/app/campaign_lifecycle.py
-server/app/campaign_lookup.py
-server/app/campaign_transport.py
-server/app/command_dispatch.py
-server/app/db.py
-server/app/handlers.py
-server/app/hub.py
-server/app/instance_restore.py
-server/app/main.py
-server/app/media_access.py
-server/app/migration_cli.py
-server/app/migrations/env.py
-server/app/migrations/versions/0002_campaign_context.py
-server/app/models.py
-server/app/offline_cutover.py
-server/app/pre_upgrade.py
-server/app/recipient_projection.py
-server/app/roles.py
-server/app/schema_catalog.py
-server/app/schema_migrations.py
-server/app/sessions.py
-server/smoke_test.py
-server/tests/conftest.py
-server/tests/http_client.py
-server/tests/test_alpha_upgrade.py
-server/tests/test_auth_session_boundary.py
-server/tests/test_automatic_backup.py
-server/tests/test_backend_contracts.py
-server/tests/test_backup_cli.py
-server/tests/test_campaign_context.py
-server/tests/test_campaign_isolation.py
-server/tests/test_campaign_lifecycle.py
-server/tests/test_campaign_management.py
-server/tests/test_campaign_restore.py
-server/tests/test_campaign_retired_socket.py
-server/tests/test_campaign_upgrade.py
-server/tests/test_gameplay_projection.py
-server/tests/test_handlers.py
-server/tests/test_instance_backup.py
-server/tests/test_instance_restore.py
-server/tests/test_pb00_baseline.py
-server/tests/test_pb02_projection.py
-server/tests/test_schema_migrations.py
-server/tests/test_storage_preflight.py
-web/src/app/App.tsx
-web/src/app/session/access.ts
-web/src/app/session/useCampaignScene.ts
-web/src/app/session/useSceneConnection.ts
-web/src/features/access/ui/Login.tsx
-web/src/features/campaign-management/ui/CampaignManager.tsx
-web/src/features/character-management/ui/SheetRow.tsx
-web/src/features/scene-management/ui/ScenesPanel.tsx
-web/src/features/scene-management/ui/VisualLightingSettings.tsx
-web/src/pages/table/ui/TablePage.tsx
-web/src/shared/api/campaign-context.ts
-web/src/shared/api/protocol.ts
-web/src/shared/api/scene-socket.ts
-web/src/shared/api/upload.ts
-web/src/state/bridge.ts
-web/src/state/session.ts
-web/src/systems/dnd5e/ui/CharacterCatalog.tsx
-web/src/systems/dnd5e/ui/legacy/CharacterSheetView.tsx
-web/src/widgets/scene-canvas/lib/stage.ts
-web/src/widgets/table-header/ui/TopBar.tsx
-web/tests/browser/auth.test.mjs
-web/tests/browser/fixture.mjs
-web/tests/browser/inventory.json
-web/tests/browser/scenes.test.mjs
-web/tests/browser/tokens.test.mjs
-web/tests/campaign-context.test.ts
-web/tests/session-access.test.ts
-web/tests/session-connection.test.ts
-web/tests/session-loading.test.ts
-web/tests/upload.test.ts
-web/tests/wall-lifecycle.test.ts
-```
+  Независимое production review HEAD `3dff6381523d1883e69abbd61a8480d2a987c777`
+  принято; PR #106 объединён, Issue #51 закрыт. Доказательства относятся к своей ревизии.
