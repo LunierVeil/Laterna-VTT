@@ -81,6 +81,32 @@ server/tunnel.log. URL может меняться при перезапуске
 не гарантируется. Не выставляйте обычный HTTP-порт публично; нужны корректный
 HTTPS-прокси, сессионные настройки и стойкие пароли. Меню/скрипты DOCS-00 не меняет.
 
+## Backend
+
+- Основные точки входа в `server/app` — `main.py` и `handlers.py` с доменными
+  helpers. Развивать модульный монолит постепенно.
+- Для путей DataHome и startup preflight читать [PB-05](PB05_DATAHOME.md).
+  Для backup/restore — [PB-06](PB06_BACKUP.md). Для автоматических копий
+  и retention — [PB-07 B](PB07_AUTOMATIC_BACKUP.md). Для предобновительного
+  gate и upgrade — [PB-07 C](PB07_AUTOMATIC_BACKUP.md#pb-07-c--предобновительный-gate).
+- Для миграций дополнительно сверять [решения Beta](BETA_DECISIONS.md#архитектурные-инварианты-и-порядок)
+  с ограничениями [реализации gate](../server/app/pre_upgrade.py). При разрешённой миграции
+  перед любым изменением данных соблюдать pre-upgrade gate. Windows upgrade
+  запрещён до подтверждения контракта долговечной публикации.
+
+## Frontend
+
+- Композиция в `app` → `pages` / `widgets` / `features` → `entities` / `shared`.
+  `systems/dnd5e` предоставляет projections и UI slots. Статические bindings находятся в `app`.
+- Один плоский Zustand store с областями Session/Campaign/Gameplay/UI. UI использует
+  `state/public`, `app/session` — ограниченный `state/bridge`.
+  `entities`, `shared` и `systems` не импортируют store.
+- PixiJS рисует сцену. Границу безопасности определяет сервер. Высокочастотные
+  координаты и drag-preview остаются вне Zustand.
+
+Для изменений границ или lifecycle см. [FSD](FSD_SYSTEM_BOUNDARIES.md)
+и [матрицу состояния](STATE_LIFECYCLE.md).
+
 ## Все проверки
 
 Используйте только изолированные временные DB/uploads/keys. Из корня:
@@ -112,7 +138,7 @@ Fixtures создают собственные данные/порты и очи
 
 ## Работа через PR и CI
 
-[Публичные правила](../AGENTS.md#git-workflow) и [CI/CD](CI_CD.md) задают требования
+[Публичные правила](../CONTRIBUTING.md#git-workflow) и [CI/CD](CI_CD.md) задают требования
 к точному HEAD/base/test merge. Fast CI не разрешает merge. Неизвестные или
 пропущенные обязательные jobs не равны SUCCESS. Независимое review и branch
 protection сохраняются. Исторические evidence относятся только к своей ревизии.
@@ -135,4 +161,4 @@ pre-upgrade backups, Alembic lifecycle, offline activation и campaign context.
 
 Локальные подсказки/config не входят в product build и не должны попадать в Git,
 source snapshots или release artifacts. Публичные технические правила остаются в
-[AGENTS](../AGENTS.md), [web](../web/AGENTS.md) и [server](../server/AGENTS.md).
+[AGENTS](../CONTRIBUTING.md#контракты-и-безопасность), [web](DEVELOPMENT.md#frontend) и [server](DEVELOPMENT.md#backend).

@@ -25,7 +25,7 @@ def audit(relative, data):
     filename = p.name.lower()
     if any(part.lower() in DENIED_PARTS or part.lower().startswith('.venv-') for part in p.parts):
         raise ValueError(f'Private/generated path: {relative}')
-    if filename in {'claude.md', 'gm_key.txt', '.npmrc', '.netrc', '.pypirc', 'id_rsa', 'id_ed25519'} or filename.endswith(DENIED_SUFFIXES):
+    if filename in {'claude.md', 'agents.md', 'agents.override.md', 'gm_key.txt', '.npmrc', '.netrc', '.pypirc', 'id_rsa', 'id_ed25519'} or filename.endswith(DENIED_SUFFIXES):
         raise ValueError(f'Private/generated filename: {relative}')
     if filename.startswith('.env') and not filename.endswith('.example'):
         raise ValueError(f'Local environment file: {relative}')
