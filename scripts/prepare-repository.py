@@ -12,7 +12,7 @@ import shutil
 import subprocess
 
 DENIED_PARTS = {'.git', '.venv', 'venv', 'node_modules', 'dist', '__pycache__', '.pytest_cache',
-                '.cache', '.aws', '.ssh', '.codex', '.agents', 'uploads', 'backup', 'backups', 'data', 'artifacts', 'test-results', 'playwright-report'}
+                '.cache', '.laterna-owner', '.aws', '.ssh', '.codex', '.agents', 'uploads', 'backup', 'backups', 'data', 'artifacts', 'test-results', 'playwright-report'}
 DENIED_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.sql', '.sql.gz', '.dump',
                    '.backup', '.pem', '.key', '.log', '.tmp', '.zip', '.tar.gz', '.pyc', '.pyo')
 SECRETS = [re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}'), re.compile(rb'github_pat_[A-Za-z0-9_]{30,}'),

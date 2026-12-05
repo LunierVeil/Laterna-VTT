@@ -59,3 +59,13 @@ playwright-report/
 
 # Local Codex session handoffs
 /.agent-handoffs/
+
+# Optional local tooling and archived development context
+/.laterna-owner/
+/.agents/
+/.codex/
+/docs/agent-workflow/
+/docs/ASSET_LIBRARY_SPEC.md
+/docs/BETA_BOOK_CONCEPTS.md
+/docs/FSD_AUDIT.md
+/docs/ROADMAP.md

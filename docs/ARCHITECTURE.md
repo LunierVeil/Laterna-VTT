@@ -1,49 +1,20 @@
-# Laterna VTT - архитектура
+# Laterna VTT — архитектура
 
-Текущее состояние PB и будущие этапы описаны в [ROADMAP](ROADMAP.md).
-[Реестр решений](BETA_DECISIONS.md#уточнения-владельца-от-27112026) фиксирует
-индивидуальную разведку в 0.5 и плановый ориентир отдельной системы D&D 2024
-в 0.8. Точный persisted-контракт разведки и модель текущего обзора OPEN.
+Технический срез master после принятого PB-10. API/форматы/инварианты описаны
+ниже и в профильных документах; исторические Alpha/FSD разделы сохраняют свою базу.
 
-## Исторический срез перед Beta (DOCS-00)
+- Frontend: FSD, один Zustand store, state/public и app/session bridge; PixiJS — renderer.
+- Backend: [модульные границы](PB09A_BACKEND_MODULARITY.md), серверные команды/права/seq.
+- Данные: [DataHome](PB05_DATAHOME.md), [backup/restore](PB06_BACKUP.md),
+  [automatic/pre-upgrade backups](PB07_AUTOMATIC_BACKUP.md), [Alembic lifecycle](PB08_ALEMBIC.md).
+- Кампании: [доверенный context](PB10_CAMPAIGN_CONTEXT.md), одна активная партия,
+  независимые owner/gameplay sessions и fail-closed generation/lifecycle guards.
+- [Экспериментальный LOS](PB02_GAMEPLAY_LOS.md) не заменяет серверную авторизацию
+  или полный будущий AccessPolicy. Поддержка всех private media/материалов не заявлена.
+- [Публичные технические ограничения](BETA_DECISIONS.md) и [roadmap](PUBLIC_ROADMAP.md).
 
-**AS-IS:** master `ff9681769978e295a763bcdea8aba536b7967566`, FSD-09b завершён,
-[Full CI master](https://github.com/LunierVeil/Laterna-VTT/actions/runs/41884690439)
-успешен: backend/frontend и 38 Chromium cases. App композиция передаёт стабильные
-system bindings в pages/widgets/features; renderer family — systems/dnd5e/ui,
-универсальные consumers не импортируют D&D. Zustand один, доступ через state/public
-и ограниченный app/session bridge; SceneStage/PixiJS runtime остаётся в widget.
-
-Backend ещё сосредоточен в server/app/main.py, handlers.py и существующих helpers.
-По умолчанию SQLite URL относителен cwd (`config.py`); launcher работает из server,
-uploads и gm_key.txt там же. `db.py` использует create_all/_check_columns, Alembic
-не внедрён. Windows-меню делает ручную копию остановленной Alpha, но не G3 backup.
-Устойчивый DataHome вне установки и полный модульный монолит — **APPROVED цель**.
-Compose с PostgreSQL остаётся dev-альтернативой, не целевой topology Beta G1.
-
-**Секретность AS-IS:** snapshot/REST/event_for фильтруют GM tokens и ручной FoW,
-используют noop/add/remove с сохранением seq. Это не LOS. Обычная подложка выдаётся
-целиком; /uploads смонтирован через StaticFiles без будущего per-object AccessPolicy.
-Поля blocks_sight/vision_range/emits_light ещё не дают работающий движок света.
-
-**APPROVED:** сервер проверяет видимость и доступ к секретным объектам/медиа;
-PixiJS остаётся renderer, не security boundary. Цель: один SQLite на DataHome,
-Alembic, проверенные automatic/manual/pre-upgrade instance backup и restore,
-несколько сохранённых кампаний с одной активной партией, серверный AccessPolicy.
-Журнал/книга/ширма — представления одних материалов (G6), не отдельные базы.
-Физическая SQL-схема, редактор, personal/shared vision и временный показ — **OPEN**.
-Порядок **A → B → C → D → E** и migration stop-gate — в [BETA_DECISIONS](BETA_DECISIONS.md).
-DOCS-00 меняет только документацию; реализации LOS/света/миграций здесь нет.
-
-Далее описаны действующие механизмы и сохранённая история этапов. Хронологические
-«ещё не начато» в FSD-разделах относятся к их прежним базам. Текущий статус PB приведён в ROADMAP.
-
-Открытый self-hosted VTT. Laterna VTT - финальное название (лат. "фонарь").
-
-Во внутренних именах осталось старое написание `lanterna`: cookie
-`lanterna_session`, ключи `localStorage` (`lanterna.*`), `LANTERNA_GM_KEY`,
-имя файла базы, пользователь Postgres в compose, папка. Их смена разлогинила
-бы всех и сломала настроенные окружения ради буквы, которую видит только код.
+Наследуемые `lanterna_session`, `lanterna.*`, `LANTERNA_GM_KEY` и прочие wire/storage
+имена сохраняются ради совместимости. Переименование документов не меняет их.
 
 ## Зачем этот проект
 
@@ -678,41 +649,6 @@ X-Forwarded-For так приходят все игроки, и один оши�
 действие ГМ (режим «Стереть», Delete на выбранном), а не горячая
 клавиша отмены.
 
-## Что осознанно отложено
-
-- Динамическое освещение и полигоны видимости - после того, как по карте можно будет просто играть.
-- Туман войны с сохранением.
-- Автоматика правил в листе персонажа (пересчёт бонусов, выбор класса). Лист - форма, см. "Лист персонажа".
-- Голос, LiveKit.
-- HTTPS из коробки ещё не предоставляется. Ограничение попыток входа уже есть
-  (ratelimit.py); оно не заменяет HTTPS и защиту публичного развёртывания.
-- Несколько сохранённых кампаний: campaign-local User и отдельный owner
-  утверждены; [PB-10 candidate](PB10_IMPLEMENTATION.md) реализует create/list/select
-  и изоляцию одной активной кампании. До независимого production review PB-10
-  остаётся открытым; расширенный PB-11 и AccessPolicy PB-12 в него не входят.
-- Генератор событий в духе RimWorld Director. Делается поздно, но почти не зависит от канваса, так что может идти параллельно.
-- Текущий порядок Beta — A (базовые LOS/свет/FoW), B (сохранность/backend),
-  C (кампании/ACL), D (остальные функции, включая сохраняемую разведку), E (приёмка).
-  Если A требует изменения схемы, необходимая часть B выполняется раньше.
-- Импорт Universal VTT (.uvtt, .dd2vtt, .df2vtt - один формат):
-  картинка, клетка, стены, порталы, свет. Ложится на нашу модель:
-  дверь/окно = kind, барьер = стена с blocks_sight=false. Нужна
-  сущность Light (позиция, радиус, цвет, яркость). Может идти раньше
-  собственного редактора - даёт размеченные стены для отладки света.
-- Фигуры (Drawing: тип, точки, заливка, слой), галочка "фигура
-  создаёт стены". Кисть - векторные мазки с упрощением, не растр.
-- Ассеты: главное - библиотека с загрузкой паков мастера. Стартовый
-  набор - процедурное (кровь, трава, земля), CC0 (Kenney), сгенери-
-  рованное только с пометкой. Чужие паки в репозиторий не класть:
-  большинство лицензий запрещает распространение.
-- Перевод: строки интерфейса в ru.json/en.json, сервер шлёт коды
-  ошибок (wall_blocked, gm_only), а не текст. Кубы понимают d и к.
-- Лист персонажа: форма + импорт LSS (своя схема, LSS - через
-  адаптер). dnd.su - только ссылки, которые вставляет игрок: контент
-  там - переводы книг WotC, парсить и копировать нельзя.
-  Создатель персонажа с проверкой правил - не делаем.
-- Запуск одной командой, фронт и API на одном порту, туннель
-  (Cloudflare Tunnel) вместо проброса портов.
 ## Стек
 
 - Бэкенд: Python 3.12, FastAPI, SQLAlchemy 2 async. SQLite — default Alpha и

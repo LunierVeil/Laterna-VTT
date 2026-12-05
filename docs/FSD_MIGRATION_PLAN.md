@@ -17,7 +17,7 @@ bindings реализованы. Модульный монолит backend/DataH
 ## Статус и границы
 
 План миграции к базе `1b215596cb9cb1917ba8fce3f249d1c7789d2df5`.
-[AS-IS, evidence и классификация проблем](FSD_AUDIT.md).
+[AS-IS, evidence и классификация проблем](https://github.com/LunierVeil/Laterna-VTT/blob/313fde33ddf65550021b60706972bafcb96921a6/docs/FSD_AUDIT.md).
 D1–D7 согласованы пользователем 03.11.2026 как направление миграции; принятые
 ADR и ограничения зафиксированы в разделе 6. Это не разрешение на выполнение
 переносов. На момент Stage 1 ни один описанный ниже перенос не был выполнен. Stage 2 не начинается до
@@ -27,7 +27,7 @@ PR документации требуют отдельных разрешени
 Цель — уменьшить область влияния изменений и подготовить несколько НРИ, сохранив D&D 5e как
 полноценный эталон. FSD здесь — направления зависимостей и ownership, не обязательное
 число папок. Структура не заменяет контракты, серверную валидацию и регрессионные тесты.
-Планы multi-system дополняют прежний [roadmap](ROADMAP.md), где другие системы
+Планы multi-system дополняют прежний [roadmap](https://github.com/LunierVeil/Laterna-VTT/blob/313fde33ddf65550021b60706972bafcb96921a6/docs/ROADMAP.md), где другие системы
 отнесены в «После 1.0», но не обещают срок второй системы и не меняют scope беты.
 Book System, router, plugin loader, marketplace, runtime SDK, FastAPI decomposition,
 новые dependencies, DB migrations и wire protocol не входят в эту миграцию.

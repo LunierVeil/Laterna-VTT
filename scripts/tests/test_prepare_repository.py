@@ -81,7 +81,7 @@ class SnapshotSafety(unittest.TestCase):
             self.run_copy([])
 
     def test_local_env_and_private_directories_rejected_but_example_allowed(self):
-        for name in ['CLAUDE.md', '.env', '.env.local', '.ENV.local', 'campaign.DB', 'server/UPLOADS/avatar.svg', 'server/uploads/avatar.svg', 'backup/game.json', '.git/config']:
+        for name in ['CLAUDE.md', '.env', '.env.local', '.ENV.local', 'campaign.DB', 'server/UPLOADS/avatar.svg', 'server/uploads/avatar.svg', 'backup/game.json', '.git/config', '.laterna-owner/context.md', '.LATERNA-OWNER/nested/policy.md']:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 module.audit(name, b'example')
         module.audit('.env.example', b'PUBLIC_URL=https://table.example')
