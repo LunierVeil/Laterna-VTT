@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import DEFAULT_GRID_SIZE
@@ -39,6 +39,24 @@ class Campaign(Base):
     )
 
 
+class InstanceState(Base):
+    __tablename__ = "instance_state"
+    __table_args__ = (CheckConstraint("id = 1"), CheckConstraint("generation >= 0"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    active_campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="RESTRICT"))
+    generation: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class OwnerSession(Base):
+    __tablename__ = "owner_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    csrf_nonce: Mapped[str] = mapped_column(String(64))
+
+
 class User(Base):
     """Аккаунт внутри кампании. Публичной регистрации нет: игроков
     создаёт ГМ, как в Foundry. Самого ГМ создаёт вход по ключу."""
@@ -68,6 +86,7 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    generation: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Invite(Base):

@@ -107,12 +107,18 @@ async def create_invite(db: AsyncSession, campaign: Campaign, user_id: str | Non
     return token
 
 
-async def find_invite(db: AsyncSession, token: str | None) -> Invite | None:
+async def find_invite(db: AsyncSession, token: str | None, *, campaign_id: str | None = None) -> Invite | None:
     if not token:
         return None
     invite = await db.get(Invite, _digest(token))
-    if invite is None:
+    # Scope before expiry cleanup or password-reset lookup. A copied foreign
+    # token must not cause writes in that campaign or disclose its user name.
+    if invite is None or campaign_id is not None and invite.campaign_id != campaign_id:
         return None
+    if campaign_id is not None and invite.user_id:
+        user = await db.get(User, invite.user_id)
+        if user is None or user.campaign_id != campaign_id:
+            return None
     if not invite.reusable and _aware(invite.expires_at) < datetime.now(timezone.utc):
         await db.delete(invite)
         return None

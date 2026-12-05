@@ -1,14 +1,22 @@
+import { campaignEpoch, request } from "../../../shared/api/campaign-context";
 import { useEffect, useState } from "react";
 import type { UserInfo } from "../../../shared/api/protocol";
 import { Logo } from "../../../shared/ui/icons/icons";
 
 async function post(url: string, body: unknown): Promise<{ ok: boolean; data: any }> {
-  const res = await fetch(url, {
+  const epoch = campaignEpoch();
+  try {
+  const res = await request(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  return { ok: res.ok, data: await res.json().catch(() => ({})) };
+  const data = await res.json().catch(() => ({}));
+  if (epoch !== campaignEpoch()) throw new Error("Контекст изменился. Войдите снова.");
+  return {ok:res.ok, data};
+  } catch (error) {
+    return {ok:false, data:{detail:error instanceof Error ? error.message : "Не удалось связаться с сервером"}};
+  }
 }
 
 /**

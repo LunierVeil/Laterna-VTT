@@ -63,7 +63,14 @@
 ## Завершение PB-09
 
 Основание реализации — master `1ca9489c92699c92bc895c2527ea9ab96b12826a`
-после завершения PB-08. Состояние — реализовано, ожидает независимого review.
+после завершения PB-08. Состояние — AS-IS / принято независимым review
+HEAD `f68551dc38ecb29413f561d529a6c09b2271b3d4` и слито в
+[PR #105](https://github.com/LunierVeil/Laterna-VTT/pull/105).
+Merge SHA — `ba0209501a75445aec930d8a7792be97eccd0799`.
+[Ready Full CI](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46531443716)
+проверил test merge `bd4449632f318e83bcdc7b8e3ae8216960a57090`.
+[Post-merge Full CI](https://github.com/LunierVeil/Laterna-VTT/actions/runs/46532621226)
+прошёл на указанном merge SHA master, включая CI required и семь групп Chromium.
 Исторический срез PB-09A и исходный порядок интеграции выше сохранены.
 
 | Граница | Реализация | Владение операциями |

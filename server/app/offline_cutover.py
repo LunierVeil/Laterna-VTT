@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 from time import monotonic
 from uuid import uuid4
 
-from .alpha_upgrade import _validate_equivalence, prepare_alpha_upgrade
+from .alpha_upgrade import _validate_equivalence, prepare_alpha_upgrade, prepare_beta_upgrade
 from .cutover_platform import (
     lock_installation, windows_identity, windows_move,
     windows_require_legacy_stopped, windows_upgrade_allowed,
@@ -27,7 +27,7 @@ from .pre_upgrade import (
     _require_known_schema, _require_owned_directory, _sync_directory, _sync_file,
     _write_exclusive, assert_no_pending_upgrade,
 )
-from .schema_catalog import SchemaState, inspect_schema
+from .schema_catalog import CURRENT_REVISION, SchemaState, inspect_schema
 from .schema_migrations import INITIAL_REVISION
 from .storage_lock import own_storage
 from .storage_preflight import _SQLITE_SIDECARS, _entry, check_storage, open_quiescent_sqlite
@@ -183,16 +183,44 @@ def _home(value: str) -> Path:
 
 def _request(root: Path) -> dict:
     request = _read(root / "operation.json")
-    if (set(request) != {"id", "legacy", "source", "target", "cancelled", "sealed"}
+    base = {"id", "legacy", "source", "target", "cancelled", "sealed"}
+    beta = request.get("source_revision") == INITIAL_REVISION
+    fields = base | {"source_revision", "parent", "active_campaign_id"} if beta else base
+    if (set(request) != fields
             or not isinstance(request["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", request["id"])
             or not all(isinstance(request[key], str) for key in ("legacy", "source", "target"))
             or not isinstance(request["cancelled"], bool)
             or not isinstance(request["sealed"], bool)):
         raise UpgradeBlocked("Некорректная регистрация обновления. HOLD.")
+    if beta:
+        if not isinstance(request["active_campaign_id"], str) or not request["active_campaign_id"]:
+            raise UpgradeBlocked("Не указан явный выбор кампании. HOLD.")
+        parent = request["parent"]
+        if parent is not None:
+            if (not isinstance(parent, dict) or set(parent) != {"operation", "activation"}
+                    or not isinstance(parent["operation"], dict) or set(parent["operation"]) != base
+                    or not isinstance(parent["activation"], dict)
+                    or set(parent["activation"]) != {"id", "target", "directory", "database", "marker"}
+                    or parent["operation"].get("id") != parent["activation"].get("id")
+                    or parent["operation"].get("sealed") is not True
+                    or parent["operation"].get("cancelled") is not False
+                    or request["source"] != parent["activation"].get("target")
+                    or request["legacy"] != parent["operation"].get("legacy")):
+                raise UpgradeBlocked("История принятого перехода повреждена. HOLD.")
     for key in ("legacy", "source", "target"):
         _home(request[key])
     _same_volume(root, Path(request["legacy"]), Path(request["source"]))
     return request
+
+
+def _retire_request(root: Path, request: dict, *, prepare: bool = False) -> None:
+    # Beta already owns the installation/runtime lease. Keep the original
+    # Alpha retirement proof when a registered 0001 instance is upgraded.
+    if request.get("source_revision") == INITIAL_REVISION:
+        if request["parent"] is None:
+            return
+        request = request["parent"]["operation"]
+    _retire(root, Path(request["legacy"]), prepare=prepare)
 
 
 def _same_volume(root: Path, *paths: Path) -> None:
@@ -281,11 +309,14 @@ def _prepared(request: dict, target: Path | None = None) -> tuple[dict, Path, di
     root_hash = hashlib.sha256(os.fsencode(source)).hexdigest()
     attempt = source.parent / f".laterna-pre-upgrade-{root_hash}" / attempt_id
     snapshot = attempt / "snapshot"
+    source_revision = request.get("source_revision", SOURCE_REVISION)
+    beta = source_revision == INITIAL_REVISION
     if (_read(attempt / "receipt.json") != marker
-            or marker.get("source_revision") != SOURCE_REVISION
-            or marker.get("target_revision") != INITIAL_REVISION):
+            or marker.get("source_revision") != source_revision
+            or marker.get("target_revision") != (CURRENT_REVISION if beta else INITIAL_REVISION)):
         raise UpgradeBlocked("Receipt и source fence не подтверждают попытку.")
-    schema = _require_known_schema(snapshot / "lanterna.db")
+    schema = (_require_known_schema(snapshot / "lanterna.db", source_revision=source_revision)
+              if beta else _require_known_schema(snapshot / "lanterna.db"))
     manifest = verify_backup(snapshot, schema)
     with _regular_file(snapshot / "manifest.json") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != marker.get("manifest_sha256"):
@@ -296,9 +327,15 @@ def _prepared(request: dict, target: Path | None = None) -> tuple[dict, Path, di
         }}
         if _read(target / FENCE) != expected:
             raise UpgradeBlocked("Target fence не соответствует снимку.")
-        _validate_equivalence(snapshot, target, schema, manifest, monotonic() + 120)
+        if beta:
+            _validate_equivalence(snapshot, target, schema, manifest, monotonic() + 120,
+                                  source_revision=source_revision, active_campaign_id=request["active_campaign_id"])
+        else:
+            _validate_equivalence(snapshot, target, schema, manifest, monotonic() + 120)
     deadline = monotonic() + 120
-    if _require_known_schema(source / "lanterna.db") != schema:
+    source_schema = (_require_known_schema(source / "lanterna.db", source_revision=source_revision)
+                     if beta else _require_known_schema(source / "lanterna.db"))
+    if source_schema != schema:
         raise UpgradeBlocked("Исходная схема изменилась после снимка.")
     with (open_quiescent_sqlite(source / "lanterna.db") as original,
           open_quiescent_sqlite(snapshot / "lanterna.db") as saved):
@@ -357,7 +394,12 @@ def prepare(server: Path, legacy: Path, target: Path) -> UpgradeSnapshot:
             with own_storage(paths_for(Path(previous["source"]), server)):
                 _, snapshot, schema = _prepared(previous)
             source = root / f"retry-{identifier}"
-            restore_backup(snapshot, source, schema)
+            # An internal same-revision copy preserves the PB-08 proof exactly;
+            # explicit user restore has a separate session revocation policy.
+            manifest = verify_backup(snapshot, schema)
+            with lock_restore_destination(source) as parent_identity:
+                _restore_backup(snapshot, source, schema, manifest, parent_identity=parent_identity,
+                                deadline=monotonic() + 120, env={})
             _sync_directory(root, _directory_id(root))
         request = {"id": identifier, "legacy": str(legacy), "source": str(source), "target": str(target),
                    "cancelled": False, "sealed": False}
@@ -377,6 +419,74 @@ def _identity(path: Path) -> list[int]:
     if sys.platform == "win32":
         return list(windows_identity(path))
     return [os.statvfs(path).f_fsid, path.stat().st_ino]
+
+
+def prepare_beta(server: Path, source: Path, target: Path, *, active_campaign_id: str | None = None) -> UpgradeSnapshot:
+    """One supported Beta transition, using the same registration and grant.
+
+    Parent evidence preserves an existing Alpha retirement; it never admits a
+    runtime. Only the current activation.json can admit the selected DataHome.
+    """
+    source, target = _home(str(source)), _home(str(target))
+    root = state_path(server)
+    if source == target or source in target.parents or target in source.parents:
+        raise UpgradeBlocked("Источник и цель должны быть независимыми.")
+    if _present(target) or not _entry(target.parent, directory=True):
+        raise UpgradeBlocked("Для новой копии требуется отсутствующая цель в существующем каталоге.")
+    if "LANTERNA_GM_KEY" in os.environ:
+        raise UpgradeBlocked("Для переноса требуется файловый ключ ГМ.")
+    with _operation(root, create=True) as lease:
+        _same_volume(root, server, source, source.parent, target.parent)
+        previous = _request(root) if _present(root / "operation.json") else None
+        parent = None
+        expected_fence = None
+        if previous is not None and previous.get("source_revision") == INITIAL_REVISION:
+            if previous["sealed"] or not previous["cancelled"] or previous["source"] != str(source) or previous["target"] == str(target):
+                raise UpgradeBlocked("Нужна проверенная отмена предыдущей попытки и новая цель. HOLD.")
+            parent = previous["parent"]
+            if _present(source / FENCE):
+                expected_fence = _read(source / FENCE)
+                if parent is None or expected_fence != parent["activation"]["marker"]:
+                    _prepared(previous)
+        elif previous is not None:
+            if not previous["sealed"] or previous["cancelled"] or _present(root / "recovery.json"):
+                raise UpgradeBlocked("Сначала завершите текущий переход или recovery. HOLD.")
+            old = _decision(root, previous)
+            if old["target"] != str(source):
+                raise UpgradeBlocked("Источник не является активированным DataHome. HOLD.")
+            parent = {"operation": previous, "activation": old}
+            expected_fence = old["marker"]
+        elif (os.fstat(lease).st_size or _present(_enrollment(server)) or _present(source / FENCE)):
+            raise UpgradeBlocked("Нет подтверждения исходной регистрации. HOLD.")
+        if parent is not None:
+            if not _present(root / "activation.json") or _read(root / "activation.json") != parent["activation"]:
+                raise UpgradeBlocked("Предыдущая активация изменилась. HOLD.")
+        elif _present(root / "activation.json"):
+            raise UpgradeBlocked("Неизвестная активация. HOLD.")
+        with own_storage(paths_for(source, server)):
+            _require_known_schema(source / "lanterna.db", source_revision=INITIAL_REVISION)
+            with open_quiescent_sqlite(source / "lanterna.db") as db:
+                catalog = db.execute("SELECT id,name FROM campaigns ORDER BY id").fetchall()
+                ids = [row[0] for row in catalog]
+                selected = active_campaign_id if active_campaign_id is not None else ids[0] if len(ids) == 1 else None
+                if selected is None or selected not in ids:
+                    # Local CLI only: the owner must see the exact UUID to
+                    # make the required explicit choice, without game access.
+                    raise UpgradeBlocked("Несколько старых кампаний требуют явного offline выбора UUID. "
+                                         + json.dumps(catalog, ensure_ascii=True))
+        request = {"id": uuid4().hex, "legacy": parent["operation"]["legacy"] if parent else str(source),
+                   "source": str(source), "target": str(target), "cancelled": False, "sealed": False,
+                   "source_revision": INITIAL_REVISION, "parent": parent, "active_campaign_id": selected}
+        _record_enrollment(root, lease)
+        _write(root / "operation.json", request, replace=previous is not None)
+        binding = _enrollment(server)
+        if not _present(binding):
+            _write(binding, {"state": root.name})
+        if _read(binding) != {"state": root.name}:
+            raise UpgradeBlocked("Привязка установки повреждена. HOLD.")
+        _retire_request(root, request)
+        return prepare_beta_upgrade(paths_for(source, server), target, server_dir=server, cwd=server,
+                                    env=os.environ, active_campaign_id=selected, expected_fence=expected_fence)
 
 
 def _activation_record(root: Path, request: dict) -> dict:
@@ -411,7 +521,10 @@ def activate(server: Path) -> None:
             raise UpgradeBlocked("Попытка отменена.")
         if _read(_enrollment(server)) != {"state": root.name}:
             raise UpgradeBlocked("Привязка установки к регистрации повреждена. HOLD.")
-        if request["sealed"]:
+        parent = request.get("parent")
+        prior = parent["activation"] if parent else None
+        existing = _read(root / "activation.json") if _present(root / "activation.json") else None
+        if request["sealed"] and not (prior is not None and existing == prior):
             if not _present(root / "activation.json"):
                 raise UpgradeBlocked("Не подтверждён исход активации. HOLD.")
             target = Path(_activation_record(root, request)["target"])
@@ -420,9 +533,11 @@ def activate(server: Path) -> None:
                 _record_enrollment(root, lease)
                 _confirm(root)
             return
+        if existing is not None and existing != prior:
+            raise UpgradeBlocked("Текущая активация не соответствует исходному переходу. HOLD.")
         source, target = Path(request["source"]), Path(request["target"])
         with own_storage(paths_for(target, server)), own_storage(paths_for(source, server)):
-            _retire(root, Path(request["legacy"]), prepare=True)
+            _retire_request(root, request, prepare=True)
             _same_volume(root, source, target)
             _prepared(request, target)
             _record_enrollment(root, lease)
@@ -435,7 +550,7 @@ def activate(server: Path) -> None:
                 "id": request["id"], "target": str(target),
                 "directory": _identity(target), "database": _identity(target / "lanterna.db"),
                 "marker": _read(target / FENCE),
-            })
+            }, replace=prior is not None)
 
 
 def _confirm(root: Path) -> None:
@@ -447,15 +562,23 @@ def cancel(server: Path) -> None:
     root = state_path(server)
     with _operation(root):
         request = _request(root)
-        if request["sealed"] or _present(root / "activation.json"):
+        parent = request.get("parent")
+        prior = parent["activation"] if parent else None
+        existing = _read(root / "activation.json") if _present(root / "activation.json") else None
+        if request["sealed"] or existing != prior:
             raise UpgradeBlocked("Активация могла быть выполнена. Отмена запрещена. HOLD.")
         target, source = Path(request["target"]), Path(request["source"])
         with own_storage(paths_for(target, server)), own_storage(paths_for(source, server)):
             if (_present(source / FENCE)
                     or any(_present(archived) for _, archived, _, _, _ in _legacy_paths(root, Path(request["legacy"])))):
-                _retire(root, Path(request["legacy"]), prepare=True)
+                _retire_request(root, request, prepare=True)
             if _present(source / FENCE):
-                _prepared(request, target if _present(target) else None)
+                if prior is not None and _read(source / FENCE) == prior["marker"]:
+                    if (_identity(source) != prior["directory"]
+                            or _identity(source / "lanterna.db") != prior["database"] or _present(target)):
+                        raise UpgradeBlocked("Не подтверждён исход подготовки. HOLD.")
+                else:
+                    _prepared(request, target if _present(target) else None)
             elif _present(target):
                 raise UpgradeBlocked("Цель существует без подтверждённого source fence. HOLD.")
             _write(root / "operation.json", {**request, "cancelled": True}, replace=True)
@@ -470,7 +593,7 @@ def status(server: Path) -> str:
     _private(root)
     request = _request(root)
     if _present(root / "activation.json"):
-        _retire(root, Path(request["legacy"]))
+        _retire_request(root, request)
         _decision(root, request)
         return "HOLD" if _present(root / "recovery.json") else "ACTIVATED"
     if request["sealed"]:
@@ -485,7 +608,7 @@ def _selected(root: Path) -> Path:
         raise UpgradeBlocked("Windows Alpha upgrade закрыт до проверки долговечности публикации.")
     _private(root)
     request = _request(root)
-    _retire(root, Path(request["legacy"]))
+    _retire_request(root, request)
     decision = _decision(root, request)
     if _present(root / "recovery.json"):
         raise UpgradeBlocked("Требуется завершить восстановление. HOLD.")
@@ -565,7 +688,7 @@ def recover(server: Path) -> Path:
         target = Path(_activation_record(root, request)["target"])
         paths = paths_for(target, server)
         with own_storage(paths):
-            _retire(root, Path(request["legacy"]))
+            _retire_request(root, request)
             decision = _decision(root, request)
             _confirm(root)
             deadline = monotonic() + 120
@@ -653,7 +776,7 @@ def rebind(server: Path, destination: Path) -> None:
     with _operation(root):
         request = _request(root)
         old = _activation_record(root, request)
-        _retire(root, Path(request["legacy"]))
+        _retire_request(root, request)
         target = Path(old["target"])
         protected = (target, Path(request["source"]), Path(request["legacy"]), root, server.parent)
         if any(destination == p or destination in p.parents or p in destination.parents for p in protected):

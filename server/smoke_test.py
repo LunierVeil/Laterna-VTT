@@ -14,13 +14,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, asynccontextmanager
 import hashlib
 import json
 import os
 import secrets
 import sqlite3
 import sys
+from urllib.parse import urlencode
 from pathlib import Path
 
 import httpx
@@ -32,6 +33,34 @@ WS = "ws://127.0.0.1:8000"
 
 
 SESSION = "lanterna_session"
+
+
+class ContextHTTP(httpx.AsyncClient):
+    """Normal PB-10 client protocol; no server-side testing exemption."""
+    async def request(self, method, url, **kwargs):
+        headers = dict(kwargs.pop("headers", {}) or {})
+        if "/api/" in str(url) and not str(url).endswith(("/api/bootstrap", "/api/health")):
+            boot = await super().request("GET", f"{BASE}/api/bootstrap", headers=headers)
+            assert boot.status_code == 200, boot.text
+            ctx = boot.json()
+            defaults = {"Origin": BASE, "X-Laterna-Request": "1",
+                        "X-Laterna-Campaign-Id": ctx["campaign_id"],
+                        "X-Laterna-Campaign-Generation": str(ctx["generation"])}
+            if ctx.get("csrf"):
+                defaults["X-Laterna-CSRF"] = ctx["csrf"]
+            headers = {**defaults, **headers}
+        return await super().request(method, url, headers=headers, **kwargs)
+
+
+@asynccontextmanager
+async def connect(url, **kwargs):
+    async with httpx.AsyncClient() as client:
+        boot = await client.get(f"{BASE}/api/bootstrap", headers=kwargs.get("additional_headers"))
+        assert boot.status_code == 200, boot.text
+        ctx = boot.json()
+    query = urlencode({"campaign_id": ctx["campaign_id"], "generation": ctx["generation"]})
+    async with websockets.connect(f"{url}?{query}", **kwargs) as socket:
+        yield socket
 
 
 def gm_key() -> str:
@@ -66,7 +95,7 @@ async def recv_until(ws, predicate, timeout=5.0):
 
 
 async def main() -> int:
-    async with httpx.AsyncClient() as client:
+    async with ContextHTTP() as client:
         # 0. Без входа - ни REST, ни сокет
         assert (await client.get(f"{BASE}/api/campaign")).status_code == 401
         r = await client.post(f"{BASE}/api/gm/login", json={"key": gm_key()})
@@ -80,7 +109,7 @@ async def main() -> int:
         scene_id = (await client.get(f"{BASE}/api/campaign", headers=gm_auth)).json()["active_scene_id"]
     print(f"сцена {scene_id}, ГМ вошёл по ключу")
 
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}") as anon:
+    async with connect(f"{WS}/ws/scene/{scene_id}") as anon:
         assert json.loads(await anon.recv())["type"] == "auth_required"
     print("без входа сокет не пускает")
 
@@ -90,12 +119,12 @@ async def main() -> int:
     password = secrets.token_urlsafe(12)
 
     async def invite(payload: dict) -> str:
-        async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
+        async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
             await cmd(gm, "inv", "invite.create", payload)
             return (await recv_until(gm, lambda m: m.get("type") == "reply"))["payload"]["token"]
 
     token = await invite({})
-    async with httpx.AsyncClient() as client:
+    async with ContextHTTP() as client:
         info = (await client.post(f"{BASE}/api/invite/info", json={"token": token})).json()
         assert info == {"kind": "join"}, info
         r = await client.post(
@@ -117,7 +146,7 @@ async def main() -> int:
     # Сброс пароля по ссылке: старая сессия перестаёт действовать.
     token = await invite({"user_id": player_id})
     password = secrets.token_urlsafe(12)
-    async with httpx.AsyncClient() as client:
+    async with ContextHTTP() as client:
         info = (await client.post(f"{BASE}/api/invite/info", json={"token": token})).json()
         assert info == {"kind": "reset", "name": player_name}, info
         r = await client.post(f"{BASE}/api/invite/accept", json={"token": token, "password": password})
@@ -129,7 +158,7 @@ async def main() -> int:
     # Просроченная сессия. Месяц ждать тест не может, поэтому старит свою
     # же свежую сессию прямо в базе. Не SQLite (Postgres в docker) - пропуск.
     db_path = sqlite_path()
-    async with httpx.AsyncClient() as client:
+    async with ContextHTTP() as client:
         r = await client.post(f"{BASE}/api/login", json={"name": player_name, "password": password})
         token = r.cookies[SESSION]
         if db_path and db_path.is_file():
@@ -152,43 +181,43 @@ async def main() -> int:
 
     # Websocket с чужого сайта - отказ; со своего адреса - пускает.
     try:
-        async with websockets.connect(
+        async with connect(
             f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth, origin="http://evil.example"
         ):
             raise AssertionError("сокет с чужим Origin пустили")
     except websockets.exceptions.InvalidStatus as exc:
         assert exc.response.status_code == 403, exc.response.status_code
-    async with websockets.connect(
+    async with connect(
         f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth, origin=BASE
     ) as ws:
         assert json.loads(await ws.recv())["type"] == "snapshot"
     print("чужой Origin - отказ, свой - пускает")
 
     # Выход закрывает сокеты этой сессии, но не другие входы игрока.
-    async with httpx.AsyncClient() as client:
+    async with ContextHTTP() as client:
         a = session_header(await client.post(f"{BASE}/api/login", json={"name": player_name, "password": password}))
         b = session_header(await client.post(f"{BASE}/api/login", json={"name": player_name, "password": password}))
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=a) as wa, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=b) as wb:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=a) as wa, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=b) as wb:
         await wa.recv()
         await wb.recv()
-        async with httpx.AsyncClient() as client:
+        async with ContextHTTP() as client:
             await client.post(f"{BASE}/api/logout", headers=a)
         await recv_until(wa, lambda m: m.get("type") == "auth_required")
-        async with httpx.AsyncClient() as client:
+        async with ContextHTTP() as client:
             assert (await client.get(f"{BASE}/api/me", headers=b)).json() is not None, "задело другой вход"
     print("выход закрыл сокет своей сессии, другой вход жив")
 
     # Лист персонажа: игрок видит и правит только свой, ГМ - любой.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         await cmd(gm, "ch1", "character.create", {"name": "smoke: лист ГМ"})
         char_id = (await recv_until(gm, lambda m: m.get("type") == "reply"))["payload"]["character"]["id"]
         try:
             await cmd(pl, "ch2", "character.update", {"id": char_id, "set": {"vitals.hp.current": 1}})
             err = await recv_until(pl, lambda m: m.get("type") == "error")
             assert "нет такого" in err["message"], err
-            async with httpx.AsyncClient(headers=player_auth) as client:
+            async with ContextHTTP(headers=player_auth) as client:
                 ids = [c["id"] for c in (await client.get(f"{BASE}/api/characters")).json()]
             assert char_id not in ids, "игрок видит чужой лист"
             # Привязать свой токен к чужому листу игрок не может.
@@ -213,8 +242,8 @@ async def main() -> int:
     print("чужой лист игрок не видит, не правит и не привязывает к токену; ГМ - может")
 
     # Бой: игрок заканчивает только свой ход и правит только свою строку.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         async def combat(ws, cmd_id, name, payload):
             await cmd(ws, cmd_id, name, payload)
             return await recv_until(ws, lambda m: m.get("cmd_id") == cmd_id)
@@ -248,8 +277,8 @@ async def main() -> int:
     print("бой: чужой токен, чужую инициативу и чужой ход игрок не трогает; свой ход заканчивает")
 
     # Слой ГМ: скрытый токен игроку не уходит - ни в событиях, ни в снапшоте.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         await gm.recv(), await pl.recv()  # снапшоты
 
         def seen(m):
@@ -261,7 +290,7 @@ async def main() -> int:
         ev_pl = await recv_until(pl, seen)
         assert ev_pl["name"] == "noop" and ev_pl["seq"] == ev_gm["seq"] and not ev_pl["payload"], ev_pl
         try:
-            async with httpx.AsyncClient(headers=player_auth) as client:
+            async with ContextHTTP(headers=player_auth) as client:
                 snap = (await client.get(f"{BASE}/api/scenes/{scene_id}")).json()
             assert hid not in [t["id"] for t in snap["tokens"]], "скрытый токен в снапшоте игрока"
             assert "засада" not in json.dumps(snap, ensure_ascii=False), "имя скрытого токена утекло"
@@ -299,8 +328,8 @@ async def main() -> int:
     print("слой ГМ: скрытый токен игроку - пустое событие и нет в снапшоте; показ/скрытие - added/removed; засада не в трекере")
 
     # Двери: закрытая и запертая блокируют, открывает любой, запирает ГМ.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         async def run(ws, cid, name, payload):
             await cmd(ws, cid, name, payload)
             return await recv_until(ws, lambda m: m.get("cmd_id") == cid)
@@ -322,8 +351,8 @@ async def main() -> int:
     print("двери: закрытая и запертая не пускают, открытая пускает; запереть и отпереть может только ГМ")
 
     # Скрытый бросок мастера: игроку - заглушка без цифр, и вживую, и в истории.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         await gm.recv(), await pl.recv()  # снапшоты
         await cmd(gm, "r1", "chat.say", {"text": "/gr 1d20+7"})
         got_gm = await recv_until(gm, lambda m: m.get("type") == "chat")
@@ -340,15 +369,15 @@ async def main() -> int:
         await cmd(pl, "r4", "dice.roll", {"formula": "1d20", "hidden": True})
         err = await recv_until(pl, lambda m: m.get("cmd_id") == "r4")
         assert err["type"] == "error", err
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         history = json.loads(await pl.recv())["scene"]["messages"]
         assert not any((m.get("roll") or {}).get("hidden") for m in history), "скрытый бросок в истории игрока"
         assert "Гоблин - урон" not in json.dumps(history, ensure_ascii=False)
     print("скрытый бросок мастера: игроку заглушка без цифр, вживую и в истории; игроку /gr нельзя")
 
     # Мобы: лист-шаблон, хиты экземпляра на токене, игроку хиты не уходят.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as pl:
         await gm.recv(), await pl.recv()  # снапшоты
 
         async def run(ws, cid, name, payload):
@@ -375,10 +404,10 @@ async def main() -> int:
             await run(gm, "m5", "token.update", {"id": tokens[0]["id"], "hp": 3})
             ev_pl = await recv_until(pl, lambda m: m.get("name") == "token.updated")
             assert ev_pl["payload"]["token"]["hp"] is None, "хиты моба ушли игроку"
-            async with httpx.AsyncClient(headers=player_auth) as client:
+            async with ContextHTTP(headers=player_auth) as client:
                 snap = (await client.get(f"{BASE}/api/scenes/{scene_id}")).json()
             assert all(t["hp"] is None for t in snap["tokens"]), "хиты моба в снапшоте игрока"
-            async with httpx.AsyncClient(headers=gm_auth) as client:
+            async with ContextHTTP(headers=gm_auth) as client:
                 snap = (await client.get(f"{BASE}/api/scenes/{scene_id}")).json()
             hps = {t["id"]: t["hp"] for t in snap["tokens"]}
             assert hps[tokens[0]["id"]] == 3 and hps[tokens[1]["id"]] == 7, "хиты экземпляров не раздельны"
@@ -404,14 +433,14 @@ async def main() -> int:
     try:
         return await scene_checks(scene_id, gm_auth, player_auth)
     finally:
-        async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
+        async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
             await cmd(gm, "p2", "player.delete", {"id": player_id})
             await recv_until(gm, lambda m: m.get("type") == "reply")
 
 
 async def scene_checks(scene_id: str, gm_auth: dict, player_auth: dict) -> int:
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
-            websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as player:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \
+            connect(f"{WS}/ws/scene/{scene_id}", additional_headers=player_auth) as player:
 
         snap = json.loads(await gm.recv())
         assert snap["type"] == "snapshot", snap
@@ -520,7 +549,7 @@ async def scene_checks(scene_id: str, gm_auth: dict, player_auth: dict) -> int:
     # 7. Скрытая сцена: ГМ создаёт, игрок не может до неё добраться.
     # Активацию не проверяем: тест гоняют на живом сервере, она бы
     # перекинула настоящих игроков.
-    async with websockets.connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
+    async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm:
         snap = json.loads(await gm.recv())
         assert snap["you"]["is_gm"], "сессия ГМ не принята"
         await gm.send(json.dumps({
@@ -528,11 +557,11 @@ async def scene_checks(scene_id: str, gm_auth: dict, player_auth: dict) -> int:
         }))
         hidden_id = (await recv_until(gm, lambda m: m.get("type") == "reply"))["payload"]["id"]
         try:
-            async with websockets.connect(f"{WS}/ws/scene/{hidden_id}", additional_headers=player_auth) as player:
+            async with connect(f"{WS}/ws/scene/{hidden_id}", additional_headers=player_auth) as player:
                 first = json.loads(await player.recv())
                 assert first["type"] == "campaign" and "scenes" not in first, first
                 assert first["active_scene_id"] != hidden_id
-            async with httpx.AsyncClient(headers=player_auth) as client:
+            async with ContextHTTP(headers=player_auth) as client:
                 r = await client.get(f"{BASE}/api/scenes/{hidden_id}")
                 assert r.status_code == 404, r.status_code
                 names = [s["id"] for s in (await client.get(f"{BASE}/api/scenes")).json()]

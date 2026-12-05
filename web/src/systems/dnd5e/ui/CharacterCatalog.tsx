@@ -1,3 +1,4 @@
+import { contextualUrl } from "../../../shared/api/campaign-context";
 import { useRef, useState } from "react";
 import { safeUpload } from "../../../shared/api/upload";
 import { at } from "../model/tokenStats";
@@ -67,7 +68,7 @@ export function MobSheets({ list, placeHidden, renderRow, onCreate, onCopy, onPl
               deletionImpact: " и потеряют свои хиты",
               avatar: (
                 <span className="mob-avatar">
-                  {portrait ? <img src={portrait} alt="" /> : c.name.trim().charAt(0).toUpperCase() || "?"}
+                  {portrait ? <img src={contextualUrl(portrait)} alt="" /> : c.name.trim().charAt(0).toUpperCase() || "?"}
                 </span>
               ),
               extra: (

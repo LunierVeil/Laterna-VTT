@@ -10,7 +10,8 @@
   "httpSuites": ["catalog", "tokens"],
   "suites": {
     "auth": [
-      "Final shared invite: one copied link for independent users, repeat login, pause and revoke"
+      "Final shared invite: one copied link for independent users, repeat login, pause and revoke",
+      "PB10: owner creates three campaigns, switches A→B→C→A and requires fresh game login"
     ],
     "catalog": [
       "Catalog: PC/NPC UI create, copy, placement, owner/GM visibility and safe deletion detach"

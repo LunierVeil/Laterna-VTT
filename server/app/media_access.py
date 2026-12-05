@@ -35,8 +35,6 @@ PRIVATE_HEADERS = {'Cache-Control': 'private, no-store', 'Vary': 'Cookie'}
 
 
 def remember_upload(name: str, actor, campaign_id: str) -> None:
-    if not config.EXPERIMENTAL_VISIBILITY:
-        return
     _pending[name] = (actor.id, actor.session, campaign_id, monotonic() + PENDING_TTL)
     while len(_pending) > PENDING_LIMIT:
         _pending.popitem(last=False)
@@ -79,8 +77,6 @@ async def attachment_allowed(actor, event_name: str, payload: dict) -> bool:
     never the handler's uncommitted proposed attachment. The caller rolls back
     the command on denial, before advancing seq or publishing anything.
     """
-    if not config.EXPERIMENTAL_VISIBILITY:
-        return True
     with anyio.CancelScope(shield=True):
         return await _attachment_allowed(actor, event_name, payload)
 
@@ -110,10 +106,11 @@ async def _attachment_allowed(actor, event_name: str, payload: dict) -> bool:
                 # the committed target, never the writer's flushed ORM object.
                 if event_name.startswith('character.'):
                     target = await db.get(Character, payload['character']['id'])
-                    previous = _upload_references(json.loads(target.data_json)) if target else set()
+                    previous = _upload_references(json.loads(target.data_json)) if target and target.campaign_id == subject[1] else set()
                 elif event_name.startswith('token.'):
                     target = await db.get(Token, payload['token']['id'])
-                    previous = _upload_references(target.image_url) if target else set()
+                    scene = await db.get(Scene, target.scene_id) if target else None
+                    previous = _upload_references(target.image_url) if target and scene and scene.campaign_id == subject[1] else set()
                 else:
                     previous = set()
                 for name in sorted(names):
@@ -142,14 +139,14 @@ async def _allowed_upload(db, name: str, session_hash: str) -> bool:
     visibility = {}
     # All references are checked before returning a positive answer. Unknown or
     # over-budget scans fail closed; do not return on the first matching grant.
-    scenes = (await db.scalars(select(Scene).where(Scene.background_url == url).limit(MAX_MATCHES + 1))).all()
+    scenes = (await db.scalars(select(Scene).where(Scene.campaign_id == campaign_id, Scene.background_url == url).limit(MAX_MATCHES + 1))).all()
     if len(scenes) > MAX_MATCHES:
         return False
     for scene in scenes:
         referenced = True
         allowed |= scene.campaign_id == campaign_id and (actor.is_gm or scene.id == active_id)
     tokens = (await db.execute(select(Token, Scene).join(Scene, Scene.id == Token.scene_id)
-              .where(Token.image_url == url).limit(MAX_MATCHES + 1))).all()
+              .where(Scene.campaign_id == campaign_id, Token.image_url == url).limit(MAX_MATCHES + 1))).all()
     if len(tokens) > MAX_MATCHES:
         return False
     for token, scene in tokens:
@@ -158,7 +155,7 @@ async def _allowed_upload(db, name: str, session_hash: str) -> bool:
             allowed |= await scene_token_visible(db, actor, token, json.loads(scene.fog_json or '[]'), cache=visibility)
     # Canonical uploaded filename contains no SQL wildcard; allow escaped JSON
     # path slashes by querying its filename then checking parsed string equality.
-    characters = (await db.scalars(select(Character).where(Character.data_json.contains(name)).limit(MAX_MATCHES + 1))).all()
+    characters = (await db.scalars(select(Character).where(Character.campaign_id == campaign_id, Character.data_json.contains(name)).limit(MAX_MATCHES + 1))).all()
     if len(characters) > MAX_MATCHES:
         return False
     for character in characters:
@@ -185,8 +182,6 @@ class RecipientUploads(StaticFiles):
     async def get_response(self, path, scope):
         if path.replace("\\", "/").rsplit("/", 1)[-1].startswith(UPLOAD_TEMP):
             raise HTTPException(404, headers=PRIVATE_HEADERS)
-        if not config.EXPERIMENTAL_VISIBILITY:
-            return await super().get_response(path, scope)
         if not UPLOAD_NAME.fullmatch(path):
             raise HTTPException(404, headers=PRIVATE_HEADERS)
         request = Request(scope)

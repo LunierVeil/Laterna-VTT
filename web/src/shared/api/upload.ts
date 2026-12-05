@@ -1,3 +1,4 @@
+import { request } from "./campaign-context.ts";
 /**
  * Загрузка картинки на сервер: карта сцены, картинка токена.
  *
@@ -22,7 +23,7 @@ export async function uploadImage(
     throw new Error(`${limits.what} ${width}×${height}, максимум ${limits.maxSide} по стороне - уменьши`);
   }
   // Сессия уходит cookie, права сервер проверяет сам.
-  const res = await fetch("/api/uploads", { method: "POST", body: file });
+  const res = await request("/api/uploads", { method: "POST", body: file });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.detail || `загрузка не удалась (${res.status})`);
   return { url: body.url, width, height };

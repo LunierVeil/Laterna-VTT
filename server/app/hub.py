@@ -49,6 +49,11 @@ class Hub:
     def connections(self) -> list[tuple[str, WebSocket, Actor]]:
         return [(sid, ws, a) for sid, room in self._rooms.items() for ws, a in room.items()]
 
+    def registered(self, scene_id: str, ws: WebSocket, actor: Actor) -> bool:
+        """Transport membership is separate from a still-valid session cookie."""
+        bound = self._rooms.get(scene_id, {}).get(ws)
+        return bound is not None and bound == actor
+
     async def broadcast_all(self, message: dict) -> None:
         for _, ws, _ in self.connections():
             await self.send(ws, message)
@@ -66,18 +71,36 @@ class Hub:
         for ws, actor in list(self._rooms.get(scene_id, {}).items()):
             await self.send(ws, make(actor))
 
-    async def send(self, ws: WebSocket, message: dict) -> bool:
+    async def close(self, ws: WebSocket, *, code: int) -> None:
+        """Close inline within the caller's lifecycle deadline; never detach work."""
+        try:
+            async with asyncio.timeout(2):
+                await ws.close(code=code)
+        except Exception:
+            pass
+
+    async def send(self, ws: WebSocket, message: dict, *, actor=None) -> bool:
+        from .campaign_lifecycle import nested
+        async with nested():
+            return await self._send(ws, message, actor=actor)
+
+    async def _send(self, ws: WebSocket, message: dict, *, actor=None) -> bool:
         try:
             async with asyncio.timeout(5):
                 if self.recipient_guard:
-                    connection = next(((sid, actor) for sid, peer, actor in self.connections() if peer is ws), None)
-                    if connection and not await self.recipient_guard(*connection, message):
+                    connection = next(((sid, viewer) for sid, peer, viewer in self.connections() if peer is ws), None)
+                    if connection is None and actor is None and message.get("type") not in {"auth_required", "heartbeat"}:
+                        return False
+                    subject = connection or (getattr(ws, "path_params", {}).get("scene_id", ""), actor)
+                    if subject[1] is not None and not await self.recipient_guard(*subject, message):
                         for sid, peer, _ in self.connections():
                             if peer is ws:
                                 self.leave(sid, ws)
                         await ws.send_json({"type": "auth_required"})
-                        await ws.close(code=4401)
+                        await self.close(ws, code=4401)
                         return False
+                    if subject[1] is not None and message.get("type") in {"snapshot", "campaign"}:
+                        message = dict(message, campaign_id=subject[1].campaign_id, generation=subject[1].generation)
                 await ws.send_json(message)
                 if message.get('type') == 'snapshot':
                     self.published_tokens[ws] = frozenset(t['id'] for t in message['scene']['tokens'])
@@ -87,11 +110,7 @@ class Hub:
             for sid, candidate, _ in self.connections():
                 if candidate is ws:
                     self.leave(sid, ws)
-            try:
-                async with asyncio.timeout(2):
-                    await ws.close(code=1011)
-            except Exception:
-                pass
+            await self.close(ws, code=1011)
             return False
 
 

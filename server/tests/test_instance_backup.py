@@ -1,3 +1,4 @@
+from .conftest import create_alpha_schema
 import errno
 import json
 from pathlib import Path
@@ -15,6 +16,8 @@ from app import instance_backup as core
 from app.data_home import resolve_storage
 from app.db import Base
 from app.models import Campaign, Scene
+from app.models import InstanceState
+from app.schema_migrations import initialize_empty_database
 from app.storage_lock import own_storage
 from app.upload_files import publish_upload
 from .test_storage_preflight import install  # noqa: F401
@@ -28,7 +31,7 @@ def storage(tmp_path):
     Path(paths.uploads).mkdir()
     Path(paths.gm_key).write_text("fixture-key", encoding="utf-8")
     engine = create_engine(paths.database_url.set(drivername="sqlite"))
-    Base.metadata.create_all(engine)
+    create_alpha_schema(engine)
     with Session(engine) as session:
         campaign = Campaign(name="Original")
         session.add(campaign)
@@ -38,6 +41,37 @@ def storage(tmp_path):
         session.flush()
         campaign.active_scene_id = scene.id
         session.commit()
+    engine.dispose()
+    with sqlite3.connect(paths.database_url.database) as frozen:
+        from app.schema_catalog import supported_columns
+        schema = supported_columns(frozen)
+    return paths, schema
+
+
+@pytest.fixture
+def current_storage(tmp_path):
+    """Current runtime fixture; historical Alpha fixtures above stay frozen."""
+    home = tmp_path / "Current data"
+    home.mkdir()
+    paths = resolve_storage({"LANTERNA_DATA_HOME": str(home)}, server_dir=tmp_path, cwd=tmp_path)
+    Path(paths.uploads).mkdir()
+    Path(paths.gm_key).write_text("synthetic-key", encoding="utf-8")
+    engine = create_engine(paths.database_url.set(drivername="sqlite"))
+
+    def seed(connection):
+        with Session(bind=connection, join_transaction_mode="rollback_only") as db:
+            campaign = Campaign(name="Original")
+            db.add(campaign)
+            db.flush()
+            scene = Scene(campaign_id=campaign.id, name="Original scene")
+            db.add(scene)
+            db.flush()
+            campaign.active_scene_id = scene.id
+            db.add(InstanceState(id=1, active_campaign_id=campaign.id, generation=0))
+            db.flush()
+
+    with engine.connect() as connection:
+        initialize_empty_database(connection, seed=seed)
     engine.dispose()
     schema = {table.name: set(table.columns.keys()) for table in Base.metadata.sorted_tables}
     return paths, schema
@@ -208,12 +242,16 @@ core._snapshot = interleave
 target = Path(sys.argv[1])
 with TestClient(main.app) as client, ThreadPoolExecutor(max_workers=1) as pool:
     key = config.GM_KEY_FILE.read_text().strip()
-    login = client.post("/api/gm/login", json={"key": key, "name": "Master", "password": "test-password"})
+    pair = client.get("/api/bootstrap").json()
+    headers = {"Origin":"http://testserver", "X-Laterna-Request":"1",
+               "X-Laterna-Campaign-Id":pair["campaign_id"], "X-Laterna-Campaign-Generation":str(pair["generation"])}
+    login = client.post("/api/gm/login", json={"key": key, "name": "Master", "password": "test-password"}, headers=headers)
     assert login.status_code == 200
+    headers["X-Laterna-CSRF"] = client.get("/api/bootstrap").json()["csrf"]
     backup = pool.submit(client.portal.call, main.app.state.instance_backup.create, target)
     try:
         assert snapshot_ready.wait(10)
-        response = client.post("/api/uploads", content=b"\x89PNG\r\n\x1a\nfixture")
+        response = client.post("/api/uploads", content=b"\x89PNG\r\n\x1a\nfixture", headers=headers)
         assert response.status_code == 200
         name = response.json()["url"].split("/")[-1]
         with closing(sqlite3.connect(config.DATABASE_URL.database)) as writer:
@@ -247,7 +285,10 @@ from app.db import Base
 from app import models
 from app.storage_lock import own_storage
 core._publish = lambda *_: os._exit(23)
-schema = {table.name: set(table.columns.keys()) for table in Base.metadata.sorted_tables}
+from app.schema_catalog import supported_columns
+import sqlite3
+with sqlite3.connect(STORAGE_PATHS.database_url.database) as frozen:
+    schema = supported_columns(frozen)
 with own_storage(STORAGE_PATHS):
     core.create_backup(STORAGE_PATHS, Path(sys.argv[1]), schema, external_key=False)
 """

@@ -1,3 +1,4 @@
+import { campaignContext, campaignEpoch, invalidateGameplayTransport, request } from "../../shared/api/campaign-context";
 import { projectionActions } from "../../state/bridge";
 import type { UserInfo } from "../../shared/api/protocol";
 
@@ -31,13 +32,14 @@ export async function gmKeyLogin(
   onSetup: (key: string) => void,
 ): Promise<string | null> {
   const current = projectionActions.captureSession();
-  const res = await fetch("/api/gm/login", {
+  const epoch = campaignEpoch();
+  const res = await request("/api/gm/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ key }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!current()) return null;
+  if (!current() || epoch !== campaignEpoch()) return null;
   if (res.ok && data.needs_setup) onSetup(key);
   else if (res.ok) acceptSession(data as UserInfo);
   else return data.detail || "ключ ГМ не подошёл";
@@ -46,8 +48,12 @@ export async function gmKeyLogin(
 
 /** Auth projection write; a changed identity atomically resets private client data. */
 export function acceptSession(user: UserInfo | null): void {
-  projectionActions.setMe(user);
+  const ctx = campaignContext();
+  projectionActions.setMe(user && ctx ? {...user, campaign_id: ctx.campaign_id, generation: ctx.generation} : user);
 }
 
 /** Lease for asynchronous bootstrap auth; no projection data is exposed. */
 export const captureSession = projectionActions.captureSession;
+
+/** Synchronous invalidation precedes React cleanup and late rollback callbacks. */
+export const watchSessionTransport = () => projectionActions.onSessionChange(invalidateGameplayTransport);

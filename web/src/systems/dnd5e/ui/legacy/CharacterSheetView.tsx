@@ -1,3 +1,4 @@
+import { contextualUrl } from "../../../../shared/api/campaign-context";
 import { useEffect, useRef, useState } from "react";
 import { HpControls } from "../HpControls";
 import type { CharacterSheetProps, SheetActions } from "../../../../entities/character/ui/sheet-port";
@@ -930,7 +931,7 @@ function Portrait({
       setBusy(false);
     }
   };
-  const face = url ? <img src={url} alt="" /> : <span>{name.trim().charAt(0).toUpperCase() || "?"}</span>;
+  const face = url ? <img src={contextualUrl(url)} alt="" /> : <span>{name.trim().charAt(0).toUpperCase() || "?"}</span>;
   if (!editing) return <div className="portrait">{face}</div>;
   return (
     <div className="portrait-edit">

@@ -268,7 +268,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
         async with SessionLocal() as db:
             subject = await main.recipient(db, key, scene_id=room.scene)
             session = await db.get(AuthSession, key)
-            saved_session = dict(token_hash=key,user_id=session.user_id,created_at=session.created_at)
+            saved_session = dict(token_hash=key,user_id=session.user_id,created_at=session.created_at,generation=session.generation)
             before = (await db.get(Scene, room.scene)).seq
             old_name = (await db.get(Token, room.own)).name
         entered, original = anyio.Event(), main.recipient_current
@@ -287,6 +287,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
             async def close(self, code):
                 self.codes.append(code)
         ws = Socket()
+        await main.hub.join(room.scene, ws, subject[0])
         async def command():
             with pytest.raises(WebSocketDisconnect):
                 await main.handle_raw(ws, room.scene, subject[0], json.dumps({
@@ -310,6 +311,7 @@ def test_command_waiting_for_scene_lock_revalidates_access(client, room, monkeyp
                 assert (await db.get(Scene, room.scene)).seq == before
                 assert (await db.get(Token, room.own)).name == old_name
         finally:
+            main.hub.leave(room.scene, ws)
             async with SessionLocal() as db:
                 if change == 'session':
                     db.add(AuthSession(**saved_session))

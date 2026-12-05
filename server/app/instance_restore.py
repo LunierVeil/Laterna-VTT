@@ -1,11 +1,13 @@
 """Publish a verified backup as a new, isolated DataHome."""
 
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 import json
 import os
 from pathlib import Path
 import shutil
+import hashlib
+import sqlite3
 from tempfile import mkdtemp
 from time import monotonic
 
@@ -13,6 +15,7 @@ from .data_home import resolve_storage
 from .instance_backup import BackupError, _deadline_check, _measure, _publish, verify_backup
 from .storage_lock import own_storage
 from .storage_preflight import UPGRADE_STAGING_PREFIX, StorageError, _entry, check_storage
+from .schema_catalog import supported_columns
 
 
 def _same_directory(path: Path, original: os.stat_result) -> bool:
@@ -39,7 +42,7 @@ def restore_backup(backup_path: Path, destination_data_home: Path, schema: dict[
             raise BackupError("Целевой DataHome находится внутри резервной копии.")
         with lock_restore_destination(destination_data_home) as parent_identity:
             return _restore_backup(backup_path, destination_data_home, schema, manifest,
-                                   parent_identity=parent_identity, deadline=deadline, env=env)
+                                   parent_identity=parent_identity, deadline=deadline, env=env, revoke_sessions=True)
     except (OSError, StorageError, ValueError) as exc:
         raise BackupError(f"Не удалось восстановить DataHome: {exc}") from exc
 
@@ -69,6 +72,7 @@ def _restore_backup(
     parent_identity: os.stat_result, deadline: float, env: Mapping[str, str],
     prepare_upgrade: Callable[[Path, dict, float], None] | None = None,
     sync_publication: Callable[[], None] | None = None,
+    revoke_sessions: bool = False,
 ) -> dict:
     """Restore with the destination locks held by the caller."""
     _check_destination(destination_data_home, parent_identity)
@@ -111,9 +115,25 @@ def _restore_backup(
             staged_manifest.unlink()
             if prepare_upgrade is not None:
                 prepare_upgrade(staging, manifest, deadline)
+            if revoke_sessions:
+                _revoke_restored_sessions(staging / "lanterna.db", deadline)
+                if check_storage(staged_paths, server_dir=parent, cwd=parent, env=env, schema=schema) != "existing":
+                    raise BackupError("Восстановленная копия после отзыва сессий не прошла preflight.")
+                # Public restore acknowledges a new, revoked copy. Flush the
+                # copied media/key and directory entries before publishing it;
+                # a SQLite commit alone cannot persist the surrounding tree.
+                from .pre_upgrade import _sync_directory, _directory_id, _sync_file
+                publication_parent = _directory_id(parent)
+                for name in manifest["files"]:
+                    _deadline_check(deadline)
+                    _sync_file(staging / name)
+                _sync_directory(staging / "uploads", _directory_id(staging / "uploads"))
+                _sync_directory(staging, _directory_id(staging))
             _deadline_check(deadline)
             check_staging()
             _publish(staging, destination_data_home)
+            if revoke_sessions:
+                _sync_directory(parent, publication_parent)
             if sync_publication is not None:
                 sync_publication()
         finally:
@@ -127,3 +147,61 @@ def _restore_backup(
         return manifest
     except (OSError, StorageError, ValueError) as exc:
         raise BackupError(f"Не удалось восстановить DataHome: {exc}") from exc
+
+
+def _revoke_restored_sessions(database: Path, deadline: float) -> None:
+    """Explicit restore policy. Exact PB-08 recovery/cutover copies skip this.
+
+    Keep bearer hashes and all game data. Pre-PB10 sessions have no generation;
+    expire them through their existing lifetime before a subsequent upgrade.
+    """
+    def quote(value):
+        return '"' + value.replace('"', '""') + '"'
+
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+            db.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+            columns = supported_columns(db)
+            current = "generation" in columns["sessions"]
+            mutable = {("sessions", "generation" if current else "created_at"), ("owner_sessions", "expires_at")}
+
+            def protected_digest():
+                digest = hashlib.sha256()
+                for table in sorted(columns):
+                    info = db.execute("SELECT name,pk FROM pragma_table_info(?) ORDER BY cid", (table,)).fetchall()
+                    selected = [name for name, _ in info if (table, name) not in mutable]
+                    primary = [name for name, pk in sorted(info, key=lambda item: item[1]) if pk]
+                    if not primary:
+                        raise BackupError("Не определён порядок проверки восстановленных данных.")
+                    digest.update(table.encode() + b"\0")
+                    sql = f"SELECT {','.join(map(quote, selected))} FROM {quote(table)} ORDER BY {','.join(map(quote, primary))}"
+                    for row in db.execute(sql):
+                        _deadline_check(deadline)
+                        digest.update(repr(row).encode() + b"\0")
+                return digest.digest()
+
+            mode = "PERSIST" if os.name == "nt" else "DELETE"
+            if db.execute(f"PRAGMA journal_mode={mode}").fetchone() != (mode.lower(),):
+                raise BackupError("Не подтверждён режим долговечного отзыва сессий.")
+            db.execute("PRAGMA synchronous=EXTRA")
+            if db.execute("PRAGMA synchronous").fetchone() != (3,):
+                raise BackupError("Не подтверждён EXTRA для отзыва сессий.")
+            db.execute("BEGIN IMMEDIATE")
+            before = protected_digest()
+            if current:
+                db.execute("UPDATE sessions SET generation=NULL")
+            else:
+                db.execute("UPDATE sessions SET created_at='1970-01-01 00:00:00'")
+            if "owner_sessions" in columns:
+                db.execute("UPDATE owner_sessions SET expires_at='1970-01-01 00:00:00'")
+            if protected_digest() != before or db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise BackupError("Отзыв сессий изменил защищённые данные восстановления.")
+            db.commit()
+        from .pre_upgrade import _sync_directory, _directory_id, _sync_file
+        _sync_file(database)
+        journal = database.with_name(database.name + "-journal")
+        if journal.exists():
+            _sync_file(journal)
+        _sync_directory(database.parent, _directory_id(database.parent))
+    except sqlite3.Error as exc:
+        raise BackupError("Не удалось безопасно отозвать восстановленные сессии.") from exc

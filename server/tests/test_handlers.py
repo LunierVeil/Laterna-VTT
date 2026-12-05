@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from .conftest import ContextClient as TestClient
 
 # Временную базу подставляет conftest.py - его грузит pytest. Запуск без
 # него (unittest, импорт руками) писал бы в настоящую базу мастера.
@@ -506,6 +506,7 @@ def test_porthole_players_share_loopback_but_not_lockout(client, gm, scene_id):
         assert r.status_code == 200, r.text
         client.cookies.clear()
     loop = TestClient(app, client=("127.0.0.1", 40000))
+    loop.portal = client.portal  # one ASGI worker/event loop, distinct remote address
     try:
         unlucky = names[0]
         for attempt in range(6):
@@ -545,6 +546,7 @@ def test_gm_key_is_the_only_way_to_gm(client, player):
     """Через Porthole игрок - 127.0.0.1, как и мастер. Адрес прав не даёт:
     без ключа - не мастер, и X-Forwarded-For по умолчанию не учитывается."""
     loop = TestClient(app, client=("127.0.0.1", 40001))
+    loop.portal = client.portal
     me = loop.get("/api/me", headers=player["headers"]).json()
     assert me["is_gm"] is False
     assert loop.post("/api/gm/login", json={"key": ""}).status_code == 403
@@ -727,6 +729,9 @@ def test_portrait_and_delete_refresh_tokens(client, gm, sockets, scene_id):
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (UPLOAD_DIR / ("a" * 32 + ".png")).write_bytes(b"test")
     (UPLOAD_DIR / ("b" * 32 + ".png")).write_bytes(b"test")
+    from .conftest import grant_uploaded
+    grant_uploaded(client, gm, "a" * 32 + ".png")
+    grant_uploaded(client, gm, "b" * 32 + ".png")
     g.send_text(json.dumps({"id": "portrait-sheet", "name": "character.create", "payload": {"name": "Portrait", "system": "mob"}}))
     char = recv_until(g, lambda m: m.get("cmd_id") == "portrait-sheet")["payload"]["character"]
     tok = run(g, "portrait-token", "token.add", {"x": 175, "y": 175, "character_id": char["id"]})["payload"]["token"]
@@ -847,6 +852,8 @@ def test_fog_reappearance_preserves_portraits_and_visibility(client, gm, player,
     for _ in range(3):
         name = uuid4().hex + ".png"
         (UPLOAD_DIR / name).write_bytes(b"fixture")
+        from .conftest import grant_uploaded
+        grant_uploaded(client, gm, name)
         urls.append("/uploads/" + name)
     portrait, override, secret_image = urls
     g, p = sockets
@@ -973,7 +980,7 @@ def test_scene_folders_real_clients_preserve_state_and_secrets(client, gm, playe
         env = dict(os.environ, DATABASE_URL=f"sqlite+aiosqlite:///{database.as_posix()}",
                    UPLOAD_DIR=str(uploads), GM_KEY_FILE=str(state / "key"))
         script = """import json,sys
-from fastapi.testclient import TestClient
+from tests.http_client import ContextClient as TestClient
 from app.main import app
 with TestClient(app) as client:
  response=client.get('/api/campaign',headers=json.loads(sys.argv[1]))

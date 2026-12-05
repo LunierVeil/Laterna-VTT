@@ -1,6 +1,14 @@
-import { test } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { safeUpload, uploadImage } from "../src/shared/api/upload.ts";
+import {bootstrap, clearCampaignContext} from "../src/shared/api/campaign-context.ts";
+
+beforeEach(async t => {
+  clearCampaignContext();
+  const prime = t.mock.method(globalThis, "fetch", async () => Response.json({campaign_id:"test-a", generation:7, csrf:"synthetic-csrf"}));
+  await bootstrap();
+  prime.mock.restore();
+});
 
 const limits={maxBytes:4,maxSide:100,what:"картинка"};
 const file=()=>new File(["data"],"image.png",{type:"image/png"});
@@ -49,7 +57,13 @@ test("uploadImage accepts exact limits, closes bitmap and posts the original Fil
   const fetch=t.mock.method(globalThis,"fetch",async()=>{assert.equal(closed,1);return Response.json({url});});
   assert.deepEqual(await uploadImage(image,limits),{url,width:100,height:99});
   assert.deepEqual(decode.mock.calls[0].arguments,[image]);assert.equal(fetch.mock.callCount(),1);
-  assert.deepEqual(fetch.mock.calls[0].arguments,["/api/uploads",{method:"POST",body:image}]);
+  const [target, options] = fetch.mock.calls[0].arguments as [string, RequestInit];
+  assert.equal(target,"/api/uploads"); assert.equal(options.method,"POST"); assert.equal(options.body,image);
+  assert.equal(options.credentials,"same-origin");
+  const headers = new Headers(options.headers);
+  assert.equal(headers.get("X-Laterna-Campaign-Id"),"test-a");
+  assert.equal(headers.get("X-Laterna-Campaign-Generation"),"7");
+  assert.equal(headers.get("X-Laterna-CSRF"),"synthetic-csrf");
 });
 
 test("uploadImage preserves server detail and fallback errors for non-JSON responses",async t=>{

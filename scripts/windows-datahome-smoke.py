@@ -283,13 +283,17 @@ from app.config import GM_KEY_FILE
 from app.main import app
 with TestClient(app) as client:
     key = GM_KEY_FILE.read_text(encoding='utf-8').strip()
-    assert client.post('/api/gm/login', json={'key': key, 'name': 'Recovered GM', 'password': 'test-only-password'}).status_code == 200
-    characters = client.get('/api/characters').json()
+    context = client.get('/api/bootstrap').json()
+    headers = {'Origin':'http://testserver','X-Laterna-Request':'1',
+               'X-Laterna-Campaign-Id':context['campaign_id'],
+               'X-Laterna-Campaign-Generation':str(context['generation'])}
+    assert client.post('/api/gm/login', headers=headers, json={'key': key, 'name': 'Recovered GM', 'password': 'test-only-password'}).status_code == 200
+    characters = client.get('/api/characters', headers=headers).json()
     assert any(item['id'] == 'smoke-character' for item in characters)
-    scenes = client.get('/api/scenes').json()
-    scene = client.get('/api/scenes/' + scenes[0]['id']).json()
+    scenes = client.get('/api/scenes', headers=headers).json()
+    scene = client.get('/api/scenes/' + scenes[0]['id'], headers=headers).json()
     assert scene['name'] == 'Recovered scene'
-    assert client.get(scene['background_url']).content == b'synthetic image'
+    assert client.get(scene['background_url'], headers=headers).content == b'synthetic image'
 """
     restarted = subprocess.run([str(package / "python/python.exe"), "-X", "utf8", "-c", check,
                                 str(package / "server")], cwd=temporary, env=settings_restored,

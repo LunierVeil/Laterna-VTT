@@ -17,11 +17,11 @@ from .data_home import StoragePaths, resolve_storage
 from .instance_backup import MAX_MANIFEST, _deadline_check, _measure, _regular_file, _upload_paths, verify_backup
 from .instance_restore import _restore_backup, lock_restore_destination
 from .pre_upgrade import (
-    FENCE, UpgradeBlocked, UpgradeSnapshot, _directory_id, _mount_id,
+    FENCE, SOURCE_REVISION, UpgradeBlocked, UpgradeSnapshot, _directory_id, _mount_id,
     _require_known_schema, _require_owned_directory, _sync_directory, _sync_file, _write_exclusive, run_pre_upgrade,
 )
-from .schema_catalog import INITIAL_REVISION, SchemaState, inspect_schema
-from .schema_migrations import stamp_alpha_staging
+from .schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema
+from .schema_migrations import stamp_alpha_staging, upgrade_beta_staging
 from .storage_lock import own_storage
 from .storage_preflight import UPGRADE_STAGING_PREFIX, _entry, open_quiescent_sqlite
 
@@ -33,14 +33,29 @@ def _quote(identifier: str) -> str:
 
 
 def _validate_equivalence(snapshot: Path, staging: Path, schema: dict[str, set[str]],
-                          manifest: dict, deadline: float) -> None:
+                          manifest: dict, deadline: float, *, source_revision: str = SOURCE_REVISION,
+                          active_campaign_id: str | None = None) -> None:
     with (open_quiescent_sqlite(snapshot / "lanterna.db") as source,
           open_quiescent_sqlite(staging / "lanterna.db") as target):
         for database in (source, target):
             database.set_progress_handler(lambda: monotonic() >= deadline, 1000)
-        if inspect_schema(source) is not SchemaState.ALPHA or inspect_schema(target) is not SchemaState.CURRENT:
+        beta = source_revision == INITIAL_REVISION
+        if ((inspect_schema(source) is not (SchemaState.CURRENT if beta else SchemaState.ALPHA))
+                or inspect_schema(target) is not SchemaState.CURRENT):
             raise UpgradeBlocked("Каталог или ревизия копии не прошли верификацию.")
+        expected_revision = CURRENT_REVISION if beta else INITIAL_REVISION
+        if target.execute("SELECT version_num FROM alembic_version").fetchall() != [(expected_revision,)]:
+            raise UpgradeBlocked("Целевая ревизия не соответствует переходу.")
+        if beta:
+            if source.execute("SELECT version_num FROM alembic_version").fetchall() != [(INITIAL_REVISION,)]:
+                raise UpgradeBlocked("Исходная ревизия не соответствует переходу.")
+            if target.execute("SELECT id,active_campaign_id,generation FROM instance_state").fetchall() != [(1, active_campaign_id, 0)]:
+                raise UpgradeBlocked("Не подтверждён явный выбор активной кампании.")
+            if target.execute("SELECT 1 FROM owner_sessions LIMIT 1").fetchone() is not None:
+                raise UpgradeBlocked("Новая owner-сессия не должна появиться при миграции.")
         for table in sorted(schema):
+            if beta and table == "alembic_version":
+                continue
             # The frozen Alpha catalog supplies table names and primary keys.
             keys = source.execute(
                 "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", (table,),
@@ -48,7 +63,8 @@ def _validate_equivalence(snapshot: Path, staging: Path, schema: dict[str, set[s
             if not keys:
                 raise UpgradeBlocked("Не удалось определить порядок строк Alpha.")
             order = ", ".join(_quote(name) for name, in keys)
-            query = f"SELECT * FROM main.{_quote(table)} ORDER BY {order}"
+            columns = ", ".join(_quote(column) for column in sorted(schema[table])) if beta else "*"
+            query = f"SELECT {columns} FROM main.{_quote(table)} ORDER BY {order}"
             for before, after in zip_longest(source.execute(query), target.execute(query)):
                 _deadline_check(deadline)
                 if before != after or any(type(a) is not type(b) for a, b in zip(before, after)):
@@ -66,6 +82,20 @@ def _validate_equivalence(snapshot: Path, staging: Path, schema: dict[str, set[s
 
 def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir: Path,
                           cwd: Path, env: Mapping[str, str]) -> UpgradeSnapshot:
+    return _prepare_copy(paths, destination, server_dir=server_dir, cwd=cwd, env=env)
+
+
+def prepare_beta_upgrade(paths: StoragePaths, destination: Path, *, server_dir: Path,
+                         cwd: Path, env: Mapping[str, str], active_campaign_id: str,
+                         expected_fence: dict | None = None) -> UpgradeSnapshot:
+    return _prepare_copy(paths, destination, server_dir=server_dir, cwd=cwd, env=env,
+                         source_revision=INITIAL_REVISION, active_campaign_id=active_campaign_id,
+                         expected_fence=expected_fence)
+
+
+def _prepare_copy(paths: StoragePaths, destination: Path, *, server_dir: Path,
+                  cwd: Path, env: Mapping[str, str], source_revision: str = SOURCE_REVISION,
+                  active_campaign_id: str | None = None, expected_fence: dict | None = None) -> UpgradeSnapshot:
     """Publish a verified copy that remains blocked from normal startup."""
     if paths.data_home is None:
         raise UpgradeBlocked("Для переноса Alpha требуется единый исходный DataHome.")
@@ -97,7 +127,9 @@ def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir:
 
     def copy_and_stamp(attempt: UpgradeSnapshot):
         check_parent()
-        schema = _require_known_schema(attempt.snapshot / "lanterna.db")
+        beta = source_revision == INITIAL_REVISION
+        schema = (_require_known_schema(attempt.snapshot / "lanterna.db", source_revision=source_revision)
+                  if beta else _require_known_schema(attempt.snapshot / "lanterna.db"))
         deadline = monotonic() + 120
         manifest = verify_backup(attempt.snapshot, schema, deadline=deadline)
         with _regular_file(attempt.snapshot / "manifest.json") as stream:
@@ -116,7 +148,9 @@ def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir:
             staged_paths = resolve_storage({"LANTERNA_DATA_HOME": str(staging)}, server_dir=server_dir, cwd=cwd)
             with own_storage(staged_paths):
                 database = staging / "lanterna.db"
-                if _require_known_schema(database) != schema:
+                staged_schema = (_require_known_schema(database, source_revision=source_revision)
+                                 if beta else _require_known_schema(database))
+                if staged_schema != schema:
                     raise UpgradeBlocked("Целевая копия не соответствует Alpha.")
                 staged_id = _directory_id(staging)
                 uploads_id = _directory_id(staging / "uploads")
@@ -131,8 +165,15 @@ def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir:
                 url = URL.create("sqlite", database=database.as_uri(), query={"uri": "true", "mode": "rw"})
                 engine = create_engine(url, poolclass=NullPool)
                 with engine.connect() as connection:
-                    stamp_alpha_staging(connection)
-                _validate_equivalence(attempt.snapshot, staging, schema, manifest, deadline)
+                    if beta:
+                        upgrade_beta_staging(connection, active_campaign_id=active_campaign_id)
+                    else:
+                        stamp_alpha_staging(connection)
+                if beta:
+                    _validate_equivalence(attempt.snapshot, staging, schema, manifest, deadline,
+                                          source_revision=source_revision, active_campaign_id=active_campaign_id)
+                else:
+                    _validate_equivalence(attempt.snapshot, staging, schema, manifest, deadline)
                 _sync_directory(staging / "uploads", uploads_id)
                 _sync_directory(staging, staged_id)
             check_parent()
@@ -143,4 +184,5 @@ def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir:
     with lock_restore_destination(destination) as restore_parent:
         check_parent()
         return run_pre_upgrade(paths, server_dir=server_dir, cwd=cwd, env=env,
-                               target_revision=INITIAL_REVISION, apply=copy_and_stamp)
+                               target_revision=CURRENT_REVISION if source_revision == INITIAL_REVISION else INITIAL_REVISION,
+                               source_revision=source_revision, expected_fence=expected_fence, apply=copy_and_stamp)

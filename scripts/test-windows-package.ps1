@@ -14,6 +14,9 @@ try {
     foreach ($Required in @('python/python.exe','server/app/main.py','server/app/backup_cli.py','server/app/backup_control.py','docs/PB06_BACKUP.md','docs/PB07_AUTOMATIC_BACKUP.md','docs/PB07_RECOVERY_RUNBOOK.md','web/dist/index.html','laterna.bat','laterna.ps1','LICENSE','SOURCE_COMMIT.txt')) {
         if (-not (Test-Path "$App/$Required")) { throw "Package missing $Required" }
     }
+    foreach ($Required in @('docs/PB10_IMPLEMENTATION.md','docs/PB10_CAMPAIGN_CONTEXT.md')) {
+        if (-not (Test-Path "$App/$Required")) { throw "Package missing $Required" }
+    }
     foreach ($Private in @('server/lanterna.db','server/gm_key.txt','server/uploads','.env','data','Laterna Backups','laterna-storage-mode.txt')) {
         if (Test-Path "$App/$Private") { throw "Private data in package: $Private" }
     }
@@ -55,7 +58,14 @@ try {
     $Page = Invoke-WebRequest $env:SMOKE_BASE -TimeoutSec 10
     if ($Page.Content -notmatch 'Laterna') { throw 'Packaged frontend missing' }
     $Body = @{key=$env:LANTERNA_GM_KEY; name='Package smoke GM'; password=[guid]::NewGuid().ToString('N')} | ConvertTo-Json
-    Invoke-RestMethod "$env:SMOKE_BASE/api/gm/login" -Method Post -ContentType 'application/json' -Body $Body | Out-Null
+    $Context = Invoke-RestMethod "$env:SMOKE_BASE/api/bootstrap"
+    $Headers = @{
+        'Origin' = $env:SMOKE_BASE
+        'X-Laterna-Request' = '1'
+        'X-Laterna-Campaign-Id' = $Context.campaign_id
+        'X-Laterna-Campaign-Generation' = [string]$Context.generation
+    }
+    Invoke-RestMethod "$env:SMOKE_BASE/api/gm/login" -Method Post -ContentType 'application/json' -Headers $Headers -Body $Body | Out-Null
     & $Python "$PSScriptRoot/package-smoke.py"
     if ($LASTEXITCODE -ne 0) { throw 'Repository smoke-test against packaged application failed' }
     Write-Host 'PASS: extracted embedded Python, frontend and full repository smoke-test'

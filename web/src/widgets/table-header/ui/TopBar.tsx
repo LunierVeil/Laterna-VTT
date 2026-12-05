@@ -1,3 +1,4 @@
+import { request } from "../../../shared/api/campaign-context";
 import { useUi, uiActions, selectCombat, selectIsGm, selectMe } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import { Icon, Logo } from "../../../shared/ui/icons/icons";
@@ -47,7 +48,7 @@ function InitiativeStrip({ socket }: { socket: SceneSocket }) {
   );
 }
 
-export function TopBar({ socket, sceneId }: { socket: SceneSocket; sceneId: string }) {
+export function TopBar({ socket, sceneId, onOpenCampaigns }: { socket: SceneSocket; sceneId: string; onOpenCampaigns: () => void }) {
   const { users, connected, sceneName, isGm, activeSceneId, me } = useUi();
   const hidden = isGm && activeSceneId !== null && sceneId !== activeSceneId;
   // Себя видно рядом, в списке - остальные. Убираем одно вхождение: у
@@ -74,6 +75,7 @@ export function TopBar({ socket, sceneId }: { socket: SceneSocket; sceneId: stri
       <InitiativeStrip socket={socket} />
 
       <div className="topbar-right">
+        <button className="btn" onClick={onOpenCampaigns}>Кампании</button>
         {others.length > 0 && (
           <span className="users" title="сейчас за столом">
             {others.join(", ")}
@@ -90,7 +92,7 @@ export function TopBar({ socket, sceneId }: { socket: SceneSocket; sceneId: stri
           title="выйти"
           aria-label="выйти"
           onClick={async () => {
-            await fetch("/api/logout", { method: "POST" }).catch(() => {});
+            await request("/api/logout", { method: "POST" }).catch(() => {});
             uiActions.endSession();
           }}
         >

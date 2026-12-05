@@ -14,6 +14,7 @@ after(() => {if (storage) Object.defineProperty(globalThis, "localStorage", stor
 const { useUi: raw } = await import("../src/state/store.ts");
 const { projectionActions: bridge } = await import("../src/state/bridge.ts");
 const { uiActions } = await import("../src/state/public.ts");
+const { bootstrap, campaignContext, clearCampaignContext } = await import("../src/shared/api/campaign-context.ts");
 const { connectScene } = await import("../src/app/session/useSceneConnection.ts");
 const initial = raw.getState(), gm = {id: "gm", name: "GM", is_gm: true};
 beforeEach(() => {raw.setState(initial, true); bridge.setMe(gm);});
@@ -98,9 +99,11 @@ test("old socket cannot write private projections after logout/login even before
   assert.equal(raw.getState().me?.id, "new"); assert.equal(raw.getState().lastInvite, null);
 });
 
-test("auth_required clears private state and explains logout before entering access screen", t => {
+test("auth_required clears private state and explains logout before entering access screen", async t => {
+  clearCampaignContext();t.mock.method(globalThis,"fetch",async()=>Response.json({campaign_id:"A",generation:7,csrf:null}));await bootstrap();t.after(clearCampaignContext);
   const h = harness(t), c = h.connect(); bridge.setCharacters([character]); uiActions.openCharacter("c");
   c.peer.receive({type: "auth_required"});
+  assert.equal(campaignContext(),null,"auth loss clears transport metadata before the next explicit login");
   assert.equal(raw.getState().me, null); assert.deepEqual(raw.getState().characters, {});
   assert.equal(raw.getState().openCharacterId, null); assert.equal(raw.getState().connected, false);
   assert.deepEqual(h.notices, ["сессия кончилась - войди снова"]);

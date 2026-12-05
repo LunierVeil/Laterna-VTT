@@ -7,8 +7,9 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
-from .models import AuthSession, User
+from .models import AuthSession, InstanceState, User
 from .roles import Actor
 
 SESSION_COOKIE = "lanterna_session"
@@ -35,7 +36,9 @@ def session_id(token: str) -> str:
 
 async def create_session(db: AsyncSession, user: User) -> str:
     token = secrets.token_urlsafe(32)
-    db.add(AuthSession(token_hash=token_digest(token), user_id=user.id))
+    generation = (await db.execute(select(InstanceState.generation).where(
+        InstanceState.id == 1, InstanceState.active_campaign_id == user.campaign_id))).scalar_one_or_none()
+    db.add(AuthSession(token_hash=token_digest(token), user_id=user.id, generation=generation))
     await db.flush()
     return token
 
@@ -49,10 +52,16 @@ async def session_user(db: AsyncSession, token: str | None) -> User | None:
     # Срок cookie - это просьба к браузеру, а не гарантия: украденный токен
     # можно слать и дальше. Поэтому срок проверяет и сервер.
     if session_expired(session.created_at):
+        from .campaign_lifecycle import commit
         await db.delete(session)
-        await db.commit()
+        await commit(db)
         return None
-    return await db.get(User, session.user_id)
+    user = await db.get(User, session.user_id)
+    if user is None:
+        return None
+    generation = (await db.execute(select(InstanceState.generation).where(
+        InstanceState.id == 1, InstanceState.active_campaign_id == user.campaign_id))).scalar_one_or_none()
+    return user if generation is not None and session.generation == generation else None
 
 
 async def drop_session(db: AsyncSession, token: str | None) -> None:

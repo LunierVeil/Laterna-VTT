@@ -6,6 +6,9 @@
 и [Issues PB-00–PB-26](https://github.com/LunierVeil/Laterna-VTT/issues/68).
 Статус PB-08 актуализирован по [приёмке PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100#pullrequestreview-6103017022)
 и [журналу квалификации](PB08C_QUALIFICATION_EVIDENCE.md).
+Статус PB-09 актуализирован после merge PR #105 в master
+`ba0209501a75445aec930d8a7792be97eccd0799`.
+PB-10: scope принят на `d6b64ac…`; production-кандидат в Draft PR #106 ожидает независимой приёмки.
 **APPROVED** обозначает решение владельца, **AS-IS** — подтверждённую часть
 реализации на указанной ревизии. Сверка истории слияний, кода и спецификаций
 не заменяет повторную функциональную приёмку.
@@ -92,8 +95,8 @@ Checklist, не дублируются здесь как новый релиз. 
 | PB-06 | [#47](https://github.com/LunierVeil/Laterna-VTT/issues/47) | Закрыт · ручные проверяемые backup и restore ([PB-06](PB06_BACKUP.md)) |
 | PB-07 | [#48](https://github.com/LunierVeil/Laterna-VTT/issues/48) | Закрыт · автоматические копии и предобновительный снимок ([PB-07](PB07_AUTOMATIC_BACKUP.md), [PR #94](https://github.com/LunierVeil/Laterna-VTT/pull/94)) |
 | PB-08 | [#49](https://github.com/LunierVeil/Laterna-VTT/issues/49) | Реализован и принят · [A/B](PB08_ALEMBIC.md), [Offline Copy Upgrade with Explicit Activation](PB08C_OFFLINE_ACTIVATION.md), Linux и Windows Profile/Portable · [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100) |
-| PB-09 | [#50](https://github.com/LunierVeil/Laterna-VTT/issues/50) | Открыт · [A в master](PB09A_BACKEND_MODULARITY.md), дальнейшее выделение ответственностей впереди |
-| PB-10 | [#51](https://github.com/LunierVeil/Laterna-VTT/issues/51) | Открыт · несколько сохранённых кампаний и доверенный контекст |
+| PB-09 | [#50](https://github.com/LunierVeil/Laterna-VTT/issues/50) | Реализован и принят · auth/session HTTP, campaign lookup, группы scene commands и диспетчер · [PR #105](https://github.com/LunierVeil/Laterna-VTT/pull/105), [границы и проверки](PB09A_BACKEND_MODULARITY.md) |
+| PB-10 | [#51](https://github.com/LunierVeil/Laterna-VTT/issues/51) | Открыт · [scope принят](PB10_CAMPAIGN_CONTEXT.md), [production-кандидат и приёмка](PB10_IMPLEMENTATION.md) в Draft PR #106 |
 | PB-11 | [#52](https://github.com/LunierVeil/Laterna-VTT/issues/52) | Открыт · жизненный цикл WebSocket при смене кампании |
 | PB-12 | [#53](https://github.com/LunierVeil/Laterna-VTT/issues/53) | Открыт · единый AccessPolicy для объектов и материалов |
 | PB-13 | [#54](https://github.com/LunierVeil/Laterna-VTT/issues/54) | Открыт · защищённые медиа и превью, отзыв доступа |
@@ -119,7 +122,7 @@ Checklist, не дублируются здесь как новый релиз. 
   разведкой. Редактор стен, дверей и окон позволяет готовить карту по подложке.
   Семантика препятствий принята в [PB-04](PB04_W3.md). Модель текущего обзора
   и алгоритм хранения разведки остаются OPEN.
-- [ ] Практичный модульный монолит FastAPI поэтапно; сервер остаётся авторитетным
+- [x] Практичный модульный монолит FastAPI по PB-09; сервер остаётся авторитетным
   для состояния, бросков, прав и разрешённых recipients.
 - [ ] Стабильный DataHome вне заменяемого приложения; Windows default
   `%LOCALAPPDATA%\LaternaVTT\`, portable — явный выбор; одна SQLite с Alembic,
@@ -247,8 +250,12 @@ UX-аудит вкладки «Главное», HP/КД/характерист�
 
 - Personal/shared текущий обзор, физическая модель света и формат хранения
   индивидуальной разведки, её бюджет и детали сброса.
-- Membership/аккаунты, подготовка неактивной кампании и детали lifecycle
-  переключения с завершением операций и авторизованным переподключением.
+- Независимая production-приёмка PB-10. Campaign-local User, отдельный owner,
+  явный GM, metadata/list/select неактивных кампаний, минимальный online fence,
+  offline выбор неоднозначного старого стола, безопасные inactive login/invite
+  и сохранение FoW с очисткой transient утверждены 01.12.2026 в
+  [реестре решений](BETA_DECISIONS.md#уточнения-pb-10-от-01122026--approved).
+  [Контракты R01–R05](PB10_CAMPAIGN_CONTEXT.md) приняты на `d6b64ac…`; независимая приёмка production-кандидата ещё требуется.
 - PB-08C принят в [PR #100](https://github.com/LunierVeil/Laterna-VTT/pull/100); история выбора протокола и квалификации сохранена в [спецификации](PB08C_OFFLINE_ACTIVATION.md) и [журнале](PB08C_QUALIFICATION_EVIDENCE.md).
 - Набор пяти паттернов PB-19, права на текстуры, алгоритм и представление результата.
 - Backup interval/retention/encryption/формат, RTO, дисковые пороги и restore UX.
@@ -441,7 +448,7 @@ Beta C; **APPROVED/SHOULD** — согласованная пожелатель�
 
 | ID | Функция | Прежний этап / источник | Актуальный предполагаемый этап | Решение | Реализация на проверенном master |
 | --- | --- | --- | --- | --- | --- |
-| C01 | Несколько сохранённых кампаний, одна активная партия | 0.5/0.8, OLD/V5/C | Beta C, C | APPROVED/MUST G1; switch/membership OPEN | Не реализовано как изолированный выбор кампаний |
+| C01 | Несколько сохранённых кампаний, одна активная партия | 0.5/0.8, OLD/V5/C | Beta C, C | APPROVED/MUST G1; D01–D08 APPROVED, контракты R01–R05 DRAFT | Не реализовано как изолированный выбор кампаний |
 | C02 | Канонические материалы: заметки, лор, раздатки, журнал, книга, ширма | 0.5/0.8, OLD/V5/C | Beta C, D | APPROVED/MUST G6; editor/DDL OPEN | Не реализовано; тексты в листе не campaign journal |
 | C03 | AccessPolicy для всех защищённых объектов/материалов, media/search/WS | Beta, C | Beta C, A/C/D по потребителям | APPROVED/MUST G2; детали OPEN | Частично: текущие роли/GM layer/manual FoW; полного AccessPolicy нет |
 | C04 | Права записи материалов и временный показ vs постоянный grant | Beta, C | До write/show API материалов, D | OPEN; не расширять доступ по умолчанию | Не реализовано |
@@ -452,7 +459,7 @@ Beta C; **APPROVED/SHOULD** — согласованная пожелатель�
 | C09 | Alembic, version preflight и сохранный upgrade Alpha | До Beta, C | Beta C, B; раньше несовместимых изменений A | APPROVED/MUST | PB-08A/B и PB-08C реализованы; активация, recovery и Windows upgrade приняты в PR #100 |
 | C10 | Проверяемый instance backup/restore: automatic/manual/pre-upgrade | До Beta, C/REV | Beta C, B/E | APPROVED/MUST G3; параметры OPEN | PB-06/07 в master; общий upgrade gate Beta ещё открыт |
 | C11 | Экспорт/импорт отдельной кампании | 0.9 / прежний «backup кампании», OLD/V5/REV | Ориентир 0.9, желательно до 1.0 | APPROVED/SHOULD; формат/UX OPEN | Не реализовано; не заменяет C10 и не блокирует выпуск Beta C |
-| C12 | Практичный модульный монолит FastAPI | До Beta, C | Поэтапно B/C/D | APPROVED/MUST; физические границы уточняются | Выделены сессии и часть поиска кампании в PB-09A; остальное впереди |
+| C12 | Практичный модульный монолит FastAPI | До Beta, C | Поэтапно B/C/D | APPROVED/MUST; физические границы уточняются | PB-09 завершён в PR #105; выделены auth/session HTTP, campaign lookup, группы scene commands и диспетчер |
 
 ### Музыка и интеграции
 

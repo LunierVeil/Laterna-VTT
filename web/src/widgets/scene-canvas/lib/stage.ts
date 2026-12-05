@@ -1,3 +1,4 @@
+import { contextualUrl } from "../../../shared/api/campaign-context";
 import { uuidV4 } from "../../../shared/lib/uuid";
 import { VisualLayer } from "./visual-layer";
 import type { TokenAnchorPort, TokenPlacementPort, SelectionPort, ZoomPort, FogUndoPort } from "../../../entities/scene/model/scene-port";
@@ -394,6 +395,10 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
     window.removeEventListener("touchcancel", this.onPointerCancel, true);
     if (this.destroyed) return;
     this.destroyed = true;
+    for (const [key, pending] of this.mediaResources) {
+      void pending.then(() => Assets.unload(key)).catch(() => {});
+    }
+    this.mediaResources.clear();
     this.visualLayer?.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -689,7 +694,7 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
     };
     if (view.imageUrl === url && view.image.texture !== Texture.EMPTY) return fit();
     view.imageUrl = url;
-    Assets.load<Texture>(url)
+    this.loadMedia(url)
       .then((tex) => {
         if (this.destroyed || view.node.destroyed || view.imageUrl !== url) return;
         view.image.texture = tex;
@@ -833,6 +838,20 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
    * загрузки фон не сменили ещё раз и стейдж не разрушили - иначе старая
    * картинка, догрузившись позже, перетрёт новую.
    */
+  private mediaView = uuidV4();
+  private mediaResources = new Map<string, Promise<Texture>>();
+
+  private loadMedia(url: string): Promise<Texture> {
+    const contextual = contextualUrl(url);
+    const key = `${contextual}${contextual.includes("?") ? "&" : "?"}view_id=${this.mediaView}`;
+    let pending = this.mediaResources.get(key);
+    if (!pending) {
+      pending = Assets.load<Texture>(key);
+      this.mediaResources.set(key, pending);
+    }
+    return pending;
+  }
+
   private setMap(url: string | null) {
     if (url === this.mapUrl) return;
     this.mapUrl = url;
@@ -841,7 +860,7 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
       this.map.visible = false;
       return;
     }
-    Assets.load<Texture>(url)
+    this.loadMedia(url)
       .then((tex) => {
         if (this.destroyed || this.mapUrl !== url) return;
         this.map.texture = tex;

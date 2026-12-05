@@ -22,7 +22,7 @@ function fixture() {
   const changes: boolean[] = [];
   Object.assign(stage, {destroyed:false, disconnected:false, wallStart:{x:70,y:70}, sceneId:'a',
     walls:new Map([['confirmed',{id:'confirmed'}]]), tokens:new Map(),
-    movementPreviews:new Map(), selectedIds:new Set(), dragging:null,
+    movementPreviews:new Map(), mediaResources:new Map(), selectedIds:new Set(), dragging:null,
     ghostLayer:{clear(){}}, cb:{onChainChange:(active:boolean)=>changes.push(active)},
     app:{destroy(){}}, visualLayer:null});
   for (const name of ['drawGhostWall','drawBackground','drawGrid','setMap','drawWalls','drawFog','setCurrentTurn','setSelection','refreshVisuals']) stage[name]=()=>{};

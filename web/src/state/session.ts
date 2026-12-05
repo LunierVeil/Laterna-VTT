@@ -12,7 +12,7 @@ export const createSessionSlice: SliceCreator<SessionSlice> = (set) => ({
   setMe: (me) =>
     set((s) => {
       const isGm = me?.is_gm ?? false;
-      if (!me || s.me?.id !== me.id || s.me.is_gm !== me.is_gm) {
+      if (!me || s.me?.id !== me.id || s.me.is_gm !== me.is_gm || s.me.campaign_id !== me.campaign_id || s.me.generation !== me.generation) {
         return {
           ...campaignDefaults(), ...gameplayDefaults(), ...interactionDefaults(),
           me, isGm, connected: false, sessionEpoch: s.sessionEpoch + 1,

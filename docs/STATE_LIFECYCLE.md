@@ -116,3 +116,21 @@ WebSocket и fake timers, без изменения production transport или 
   а не решают произвольный порядок HTTP и WS изменений внутри одной identity.
 - Известный shader cache PixiJS (Issue #16) не исправляется этим PR.
 - Подробный ROADMAP v5 и Beta Dice Overlay остаются отдельными согласованными задачами.
+
+
+## Дополнение PB-10
+
+[Production-кандидат PB-10](PB10_IMPLEMENTATION.md) расширяет identity до
+`user id / role / campaign_id / generation`. A→B→A и тот же user id с другой
+generation вызывают атомарный reset campaign/gameplay/transient state.
+Серверная generation не заменяет локальный sessionEpoch: epoch также отделяет
+logout/login одного User и синхронно запрещает late HTTP/WS/rollback/retry до
+React cleanup. Snapshot сохраняет уже проверенную пару, а обычный reconnect
+в той же паре по-прежнему сохраняет лист/черновики и пользовательские настройки.
+
+Owner context независим от игрового store. Switch закрывает старый transport,
+очищает auth setup/invite, cached DTO и Pixi resources; для нового игрового
+контекста нужен явный вход. GM scene preference хранится под campaign UUID.
+Исторические строки о будущем переключателе выше относятся к scope FSD-08b.
+Текущая проверка — `campaign-context.test.ts`, `session-loading.test.ts` и
+browser owner A→B→C→A, перечисленные в отчёте PB-10.

@@ -15,22 +15,24 @@ const { useUi: raw } = await import("../src/state/store.ts");
 const { projectionActions: bridge } = await import("../src/state/bridge.ts");
 const { uiActions } = await import("../src/state/public.ts");
 const { loadCampaignData } = await import("../src/app/session/useCampaignScene.ts");
+const {bootstrap, clearCampaignContext} = await import("../src/shared/api/campaign-context.ts");
 const initial = raw.getState();
-beforeEach(() => {raw.setState(initial, true); prefs.clear();});
+beforeEach(() => {clearCampaignContext(); raw.setState(initial, true); prefs.clear();});
 const gm = {id: "gm", name: "GM", is_gm: true};
 const player = {id: "p", name: "Player", is_gm: false};
 const character = (id: string) => ({id, name: id, owner_id: null, system: "dnd5e", data: {}, source_format: null});
-function requests(t: any) {
+async function requests(t: any) {
   const pending: {url: string; signal: AbortSignal; reply: (body: unknown) => void}[] = [];
-  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => new Promise<Response>(resolve => {
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => url === "/api/bootstrap" ? Promise.resolve(Response.json({campaign_id: "test-a", generation: 7, csrf: "synthetic-csrf"})) : new Promise<Response>(resolve => {
     pending.push({url, signal: init.signal as AbortSignal, reply: body => resolve(Response.json(body))});
   }));
+  await bootstrap();
   return pending;
 }
 
 test("current session applies characters and only an authorized remembered GM scene", async t => {
-  bridge.setMe(gm); prefs.set("lanterna.gmScene", "remembered");
-  const pending = requests(t), scenes: string[] = [];
+  bridge.setMe(gm); prefs.set("lanterna.gmScene:test-a", "remembered");
+  const pending = await requests(t), scenes: string[] = [];
   const load = loadCampaignData(id => scenes.push(id));
   pending[0].reply([character("own")]);
   pending[1].reply({active_scene_id: "active", scenes: [{id: "remembered"}]});
@@ -39,7 +41,7 @@ test("current session applies characters and only an authorized remembered GM sc
 });
 
 test("late previous-user HTTP responses cannot repopulate caches or select a scene", async t => {
-  bridge.setMe(gm); const pending = requests(t), scenes: string[] = [];
+  bridge.setMe(gm); const pending = await requests(t), scenes: string[] = [];
   const old = loadCampaignData(id => scenes.push(id));
   uiActions.endSession(); bridge.setMe(player);
   const fresh = loadCampaignData(id => scenes.push(id));
@@ -52,7 +54,7 @@ test("late previous-user HTTP responses cannot repopulate caches or select a sce
 });
 
 test("logout/login of the same id invalidates leases even before React cleanup", async t => {
-  bridge.setMe(gm); const pending = requests(t), scenes: string[] = [];
+  bridge.setMe(gm); const pending = await requests(t), scenes: string[] = [];
   const load = loadCampaignData(id => scenes.push(id)), lease = bridge.captureSession();
   uiActions.endSession(); bridge.setMe({...gm});
   assert.equal(lease(), false);
@@ -61,7 +63,7 @@ test("logout/login of the same id invalidates leases even before React cleanup",
 });
 
 test("cleanup aborts both requests and ignores responses even when transport ignores abort", async t => {
-  bridge.setMe(player); const pending = requests(t), scenes: string[] = [];
+  bridge.setMe(player); const pending = await requests(t), scenes: string[] = [];
   const load = loadCampaignData(id => scenes.push(id)); load.cancel();
   assert.ok(pending.every(p => p.signal.aborted));
   pending[0].reply([character("cancelled")]); pending[1].reply({active_scene_id: "cancelled"});
@@ -73,4 +75,24 @@ test("server role change invalidates identity while same-role snapshot preserves
   bridge.setMe({...gm, name: "New name"}); assert.equal(lease(), true);
   bridge.setMe({...gm, is_gm: false}); assert.equal(lease(), false);
   assert.equal(raw.getState().isGm, false); assert.deepEqual(raw.getState().invites, []);
+});
+
+test("same user with a new campaign generation atomically retires private projection",()=>{
+  bridge.setMe({...gm,campaign_id:"A",generation:7});bridge.setCharacters([character("private-A")]);
+  raw.getState().openCharacter("private-A");const lease=bridge.captureSession();
+  bridge.setMe({...gm,campaign_id:"A",generation:9});
+  assert.equal(lease(),false);assert.deepEqual(raw.getState().characters,{});assert.equal(raw.getState().openCharacterId,null);
+  assert.equal(raw.getState().me?.generation,9);assert.equal(raw.getState().connected,false);
+});
+
+test("snapshot identity retains the validated campaign pair without a second reset",async t=>{
+  await requests(t);bridge.setMe({...gm,campaign_id:"test-a",generation:7});bridge.setCharacters([character("kept")]);
+  const {connectScene}=await import("../src/app/session/useSceneConnection.ts");
+  const lease=bridge.captureSession(),epoch=raw.getState().sessionEpoch;
+  let deliver!: (message:unknown)=>void;
+  const socket={on(fn:any){deliver=fn;return ()=>{};},onDisconnect(){return ()=>{};},connect(){},close(){}} as any;
+  const cleanup=connectScene({socket,sceneId:"scene",me:raw.getState().me,stageRef:{current:null},seenRolls:{current:new Set()},setAnimatedRoll(){},setLoginNotice(){},setSceneId(){},openScene(){},current:lease},{current:{socket:null,scene:null,events:[]}});
+  deliver({type:"snapshot",you:gm,seq:17,scene:{id:"scene",name:"Scene",messages:[],combat:null,grid_size:70,background_url:null}});
+  assert.equal(raw.getState().sessionEpoch,epoch);assert.equal(lease(),true);assert.equal(raw.getState().connected,true);
+  assert.equal(raw.getState().characters.kept.id,"kept");assert.equal(raw.getState().me?.generation,7);cleanup();
 });

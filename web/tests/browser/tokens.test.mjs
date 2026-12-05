@@ -179,7 +179,7 @@ test('v012 multi-select: Shift clicks and rectangle, permission-aware Delete/but
   await owner.reload();await owner.locator('canvas').waitFor();await until(()=>stageToken(owner,b.id),'snapshot tokens rendered after reload');assert.deepEqual(await selected(owner),[]);
   // A fresh snapshot on the existing stage removes stale IDs while retaining surviving selection.
   await click(master,a,true);await click(master,b,true);
-  await master.evaluate(async id=>{const data=await(await fetch(`/api/scenes/${id}`)).json();data.tokens=[];window.observedStage.setSnapshot(data);},temp);
+  await master.evaluate(async id=>{const data=await(await (await import('/src/shared/api/campaign-context.ts')).request(`/api/scenes/${id}`)).json();data.tokens=[];window.observedStage.setSnapshot(data);},temp);
   assert.deepEqual(await selected(master),[]);
   await master.close();await owner.close();
  }finally{

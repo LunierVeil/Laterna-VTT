@@ -16,7 +16,7 @@ from .storage_preflight import StorageError
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] in {"prepare", "activate", "status", "select", "cancel", "recover", "rebind"}:
+    if len(sys.argv) > 1 and sys.argv[1] in {"prepare", "prepare-beta", "activate", "status", "select", "cancel", "recover", "rebind"}:
         return _cutover()
     parser = argparse.ArgumentParser(description="Подготовить заблокированную копию подтверждённого Alpha DataHome.")
     parser.add_argument("--source", required=True, type=Path, help="Абсолютный путь остановленного DataHome")
@@ -37,26 +37,32 @@ def main() -> int:
 
 def _cutover() -> int:
     parser = argparse.ArgumentParser(description="Управление офлайн-обновлением Linux.")
-    parser.add_argument("action", choices=("prepare", "activate", "status", "select", "cancel", "recover", "rebind"))
+    parser.add_argument("action", choices=("prepare", "prepare-beta", "activate", "status", "select", "cancel", "recover", "rebind"))
     parser.add_argument("--server-dir", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--source", type=Path)
     parser.add_argument("--destination", type=Path)
+    parser.add_argument("--campaign", help="Явный UUID кампании из старой Beta при неоднозначном выборе")
     args = parser.parse_args()
     server = args.server_dir
     if not server.is_absolute() or server != server.resolve():
         parser.error("--server-dir должен быть каноническим абсолютным путём")
-    if args.action == "prepare" and (args.source is None or args.destination is None):
+    if args.action in {"prepare", "prepare-beta"} and (args.source is None or args.destination is None):
         parser.error("prepare требует --source и --destination")
     if args.action == "rebind" and args.destination is None:
         parser.error("rebind требует --destination")
-    if args.action != "prepare" and args.source is not None:
+    if args.action not in {"prepare", "prepare-beta"} and args.source is not None:
         parser.error("--source разрешён только для prepare")
-    if args.action not in {"prepare", "rebind"} and args.destination is not None:
+    if args.action not in {"prepare", "prepare-beta", "rebind"} and args.destination is not None:
         parser.error("--destination разрешён только для prepare или rebind")
+    if args.campaign is not None and args.action != "prepare-beta":
+        parser.error("--campaign разрешён только для prepare-beta")
     try:
         if args.action == "prepare":
             offline_cutover.prepare(server, args.source, args.destination)
             print("Копия проверена и заблокирована до явной активации.")
+        elif args.action == "prepare-beta":
+            offline_cutover.prepare_beta(server, args.source, args.destination, active_campaign_id=args.campaign)
+            print("Копия Beta проверена и заблокирована до явной активации.")
         elif args.action == "status":
             print(offline_cutover.status(server))
         elif args.action == "select":

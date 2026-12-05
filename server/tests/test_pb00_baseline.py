@@ -250,8 +250,8 @@ def test_two_clients_snapshot_noop_sequence_and_reconnect(client, gm, player, sc
             recv_until(ws, lambda m: m.get("type") == "campaign")
 
 
-def test_gap_private_image_url_is_currently_public(client, gm, seeded):
-    """GAP reproduction, NOT a security guarantee: PB-02 must close this path."""
+def test_historical_private_image_gap_is_closed(client, gm, seeded):
+    """PB-10 makes the recipient media guard mandatory in legacy too."""
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
     response = client.post("/api/uploads", headers={**gm, "Content-Type": "image/png"}, content=png)
     assert response.status_code == 200
@@ -263,4 +263,6 @@ def test_gap_private_image_url_is_currently_public(client, gm, seeded):
         assert linked["payload"]["token"]["layer"] == "gm"
     # Anonymous request with a copied URL; no real/private media is used.
     public = client.get(response.json()["url"])
-    assert public.status_code == 200 and public.content == png
+    assert public.status_code == 404 and png not in public.content
+    authorized = client.get(response.json()["url"], headers=gm)
+    assert authorized.status_code == 200 and authorized.content == png

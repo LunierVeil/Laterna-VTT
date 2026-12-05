@@ -24,7 +24,7 @@ from .instance_backup import (
     create_backup, verify_backup,
 )
 from .schema_catalog import ALPHA_CATALOG_SHA256 as SOURCE_CATALOG_SHA256
-from .schema_catalog import SchemaState, inspect_schema, sqlite_catalog
+from .schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema, sqlite_catalog
 from .storage_lock import own_storage
 from .storage_preflight import StorageError, _entry, check_storage, open_quiescent_sqlite
 
@@ -154,10 +154,15 @@ def _require_no_sidecars(database: Path) -> None:
             raise UpgradeBlocked("У исходной SQLite появился незавершённый журнал.")
 
 
-def _require_known_schema(database: Path) -> dict[str, set[str]]:
-    _require_no_sidecars(database)
+def _require_known_schema(database: Path, *, source_revision: str = SOURCE_REVISION) -> dict[str, set[str]]:
+    if source_revision == SOURCE_REVISION:
+        _require_no_sidecars(database)
     with open_quiescent_sqlite(database, require_rollback_journal=True) as current:
-        if inspect_schema(current) is not SchemaState.ALPHA:
+        state = inspect_schema(current)
+        known = state is SchemaState.ALPHA if source_revision == SOURCE_REVISION else (
+            source_revision == INITIAL_REVISION and state is SchemaState.CURRENT
+            and current.execute("SELECT version_num FROM alembic_version").fetchall() == [(INITIAL_REVISION,)])
+        if not known:
             raise UpgradeBlocked("Исходная версия или схема SQLite неизвестна этому gate.")
         return {
             name: {row[0] for row in current.execute(
@@ -167,10 +172,14 @@ def _require_known_schema(database: Path) -> dict[str, set[str]]:
         }
 
 
-def _source_files(paths: StoragePaths) -> dict[Path, tuple]:
+def _source_files(paths: StoragePaths, *, beta: bool = False) -> dict[Path, tuple]:
     uploads = Path(paths.uploads)
     database = Path(paths.database_url.database)
-    _require_no_sidecars(database)
+    if beta:
+        with open_quiescent_sqlite(database, require_rollback_journal=True):
+            pass
+    else:
+        _require_no_sidecars(database)
     paths_to_scan = [database, Path(paths.gm_key),
                      *_upload_paths(uploads, monotonic() + 120)]
     files = {}
@@ -208,8 +217,16 @@ def _sync_snapshot(snapshot: Path, manifest: dict, stamps: dict[Path, tuple]) ->
 
 
 def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
-             env: Mapping[str, str], target_revision: str) -> UpgradeSnapshot:
-    assert_no_pending_upgrade(paths)
+             env: Mapping[str, str], target_revision: str, *, source_revision: str = SOURCE_REVISION,
+             expected_fence: dict | None = None) -> UpgradeSnapshot:
+    if expected_fence is None:
+        assert_no_pending_upgrade(paths)
+    else:
+        with _regular_file(home / FENCE) as file:
+            if json.load(file) != expected_fence:
+                raise UpgradeBlocked("Fence активированного источника изменился. HOLD.")
+    beta = source_revision == INITIAL_REVISION
+    read_files = lambda: _source_files(paths, beta=True) if beta else _source_files(paths)
     source_mount = _mount_id(home)
     snapshot_mount = _mount_id(home.parent)
     if env.get("LANTERNA_GM_KEY") is not None:
@@ -219,9 +236,9 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
     # catalog inspection. The frozen catalog supplies the exact columns.
     if check_storage(paths, server_dir=server_dir, cwd=cwd, env=env, schema={}) != "existing":
         raise UpgradeBlocked("Gate требует существующее совместимое хранилище.")
-    schema = _require_known_schema(database)
+    schema = _require_known_schema(database, source_revision=source_revision) if beta else _require_known_schema(database)
     source_uploads_id = _directory_id(Path(paths.uploads))
-    source_files = _source_files(paths)
+    source_files = read_files()
     home_id = _directory_id(home)
     parent_id = _directory_id(home.parent)
     payload = sum(stamp[3] for stamp in source_files.values())
@@ -256,7 +273,7 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
         "format": "laterna-pre-upgrade-v1", "attempt_id": identifier,
         "source_identity": source_key, "source_directory": home_id,
         "source_database": source_files[database], "source_schema_sha256": SOURCE_CATALOG_SHA256,
-        "source_revision": SOURCE_REVISION, "target_revision": target_revision,
+        "source_revision": source_revision, "target_revision": target_revision,
         "sqlite_user_version": 0, "manifest_sha256": manifest_sha,
         "created_utc": datetime.now(UTC).isoformat(),
     }
@@ -269,10 +286,18 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
 
     if (_mount_id(home) != source_mount or _directory_id(home) != home_id
             or _mount_id(root) != snapshot_mount or _directory_id(Path(paths.uploads)) != source_uploads_id
-            or _source_files(paths) != source_files):
+            or read_files() != source_files):
         raise UpgradeBlocked("Источник или mount изменился после создания снимка.")
     fence = home / FENCE
-    fence_stamp = _write_exclusive(fence, encoded)
+    if expected_fence is None:
+        fence_stamp = _write_exclusive(fence, encoded)
+    else:
+        with _regular_file(fence) as file:
+            if json.load(file) != expected_fence:
+                raise UpgradeBlocked("Fence источника изменился перед публикацией. HOLD.")
+        from .offline_cutover import _write
+        _write(fence, evidence, replace=True)
+        fence_stamp = _stamp(fence.lstat())
     _sync_directory(home, home_id)
     # The fence blocks even when a final check fails. The owner must recover
     # explicitly; a failed final check is never a grant to run the action.
@@ -284,7 +309,7 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
             or _snapshot_stamps(snapshot, verified) != stamps):
         raise UpgradeBlocked("Опубликованный снимок изменился перед выдачей разрешения.")
     if (_directory_id(home) != home_id or _directory_id(Path(paths.uploads)) != source_uploads_id
-            or _source_files(paths) != source_files):
+            or read_files() != source_files):
         raise UpgradeBlocked("Исходные файлы изменились перед выдачей разрешения.")
     with _regular_file(receipt) as stream:
         if _stamp(os.fstat(stream.fileno())) != receipt_stamp or stream.read(len(encoded) + 1) != encoded:
@@ -293,11 +318,12 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
         if _stamp(os.fstat(stream.fileno())) != fence_stamp or stream.read(len(encoded) + 1) != encoded:
             raise UpgradeBlocked("Маркер обновления изменён.")
 
-    return UpgradeSnapshot(identifier, snapshot, receipt, SOURCE_REVISION, target_revision, manifest_sha)
+    return UpgradeSnapshot(identifier, snapshot, receipt, source_revision, target_revision, manifest_sha)
 
 
 def run_pre_upgrade(paths: StoragePaths, *, server_dir: Path, cwd: Path, env: Mapping[str, str],
-                    target_revision: str, apply: Callable[[UpgradeSnapshot], None]) -> UpgradeSnapshot:
+                    target_revision: str, apply: Callable[[UpgradeSnapshot], None],
+                    source_revision: str = SOURCE_REVISION, expected_fence: dict | None = None) -> UpgradeSnapshot:
     """Run a synchronous, trusted writer under locks iff this attempt passes.
 
     Call while the server is stopped. The durable fence remains after the
@@ -305,6 +331,11 @@ def run_pre_upgrade(paths: StoragePaths, *, server_dir: Path, cwd: Path, env: Ma
     """
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", target_revision) or target_revision == SOURCE_REVISION:
         raise UpgradeBlocked("Целевая ревизия должна быть задана отдельно от исходной.")
+    if source_revision not in (SOURCE_REVISION, INITIAL_REVISION) or (
+            source_revision == INITIAL_REVISION and target_revision != CURRENT_REVISION):
+        raise UpgradeBlocked("Неподдерживаемый переход версий.")
+    if expected_fence is not None and source_revision != INITIAL_REVISION:
+        raise UpgradeBlocked("Существующий fence разрешён только проверенному переходу Beta.")
     if paths.data_home is None or paths.database_url.get_backend_name() != "sqlite":
         raise UpgradeBlocked("Gate поддерживает только существующую SQLite в едином DataHome.")
     home = Path(paths.data_home)
@@ -319,7 +350,8 @@ def run_pre_upgrade(paths: StoragePaths, *, server_dir: Path, cwd: Path, env: Ma
                 raise UpgradeBlocked("DataHome для обновления отсутствует.")
             if sys.platform != "win32" or windows_upgrade_allowed():
                 _require_owned_directory(home)
-            snapshot = _prepare(paths, home, server_dir, cwd, env, target_revision)
+            snapshot = _prepare(paths, home, server_dir, cwd, env, target_revision,
+                                source_revision=source_revision, expected_fence=expected_fence)
         except UpgradeBlocked:
             raise
         except (StorageError, BackupError, OSError, sqlite3.Error, ValueError) as exc:
