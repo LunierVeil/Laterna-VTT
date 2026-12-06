@@ -13,6 +13,7 @@ QUEUE_FRAMES = 64
 QUEUE_BYTES = 8 * 1024 * 1024
 DRAIN_SECONDS = 2
 READY_SECONDS = .05  # Concurrent pre-mutation grace for already authorized I/O.
+BOOTSTRAP_RECAPTURES = 2  # Read-only refreshes, never a gameplay command retry.
 
 
 @dataclass
@@ -40,6 +41,8 @@ class Delivery:
         self.close_code = None
         self.notice = False
         self.refusal_notice = False
+        self.refusal_code = 1013
+        self.bootstrap_recaptures = 0
         self.external_close = False
         self.queued_tokens = None
         self.queued_visuals = None
@@ -88,6 +91,51 @@ class Delivery:
         self.wake.set()
         return receipt
 
+    def rebase_bootstrap(self, message, packet=None):
+        """Replace only an unsent initial snapshot under lifecycle admission.
+
+        The fresh snapshot covers earlier scene seq and its chat IDs. Other
+        campaign data (notably unlinked character DTOs) is still delivered FIFO.
+        No receipt for a discarded frame may claim physical delivery.
+        """
+        if self.retired or not self.initializing or self.sending is not None:
+            return False
+        seq = message['seq']
+        chat = {m['id'] for m in message['scene']['messages']}
+        for queued in list(self.queue):
+            value = queued.message
+            kind = value.get('type')
+            covered = (kind in {'event', 'snapshot'} and value.get('seq', seq + 1) <= seq
+                       or kind == 'chat' and value.get('message', {}).get('id') in chat
+                       or kind in {'campaign', 'tokens_refresh', 'token_preview', 'ping'})
+            if not queued.bootstrap and covered:
+                self.queue.remove(queued)
+                self.bytes -= queued.size
+                if not queued.receipt.done():
+                    queued.receipt.set_result(False)
+        if packet is not None:
+            size = len(json.dumps(message, ensure_ascii=False, separators=(',', ':')).encode())
+            total = self.bytes - packet.size + size
+            if self.queue and total > QUEUE_BYTES:
+                self.fail()
+                return False
+            packet.message = deepcopy(message)
+            self.bytes = total
+            packet.size = size
+        self.queued_tokens = frozenset(t['id'] for t in message['scene']['tokens'])
+        self.queued_visuals = message['scene'].get('visuals')
+        return True
+
+    def rebase_campaign(self):
+        # Fresh initial campaign absorbs earlier metadata. Replaying that
+        # provisional prefix after it could move navigation backwards.
+        for packet in list(self.queue):
+            if not packet.bootstrap and packet.message.get('type') == 'campaign':
+                self.queue.remove(packet)
+                self.bytes -= packet.size
+                if not packet.receipt.done():
+                    packet.receipt.set_result(False)
+
     async def run(self):
         from .campaign_lifecycle import operation
         try:
@@ -112,7 +160,7 @@ class Delivery:
                                 packet.receipt.set_result(True)
                                 continue
                             if not allowed:
-                                self.fail(4401 if self.refusal_notice else 1013, notice=self.refusal_notice)
+                                self.fail(self.refusal_code, notice=self.refusal_notice)
                                 break
                             # Disconnect/leave is synchronous and can occur
                             # while a freshness DB read yields to the event loop.
@@ -168,7 +216,11 @@ class Delivery:
             self.hub.leave(self.scene_id, self.ws)
             # finish()/barrier() must prove actual-send completion before a
             # commit. Keep ownership in the hub if cancellation is resisted.
-            if self.sending is None or self.sending.done():
+            # During bootstrap the handler awaits the failed receipt and owns
+            # the terminal close. Keep its metadata until finish() reaps us;
+            # cancelling a writer mid-ASGI close can otherwise mark it closed
+            # before the close frame reaches the peer.
+            if (self.sending is None or self.sending.done()) and not (self.initializing and not self.external_close):
                 try:
                     if not self.external_close:
                         if self.hub.on_retire is not None and not asyncio.current_task().cancelling():

@@ -534,12 +534,11 @@ def test_initial_snapshot_keeps_capture_witness_across_later_hide(worlds, monkey
                     release.set()
             client.portal.call(hide)
             message = player.receive_json()
-            assert message['type'] == 'campaign', 'fresh navigation, never an old snapshot signed by a new stamp'
+            assert message['type'] == 'snapshot' and message['seq'] == 18
+            assert message['scene']['seq'] != captured[0]['seq'], 'recapture, never sign the old DTO with a new stamp'
             assert 'token-a' not in json.dumps(message)
-            from starlette.websockets import WebSocketDisconnect
-            with pytest.raises(WebSocketDisconnect) as closed:
-                player.receive_json()
-            assert closed.value.code == 4000
+            assert player.receive_json()['type'] == 'campaign'
+            assert player.receive_json()['type'] == 'presence'
 
 
 def test_preview_expiry_and_resume_cannot_revive_old_stream_incarnation(worlds, monkeypatch):

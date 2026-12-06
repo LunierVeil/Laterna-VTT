@@ -223,7 +223,11 @@ Frontend harness удерживает несвязанный catalog I/O в ст
 новые catalog-сценарии задают ответы явно. B06 усилен, testcase identity и
 Chromium inventory не изменены.
 
-## 5. Проверки кандидата
+## 5. Проверки исходного кандидата
+
+Этот раздел относится к reviewed HEAD `cc4a443eff0eb5442fe749f3870558f09c0c7f68`.
+Его Windows failure и последующее исправление описаны в разделе 6; прежние
+зелёные результаты не подменяют проверку нового HEAD.
 
 Точные HEAD/base, PR и CI run IDs фиксируются в PR body. Полный backend:
 1245 passed, 2 skipped, включая 46 новых PB-11 cases; frontend: 154 tests
@@ -289,3 +293,119 @@ Source export исключает локальные приватные инст�
 Один связанный Draft PR создаётся после реализации и необходимых локальных
 проверок. До независимой приёмки Issue #52 остаётся OPEN, PB-11 не получает DONE,
 merge и следующие PB не выполняются. Polling CI не используется.
+
+## 6. Independent review remediation F01–F02
+
+Исправление остаётся в [Draft PR #111](https://github.com/LunierVeil/Laterna-VTT/pull/111).
+Issue #52 остаётся OPEN; новая независимая приёмка обязательна. Ниже описана
+реализация remediation, а не заявление о закрытии замечаний reviewer.
+
+### Windows evidence и воспроизведение
+
+[Windows candidate 47670946883](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47670946883),
+job `146150949016`: portable ZIP собран; packaged smoke падает в исходном
+`server/smoke_test.py:253`, `token.add` combat sequence, с close 4000.
+Прочитаны полный job log и оба серверных лога artifact
+`windows-smoke-diagnostics` (`15997031730`, 973 bytes, SHA-256
+`c4c545543d1331072df70ae56cd097b8aeea071e24d572fc539a5120416bdad9`).
+Сцена: `147c70f4-c9d8-45f6-b2e2-23002560e851`; campaign
+`98964355-a7a6-4d32-9c7a-216126d4fd5e`, generation 0. Последние подключения:
+GM `127.0.0.1:65207`, player `127.0.0.1:65210`. Логи не содержат cmd_id
+упавшей итерации: исторические `b1` и `b2` различить по ним нельзя.
+
+F02 подтверждён на неизменённом reviewed runtime в legacy и experimental:
+после capture игрока настоящий GM выполняет `b1: token.add`; principal,
+campaign/generation и доступ к сцене игрока сохраняются. Старый witness
+отклоняется, но `send_initial` ошибочно выбирает campaign redirect + 4000.
+Raw sequence с немедленным `b2: token.add` воспроизводит тот же отказ, что
+Windows call site. Это доказательство механизма и воспроизведения smoke
+sequence; оно не восстанавливает отсутствующий cmd_id исторического run.
+Инфраструктурный flake не заявляется. Исходный smoke не изменён.
+
+### Freshness и порядок bootstrap
+
+- Устаревший **ещё не отправленный initial snapshot** допускает не более двух
+  read-only recaptures на transport суммарно для capture→enqueue и writer
+  guard. Principal, session, campaign/generation и scene membership проверяются
+  заново под существующим lifecycle admission. Новый snapshot создаётся целиком
+  с новым witness; старый DTO не подписывается свежим stamp.
+- Capture/rebase/enqueue либо writer replacement выполняются под admission;
+  scene lock и coherent read охватывают подготовку. Physical send остаётся вне
+  общего lock. После guard сохраняется retirement/registry fence и прежний
+  mutation delivery barrier. Ни одна gameplay mutation не повторяется.
+- Fresh snapshot поглощает provisional scene events/snapshots только с
+  `seq <= snapshot.seq`; chat поглощается только по IDs, действительно вошедшим
+  в snapshot. Остальные chat остаются FIFO. История snapshot сохраняет прежнее
+  окно 100 сообщений; DB history и queue budgets не меняются. Удалённый frame
+  получает receipt=false, поскольку физически он не доставлен.
+- Покрытые campaign metadata, token refresh и ephemeral preview/ping не
+  воспроизводятся поверх свежей проекции. `character`, `character_deleted` и
+  `reply` не удаляются: unlinked sheets отсутствуют в scene snapshot и сохраняют
+  отдельный fresh owner guard. Projection caches actual delivery обновляются
+  только после успешной отправки; queued projection пересчитывается отдельно.
+- Initial campaign строится заново после snapshot delivery под admission и
+  поглощает предыдущие provisional campaign metadata. Порядок остаётся
+  snapshot → initial campaign → live FIFO; initializing не создаёт presence
+  и не принимает команды до join.
+
+| Причина отказа | Безопасный исход |
+| --- | --- |
+| Session/principal утрачен | auth_required + 4401 |
+| Campaign/generation изменились | auth_required + 4409 либо уже выполненный select/kick close; старый transport не оживает |
+| Доступ к сцене утрачен | До enqueue — свежий campaign redirect + 4000; writer guard — 1013 read-only reconnect, без старого snapshot |
+| Только witness устарел, права сохранены | Bounded recapture; при исчерпании — 1013, без auth_required и ложного scene redirect |
+| Transport retired/удалён из hub | Сохранённый transport reference и registry identity запрещают raw-send fallback и повторный enqueue |
+| Admission/operation/bootstrap deadline | Существующий fail-closed deadline path; бюджеты не увеличены |
+
+Короткие bootstrap SQL reads завершают cursor под AnyIO cancellation shield;
+закрытие DB session остаётся owned/shielded. Network и bounded LOS CPU не
+включаются в этот shield. Initializing writer при отказе оставляет terminal
+metadata до `scene_socket.finally`: handler reap-ит writer и единолично завершает
+bounded terminal close. Иначе отмена writer могла пометить ASGI socket закрытым
+до фактической доставки close frame. Новых detached tasks или registry нет.
+
+### RED → GREEN и security assertions
+
+Новые regressions: [test_pb11_bootstrap.py](../server/tests/test_pb11_bootstrap.py),
+34 cases, оба режима, временные DB, действительные sessions, production
+dispatcher/hub и `asyncio.Event` barriers; произвольных sleep нет.
+
+| Требование | Проверка |
+| --- | --- |
+| R01 capture→enqueue | Same-scene mutation: свежий snapshot, seq 18, immediate b2 проходит с seq 19; b1 event не применяется повторно |
+| R02 enqueue→writer guard | Та же mutation после enqueue, до получения writer admission; fresh recapture вместо отказа |
+| R03 hide/geometry | Старые тесты capture-witness и закрытия двери сохранены: hidden token/DTO отсутствуют. Изменён только успешный исход на целиком пересозданный snapshot вместо ложного campaign redirect |
+| R04 chat вне seq | Два committed chat до recapture входят в snapshot ровно по одному разу; chat после recapture приходит после initial campaign, без потери/дубликатов |
+| R05 switch/revoke | A→B, A→B→A, logout, revoke и retirement на capture/writer границах; нет snapshot/event/private DTO, revival и ghost presence |
+| R06 raw combat smoke | Два WS, immediate b1/b2, combat add/set/roll/next/end и private guards; оба transport остаются рабочими |
+| Bound/cleanup | Две реальные mutations при test cap=1: 1013, writer/task/bytes очищены, DB seq подтверждён, cookie действительна, новое подключение успешно |
+| Campaign ordering | Два rename до initial campaign: отправляется только актуальная metadata, без возврата к прежнему имени |
+
+На isolated reviewed source capture regressions дали два явных RED с
+`close=4000`; raw combat — ещё два RED с WebSocketDisconnect. Writer-boundary
+probe дал два RED: за прежний send budget 5 s не было ни свежего snapshot,
+ни terminal frame; его teardown дополнительно выявил два cancellation errors.
+Это промежуточное evidence сохранено, а не выдано за чистый successful run.
+После исправления все 34 новых cases GREEN, включая terminal frame/cleanup.
+Существующие security assertions не удалялись. Internal bounded self-check
+не заменяет независимое production review.
+
+### Проверки и границы
+
+Полный backend: **1279 passed, 2 skipped**; frontend: **154 passed**;
+typecheck/build PASS; service checks **52 PASS**; SRD contract **1 PASS**.
+Целевые context/session/catalog/socket: **47 PASS**. Chromium inventory:
+**39/39 PASS**, включая полный неизменённый `smoke_test.py`; HTTP UUID:
+**8/8 PASS** отдельной группой. Source export: **412 файлов**, SHA-256/Git modes совпадают,
+приватные инструкции отсутствуют; независимый публичный checkout: **52 PASS**.
+Markdown: **671** local links в рабочей копии, **535** в source export; diff check
+PASS. Полный HEAD и новые CI run IDs фиксируются в PR body.
+Старый Windows failure не
+считается исправленным только на основании локального GREEN: необходим новый
+Windows candidate `publish=false` с исходным полным packaged smoke.
+
+PB-10 T01–T36 и D01–D10 сохраняются с ранее разрешённым только WS уточнением
+D05. В remediation нет storage/schema/migration, backup/restore, activation,
+durability, dependency, packaging workflow или CI gate изменений. Вывод §7.2
+остаётся прежним: историческая power-loss qualification не повторяется;
+проверяется новый Windows package точного HEAD. Polling CI не используется.

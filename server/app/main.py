@@ -287,6 +287,61 @@ def preview_current(scene_id, message):
     return True
 
 
+async def initial_access(scene_id, actor):
+    """Separate scope/principal/scene loss from a stale projection witness."""
+    async with projection_session() as db:
+        with anyio.CancelScope(shield=True):
+            if await active_pair(db) != (actor.campaign_id, actor.generation):
+                return 'context'
+            subject = await recipient(db, actor.session)
+            if subject is None or not same_principal(subject[0], actor):
+                return 'auth'
+            subject = await recipient(db, actor.session, scene_id=scene_id)
+            return 'current' if subject is not None and same_principal(subject[0], actor) else 'scene'
+
+
+async def capture_initial(db, scene_id, actor):
+    """One coherent read, including provenance, chat and the current projection."""
+    if config.EXPERIMENTAL_VISIBILITY:
+        snap = await scene_snapshot(db, scene_id, actor)  # Own shielded reads; bounded CPU stays cancellable.
+    else:
+        with anyio.CancelScope(shield=True):
+            snap = await scene_snapshot(db, scene_id, actor)
+    if snap is None:
+        return None
+    if not getattr(snap, 'los_stamp', None):
+        with anyio.CancelScope(shield=True):
+            frame = await capture_scene(db, scene_id, actor.id)
+        if frame is None:
+            return None
+        snap = Witnessed(snap, frame.stamp)
+    snap.visual_stamp = visual_lighting.stamp(scene_id)
+    you = {'id': actor.id, 'name': actor.name, 'is_gm': actor.is_gm}
+    if actor.is_gm:
+        you['public_url'] = PUBLIC_URL
+    return protocol.snapshot(snap['seq'], snap, you)
+
+
+async def refresh_initial(delivery, packet=None):
+    from .ws_delivery import BOOTSTRAP_RECAPTURES
+    if (delivery is None or delivery.retired or not delivery.initializing
+            or delivery.bootstrap_recaptures >= BOOTSTRAP_RECAPTURES):
+        return None
+    delivery.bootstrap_recaptures += 1
+    async with scene_lock(delivery.scene_id):
+        async with projection_session() as db:
+            with anyio.CancelScope(shield=True):
+                await read_snapshot(db)
+                subject = await recipient(db, delivery.actor.session, scene_id=delivery.scene_id)
+            if subject is None or not same_principal(subject[0], delivery.actor):
+                return None
+            message = await capture_initial(db, delivery.scene_id, delivery.actor)
+        if message is None:
+            return None
+        message = hub.bound_message(message, delivery.actor)
+        return message if delivery.rebase_bootstrap(message, packet) else None
+
+
 async def delivery_current(delivery, packet):
     message = packet.message
     if not preview_current(delivery.scene_id, message):
@@ -294,8 +349,18 @@ async def delivery_current(delivery, packet):
     allowed = await recipient_current(delivery.scene_id, delivery.actor, message,
                                       require_scene=delivery.initializing and packet.scene_bound)
     if not allowed:
+        if delivery.initializing and packet.scene_bound:
+            access = await initial_access(delivery.scene_id, delivery.actor)
+            if access == 'current' and packet.bootstrap and message.get('type') == 'snapshot':
+                # No send has started; recapture and cut the covered provisional
+                # prefix atomically under this writer's existing admission.
+                return await refresh_initial(delivery, packet) is not None
+            delivery.refusal_notice = access in {'auth', 'context'}
+            delivery.refusal_code = {'auth': 4401, 'context': 4409}.get(access, 1013)
+            return False
         # Stale projection needs resync, not a fictitious password/session error.
         delivery.refusal_notice = not await recipient_current(delivery.scene_id, delivery.actor, {'type': 'presence'})
+        delivery.refusal_code = 4401 if delivery.refusal_notice else 1013
     if not preview_current(delivery.scene_id, message):
         return None
     return allowed
@@ -314,7 +379,7 @@ hub.delivery_guard = delivery_current
 hub.on_retire = delivery_retired
 
 
-async def send_initial(websocket: WebSocket, scene_id: str, actor: Actor, message: dict, *, scene_bound: bool = True) -> bool:
+async def send_initial(websocket: WebSocket, scene_id: str, actor: Actor, message: dict, *, scene_bound: bool = True, transport=None) -> bool:
     """Unjoined sockets need the same fresh check as registered hub recipients.
 
     Initial campaign follows its scene snapshot, so it cannot use the normal
@@ -325,21 +390,39 @@ async def send_initial(websocket: WebSocket, scene_id: str, actor: Actor, messag
     redirect = None
     receipt = None
     async with operation():
+        delivery = transport if transport is not None else hub._deliveries.get(websocket)
+        if delivery is not None and (delivery.retired or hub._deliveries.get(websocket) is not delivery):
+            return False
         valid = await recipient_current(scene_id, actor, message, require_scene=scene_bound)
+        access = 'current' if valid else await initial_access(scene_id, actor)
+        if not valid and access == 'current' and message.get('type') == 'snapshot':
+            message = await refresh_initial(delivery)
+            valid = message is not None
         if valid:
+            if message.get('type') == 'campaign':
+                # The captured view may predate the snapshot's physical send.
+                async with projection_session() as db:
+                    with anyio.CancelScope(shield=True):
+                        message = await campaign_view(db, await get_campaign(db), actor)
+                if delivery is not None and scene_bound:
+                    delivery.rebase_campaign()
+            if delivery is not None and (delivery.retired or hub._deliveries.get(websocket) is not delivery):
+                return False
             accepted = await hub.send(websocket, message, actor=actor, scene_bound=scene_bound)
             delivery = hub._deliveries.get(websocket)
             receipt = delivery.last_receipt if delivery is not None and accepted else None
-        elif scene_bound:
+        elif scene_bound and access == 'scene':
             async with projection_session() as db:
-                subject = await recipient(db, actor.session)
-                if subject and (subject[0].id, subject[0].is_gm) == (actor.id, actor.is_gm):
-                    redirect = await campaign_view(db, await get_campaign(db), actor)
+                with anyio.CancelScope(shield=True):
+                    subject = await recipient(db, actor.session)
+                    if subject and same_principal(subject[0], actor):
+                        redirect = await campaign_view(db, await get_campaign(db), actor)
         if not valid and redirect is None:
-            await hub.send(websocket, {"type": "auth_required"})
-            await hub.close(websocket, code=4401)
+            if access in {'auth', 'context'}:
+                await hub.send(websocket, {"type": "auth_required"})
+            await hub.close(websocket, code={'auth': 4401, 'context': 4409}.get(access, 1013))
     if not valid:
-        if redirect is not None and await send_initial(websocket, scene_id, actor, redirect, scene_bound=False):
+        if redirect is not None and await send_initial(websocket, scene_id, actor, redirect, scene_bound=False, transport=delivery):
             await hub.close(websocket, code=4000)
         return False
     # Waiting for a writer must never retain lifecycle or scene admission.
@@ -876,8 +959,9 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
             while True:
                 async with operation():
                     async with projection_session() as db:
-                        actor = await session_actor(db, websocket.cookies)
-                        pair = await active_pair(db)
+                        with anyio.CancelScope(shield=True):
+                            actor = await session_actor(db, websocket.cookies)
+                            pair = await active_pair(db)
                         expected = (websocket.query_params.get("campaign_id"), websocket.query_params.get("generation"))
                         if actor is None:
                             await hub.send(websocket, {"type": "auth_required"})
@@ -889,30 +973,21 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
                             return
                     async with scene_lock(scene_id):
                         async with projection_session() as db:
-                            await read_snapshot(db)
-                            campaign = await get_campaign(db)
-                            view = await campaign_view(db, campaign, actor)
-                            snap = await scene_snapshot(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
-                            if snap is not None:
-                                if not getattr(snap, 'los_stamp', None):
-                                    frame = await capture_scene(db, scene_id, actor.id)
-                                    snap = Witnessed(snap, frame.stamp) if frame is not None else None
-                                if snap is not None:
-                                    snap.visual_stamp = visual_lighting.stamp(scene_id)
+                            with anyio.CancelScope(shield=True):
+                                await read_snapshot(db)
+                                campaign = await get_campaign(db)
+                                view = await campaign_view(db, campaign, actor)
+                            snapshot = await capture_initial(db, scene_id, actor) if can_see(actor, campaign, scene_id) else None
                         delivery = hub._deliveries.get(websocket)
                         if delivery is None:
                             delivery = hub.prepare(scene_id, websocket, actor)
-                if snap is None:
-                    if await send_initial(websocket, scene_id, actor, view, scene_bound=False):
+                if snapshot is None:
+                    if await send_initial(websocket, scene_id, actor, view, scene_bound=False, transport=delivery):
                         await hub.close(websocket, code=4000)
                     return
-                you = {"id": actor.id, "name": actor.name, "is_gm": actor.is_gm}
-                if actor.is_gm:
-                    you["public_url"] = PUBLIC_URL
-                snapshot = protocol.snapshot(snap["seq"], snap, you)
-                if not await send_initial(websocket, scene_id, actor, snapshot):
+                if not await send_initial(websocket, scene_id, actor, snapshot, transport=delivery):
                     return
-                if not await send_initial(websocket, scene_id, actor, view):
+                if not await send_initial(websocket, scene_id, actor, view, transport=delivery):
                     return
                 async with operation():
                     async with scene_lock(scene_id):
