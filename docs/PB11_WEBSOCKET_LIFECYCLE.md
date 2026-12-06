@@ -409,3 +409,67 @@ D05. В remediation нет storage/schema/migration, backup/restore, activation,
 durability, dependency, packaging workflow или CI gate изменений. Вывод §7.2
 остаётся прежним: историческая power-loss qualification не повторяется;
 проверяется новый Windows package точного HEAD. Polling CI не используется.
+
+## 7. Post-merge qualification recovery
+
+PB-11 был объединён через [PR #111](https://github.com/LunierVeil/Laterna-VTT/pull/111)
+в master `af2e735c88b5690805c222627faa90b5f82d9737`. Его дерево совпадает с
+принятым test merge. Pre-merge Full CI 47677148847 и Windows candidate
+47675468181 успешны; это не подменяет post-merge квалификацию.
+
+[Post-merge Full CI 47680711603](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47680711603)
+завершился FAILURE. [Backend job 146180888054](https://github.com/LunierVeil/Laterna-VTT/actions/runs/47680711603/job/146180888054):
+1278 passed, 1 failed, 2 skipped. Единственный отказ:
+`test_retired_real_socket_cannot_mutate_after_failed_select[legacy-character.create-payload1-cancelled]`,
+ожидание `entered.wait()` на прежней строке 124, TimeoutError.
+Изучены полный job log и `backend-diagnostics` artifact `16000847996`
+(26142 bytes; заявленный GitHub SHA-256
+`3ecf7648e10df7a2d54f5797fc324904e3770cbeb74569db9c798ba57696104b`),
+включая failure в backend.xml. Исторический CI не сохранял response/task state
+и фазу до close; конкретное место расходования бюджета из него не восстановить.
+
+### Причина и контролируемое воспроизведение
+
+F03-тест сокращал весь select до 150 ms также для варианта внешней отмены.
+Этот deadline начинался до HTTP authorization, DB-prefetch, retirement,
+delivery barrier, transient cleanup и writer reaping. Он мог штатно завершить
+запрос раньше `hung_close`, тогда событие `entered` никогда не устанавливалось,
+а observation timeout 2 s выдавал вторичную ошибку.
+
+На неизменённом runtime master обычный прогон дал 10/10, соседний параллельный
+набор с четырьмя workers — 75/75. Это не доказательство отсутствия гонки.
+Контролируемый probe удержал настоящий prefetch на asyncio.Event, не добавляя
+sleep: реальный сокращённый select deadline завершил ASGI request с 409;
+оба зарегистрированных авторизованных сокета сохранились, close не был достигнут.
+После этого исходный тест воспроизвёл тот же TimeoutError в legacy и experimental
+(2 RED). Таким образом доказан ложный отказ теста на корректном early-expiry
+пути. Infrastructure flake и нарушение production retirement fence не заявляются;
+нагрузка и точная фаза исходного CI остаются неизвестны.
+
+### Изменение только тестовой синхронизации
+
+- В F03 scenario сохранён original production operation с общим select budget
+  10 s. Observation timeout 2 s и individual close timeout 2 s не изменены.
+- Внутри original operation используется test-owned `asyncio.timeout(None)`;
+  до наблюдаемого входа в зависший close он не активен. Для deadline-варианта
+  после `entered` вызывается `reschedule(loop.time())`: expiry распространяется
+  через close и обрабатывается прежним production TimeoutError → 409 path.
+- Cancelled-вариант отменяет реальную ASGI task после того же barrier;
+  дополнительный assertion подтверждает, что это внешняя отмена, не expiry.
+- Все прежние DB/seq, ACL, retirement, transient cleanup, session и fresh
+  connection assertions сохранены. Новый regression отдельно проверяет реальный
+  early deadline до retirement: 409, отсутствие close, сохранённые registration,
+  active pointer/generation, DB, pending grants и действительная сессия.
+- Числовой select budget и реальный global expiry остаются в неизменённых
+  `test_campaign_lifecycle.py` tests. F03 scenario проверяет отказ именно после
+  retirement, а не скорость подготовки окружения.
+
+Финальные проверки: retirement suite serial — **12/12 PASS**; вместе с неизменёнными
+lifecycle/delivery tests, `-n 4 --dist load` — **77/77 PASS**, оба visibility modes.
+Markdown links и `git diff --check` PASS. Точный recovery HEAD и новые CI runs
+фиксируются в Draft PR.
+Runtime, workflows, dependencies, timeouts production и критерии приёмки не меняются.
+Поэтому принятые frontend/build/Chromium/Windows/storage проверки локально повторно
+не запускаются. Новый Fast CI относится к recovery HEAD; завершение PB-11 требует
+независимого review recovery и последующей успешной квалификации master.
+Issue #52 остаётся OPEN, Roadmap не получает DONE. PB-20 не начинается.
