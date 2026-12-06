@@ -12,7 +12,7 @@ import shutil
 import subprocess
 
 DENIED_PARTS = {'.git', '.venv', 'venv', 'node_modules', 'dist', '__pycache__', '.pytest_cache',
-                '.cache', '.laterna-owner', '.aws', '.ssh', '.codex', '.agents', 'uploads', 'backup', 'backups', 'data', 'artifacts', 'test-results', 'playwright-report'}
+                '.cache', '.laterna-owner', '.aws', '.ssh', '.codex', '.agents', 'codex_hooks', 'uploads', 'backup', 'backups', 'data', 'artifacts', 'test-results', 'playwright-report'}
 DENIED_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.sql', '.sql.gz', '.dump',
                    '.backup', '.pem', '.key', '.log', '.tmp', '.zip', '.tar.gz', '.pyc', '.pyo')
 SECRETS = [re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}'), re.compile(rb'github_pat_[A-Za-z0-9_]{30,}'),
@@ -25,7 +25,7 @@ def audit(relative, data):
     filename = p.name.lower()
     if any(part.lower() in DENIED_PARTS or part.lower().startswith('.venv-') for part in p.parts):
         raise ValueError(f'Private/generated path: {relative}')
-    if filename in {'claude.md', 'gm_key.txt', '.npmrc', '.netrc', '.pypirc', 'id_rsa', 'id_ed25519'} or filename.endswith(DENIED_SUFFIXES):
+    if filename in {'claude.md', 'agents.md', 'agents.override.md', 'test_codex_hooks.py', 'gm_key.txt', '.npmrc', '.netrc', '.pypirc', 'id_rsa', 'id_ed25519'} or filename.endswith(DENIED_SUFFIXES):
         raise ValueError(f'Private/generated filename: {relative}')
     if filename.startswith('.env') and not filename.endswith('.example'):
         raise ValueError(f'Local environment file: {relative}')

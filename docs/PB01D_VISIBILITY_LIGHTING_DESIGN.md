@@ -24,7 +24,7 @@ D01: точный `PreparedGeometry.point_sight()` — источник геом
 [Full CI master](https://github.com/LunierVeil/Laterna-VTT/actions/runs/42032379047)
 успешен: backend/frontend, 38 Chromium cases и CI required.
 
-Источники: [AGENTS](../AGENTS.md), [ARCHITECTURE](ARCHITECTURE.md),
+Источники: [Технические правила](../CONTRIBUTING.md#контракты-и-безопасность), [ARCHITECTURE](ARCHITECTURE.md),
 [ROADMAP](PUBLIC_ROADMAP.md), [BETA_DECISIONS](BETA_DECISIONS.md),
 [правила PB-01](PB01_VISIBILITY_RULES.md), [реализация PB-01c](PB01C_PREPARED_SCENE_LOS.md).
 LTR-DEC-001–008/G1–G6, окна W3, personal/shared vision и разведка не переутверждаются.

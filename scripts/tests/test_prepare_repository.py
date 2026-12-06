@@ -48,6 +48,31 @@ class SnapshotSafety(unittest.TestCase):
         self.assertFalse((self.dest / 'deleted.py').exists())
         self.assertEqual(len(json.loads(self.dest.with_suffix('.manifest.json').read_text())['files']), 2)
 
+    def test_tracked_agents_abort_before_copy(self):
+        for name in ['AGENTS.md', 'server/AGENTS.md', 'web/AGENTS.md', 'AGENTS.override.md']:
+            with self.subTest(name=name):
+                p = self.source / name; p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('synthetic private instructions')
+                with self.assertRaises(ValueError): self.run_copy([name])
+                self.assertFalse(self.dest.exists())
+                self.assertEqual(p.read_text(), 'synthetic private instructions')
+
+    def test_tracked_hook_tests_abort_before_copy_case_insensitively(self):
+        for name in ['test_codex_hooks.py', 'scripts/tests/test_codex_hooks.py',
+                     'nested/TEST_CODEX_HOOKS.PY', 'nested/TeSt_CoDeX_HoOkS.py']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                self.source = Path(temp) / 'source'
+                self.source.mkdir()
+                self.dest = Path(temp) / 'export'
+                target = self.source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('synthetic private hook test')
+                with self.assertRaises(ValueError):
+                    self.run_copy([name])
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(self.dest.with_suffix('.manifest.json').exists())
+                self.assertEqual(target.read_text(), 'synthetic private hook test')
+
     def test_tracked_database_aborts_before_copy(self):
         (self.source / 'campaign.db').write_text('private data')
         with self.assertRaises(ValueError):
@@ -81,7 +106,7 @@ class SnapshotSafety(unittest.TestCase):
             self.run_copy([])
 
     def test_local_env_and_private_directories_rejected_but_example_allowed(self):
-        for name in ['CLAUDE.md', '.env', '.env.local', '.ENV.local', 'campaign.DB', 'server/UPLOADS/avatar.svg', 'server/uploads/avatar.svg', 'backup/game.json', '.git/config', '.laterna-owner/context.md', '.LATERNA-OWNER/nested/policy.md']:
+        for name in ['CLAUDE.md', '.env', '.env.local', '.ENV.local', 'campaign.DB', 'server/UPLOADS/avatar.svg', 'server/uploads/avatar.svg', 'backup/game.json', '.git/config', '.laterna-owner/context.md', '.LATERNA-OWNER/nested/policy.md', 'scripts/codex_hooks/check_changes.py', 'scripts/CODEX_HOOKS/private.py', 'AGENTS.md', 'server/AGENTS.md', 'web/AGENTS.md', 'nested/agents.md', 'AGENTS.override.md']:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 module.audit(name, b'example')
         module.audit('.env.example', b'PUBLIC_URL=https://table.example')

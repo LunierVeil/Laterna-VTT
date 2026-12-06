@@ -29,11 +29,33 @@ class StructureSafety(unittest.TestCase):
     def test_manifest_works_without_git_and_records_new_doc_paths(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)/'source';root.mkdir();(root/'docs').mkdir()
-            (root/'AGENTS.md').write_text('instructions')
+            (root/'CONTRIBUTING.md').write_text('technical rules')
             (root/'docs/ARCHITECTURE.md').write_text('decisions')
             report=manifest.generate(root,Path(temp)/'manifest.json')
-            self.assertEqual([r['path'] for r in report['files']], ['AGENTS.md','docs/ARCHITECTURE.md'])
+            self.assertEqual([r['path'] for r in report['files']], ['CONTRIBUTING.md','docs/ARCHITECTURE.md'])
             self.assertFalse(report['has_git_directory'])
+
+    def test_manifest_rejects_private_agents_at_any_depth(self):
+        for name in ['AGENTS.md', 'server/AGENTS.md', 'web/AGENTS.md', 'nested/agents.md', 'AGENTS.override.md']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)/'source';root.mkdir();target=root/name
+                target.parent.mkdir(parents=True,exist_ok=True);target.write_text('synthetic private instruction')
+                with self.assertRaises(ValueError):manifest.generate(root,Path(temp)/'manifest.json')
+
+    def test_source_only_manifest_rejects_hook_tests_case_insensitively(self):
+        for name in ['test_codex_hooks.py', 'scripts/tests/test_codex_hooks.py',
+                     'nested/TEST_CODEX_HOOKS.PY', 'nested/TeSt_CoDeX_HoOkS.py']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / 'source'
+                target = root / name
+                target.parent.mkdir(parents=True)
+                target.write_text('synthetic private hook test')
+                report = Path(temp) / 'manifest.json'
+                self.assertFalse((root / '.git').exists())
+                with self.assertRaises(ValueError):
+                    manifest.generate(root, report)
+                self.assertFalse(report.exists())
+                self.assertEqual(target.read_text(), 'synthetic private hook test')
 
     def test_manifest_rejects_claude_and_git_metadata(self):
         with tempfile.TemporaryDirectory() as temp:

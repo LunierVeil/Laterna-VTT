@@ -69,3 +69,11 @@ playwright-report/
 /docs/BETA_BOOK_CONCEPTS.md
 /docs/FSD_AUDIT.md
 /docs/ROADMAP.md
+
+# Optional private owner hook; product builds do not use it
+/scripts/codex_hooks/
+/scripts/tests/test_codex_hooks.py
+
+# Optional local instruction hierarchy at any depth
+AGENTS.md
+AGENTS.override.md

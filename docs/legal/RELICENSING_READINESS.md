@@ -19,7 +19,7 @@
 Отдельных CLA, правил DCO, документов о передаче авторских прав или политики
 названия и логотипа в проверенной истории не обнаружено. Частные или
 внерепозиторные договорённости остаются за пределами проверки.
-[AGENTS.md](../../AGENTS.md) · [GitHub Terms, D.6 о вкладах под лицензией репозитория](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license)
+[Технические правила](../../CONTRIBUTING.md#контракты-и-безопасность) · [GitHub Terms, D.6 о вкладах под лицензией репозитория](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license)
 
 ## Авторство и происхождение
 
