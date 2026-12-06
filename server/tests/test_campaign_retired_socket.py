@@ -3,13 +3,14 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
-from app import campaign_context, campaign_lifecycle as lifecycle, main, media_access, scene_fog, visual_lighting
+from app import campaign_context, campaign_lifecycle as lifecycle, campaign_transport, main, media_access, scene_fog, visual_lighting
 from app.hub import hub
 from .test_campaign_isolation import worlds, game_headers, owner_headers  # noqa: F401
 from .test_campaign_lifecycle import scope_for
@@ -44,7 +45,6 @@ def test_retired_real_socket_cannot_mutate_after_failed_select(worlds, monkeypat
     headers = {**owner, "cookie": f"lanterna_owner={client.cookies['lanterna_owner']}",
                "content-type": "application/json", "x-laterna-campaign-id": "a",
                "x-laterna-campaign-generation": "7"}
-    monkeypatch.setattr(lifecycle, "SELECT_SECONDS", .15)
     monkeypatch.setattr(scene_fog, "_fog_history", {})
     monkeypatch.setattr(visual_lighting, "_settings", {})
     # Isolate transient preview maps while retaining the exact object captured
@@ -119,17 +119,39 @@ def test_retired_real_socket_cannot_mutate_after_failed_select(worlds, monkeypat
                 async def send(message):
                     responses.append(message)
 
+                # This scenario requires retirement AND a physically open peer.
+                # A shortened whole-select budget could expire in authorization,
+                # prefetch or writer cleanup before reaching hung_close. Keep
+                # the production budget; inject expiry at the observed phase.
+                original_operation = campaign_transport.operation
+                deadlines = []
+
+                @asynccontextmanager
+                async def phase_deadline(*, selecting=False):
+                    async with original_operation(selecting=selecting) as admission:
+                        if selecting:
+                            async with asyncio.timeout(None) as deadline:
+                                deadlines.append(deadline)
+                                yield admission
+                        else:
+                            yield admission
+
+                monkeypatch.setattr(campaign_transport, "operation", phase_deadline)
                 task = asyncio.create_task(main.app(
                     scope_for("/api/campaigns/b/select", headers, method="POST"), receive, send))
                 await asyncio.wait_for(entered.wait(), 2)
                 assert not hub.connections()
                 assert not second_closed, "second transport is physically open after retirement"
+                assert len(deadlines) == 1 and deadlines[0].when() is None
                 if cancel:
                     task.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await task
+                    assert not deadlines[0].expired(), "external cancellation must not be replaced by deadline expiry"
                 else:
+                    deadlines[0].reschedule(asyncio.get_running_loop().time())
                     await task
+                    assert deadlines[0].expired()
                     assert next(m["status"] for m in responses if m["type"] == "http.response.start") == 409
                 assert finished.is_set() and task.done() and not lifecycle._hold
                 assert not second_closed
@@ -168,6 +190,69 @@ def test_retired_real_socket_cannot_mutate_after_failed_select(worlds, monkeypat
                 client.portal.call(finish_publication)
             with sqlite3.connect(database) as db:
                 assert db.execute("SELECT name,seq FROM scenes WHERE id='sa'").fetchone() == ("FRESH AUTHORIZED", 18)
+
+
+def test_select_deadline_before_retirement_does_not_require_close_entry(worlds, monkeypatch):
+    """An early real select deadline is valid even if close is never reached."""
+    client, tokens, database = worlds
+    owner = owner_headers(client)
+    binding = game_headers(client, tokens['a'])
+    headers = {**owner, 'cookie': f"lanterna_owner={client.cookies['lanterna_owner']}",
+               'content-type': 'application/json', 'x-laterna-campaign-id': 'a',
+               'x-laterna-campaign-generation': '7'}
+    monkeypatch.setattr(lifecycle, 'SELECT_SECONDS', .15)
+    with client.websocket_connect('/ws/scene/sa?campaign_id=a&generation=7', headers=binding) as ws:
+        for _ in range(3):
+            ws.receive_json()
+
+        async def check():
+            peers = hub.connections()
+            before, pending = dump(database), dict(media_access._pending)
+            original = AsyncSession.scalars
+            reading, finished = asyncio.Event(), asyncio.Event()
+            original_close, close_calls = peers[0][1].close, []
+
+            async def held(db, statement, *args, **kwargs):
+                if str(statement).startswith('SELECT scenes.id') and len(statement.selected_columns) == 1:
+                    reading.set()
+                    try:
+                        await asyncio.Event().wait()  # Real select deadline owns the release.
+                    finally:
+                        finished.set()
+                return await original(db, statement, *args, **kwargs)
+
+            async def tracked_close(**kwargs):
+                close_calls.append(kwargs)
+                await original_close(**kwargs)
+
+            monkeypatch.setattr(AsyncSession, 'scalars', held)
+            monkeypatch.setattr(peers[0][1], 'close', tracked_close)
+            responses = []
+            body_sent = False
+
+            async def receive():
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    return {'type': 'http.request', 'body': b'{}', 'more_body': False}
+                await asyncio.Event().wait()
+
+            async def send(message):
+                responses.append(message)
+
+            await main.app(scope_for('/api/campaigns/b/select', headers, method='POST'), receive, send)
+            assert next(m['status'] for m in responses if m['type'] == 'http.response.start') == 409
+            assert not close_calls, 'prefetch deadline must precede physical close'
+            # Expiry in authorization before prefetch is safe as well. Never
+            # require a later phase to have been entered after an early expiry.
+            assert not reading.is_set() or finished.is_set()
+            assert hub.connections() == peers and not lifecycle._hold
+            assert dump(database) == before and dict(media_access._pending) == pending
+            async with main.projection_session() as db:
+                assert await campaign_context.active_pair(db) == ('a', 7)
+                assert await campaign_context.current(db, peers[0][2], scene_id='sa')
+
+        client.portal.call(check)
 
 
 def test_select_cancelled_during_prefetch_preserves_registered_transport(worlds, monkeypatch):
