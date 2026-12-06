@@ -22,7 +22,9 @@ const character = {id: "c", name: "C", owner_id: "gm", system: "dnd5e", data: {}
 const roll = (id: string) => ({id, author: "GM", author_id: "gm", text: "1d20", kind: "roll", roll: {formula: "1d20", total: 7, terms: []}, created_at: null});
 const scene = (id = "a", messages: any[] = []) => ({id, seq: 1, name: id, grid_size: 70, grid_type: "square", width: 1000, height: 1000, background_url: null, tokens: [], walls: [], combat: null, messages});
 
-function harness(t: any) {
+function harness(t: any, mockCatalog = true) {
+  // Old scenarios hold unrelated catalog I/O pending; explicit catalog cases supply their own responses.
+  if (mockCatalog) t.mock.method(globalThis, "fetch", () => new Promise<Response>(() => {}));
   const original = globalThis.WebSocket, location = Object.getOwnPropertyDescriptor(globalThis, "location");
   const peers: Peer[] = [];
   class Peer {
@@ -144,4 +146,80 @@ test("superseded scene callbacks and old cleanup cannot overwrite a new connecti
   assert.deepEqual(h.animated, []); assert.deepEqual(raw.getState().messages, []);
   a.cleanup(); assert.equal(raw.getState().connected, true);
   assert.equal(b.buffer.current.socket, b.socket); assert.equal(b.buffer.current.scene.id, "b");
+});
+
+async function catalogHarness(t: any) {
+  clearCampaignContext();
+  const pending: {signal: AbortSignal; reply: (body: unknown) => void}[] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => url === "/api/bootstrap"
+    ? Promise.resolve(Response.json({campaign_id: "A", generation: 7, csrf: null}))
+    : new Promise<Response>(resolve => {pending.push({signal: init.signal as AbortSignal, reply: body => resolve(Response.json(body))});}));
+  await bootstrap();
+  bridge.setMe({...gm, campaign_id: "A", generation: 7});
+  t.after(clearCampaignContext);
+  const h = harness(t, false), c = h.connect();
+  c.peer.receive({type: "snapshot", seq: 1, scene: scene(), you: gm, campaign_id: "A", generation: 7});
+  if (pending.length) {
+    pending.at(-1)!.reply([character]);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  bridge.setCharacters([character]); uiActions.openCharacter(character.id);
+  return {...h, c, pending};
+}
+
+for (const deleted of [false, true]) test(`same-epoch reconnect refreshes ${deleted ? "deleted" : "updated"} sheets missed by a cancelled publication`, async t => {
+  const h = await catalogHarness(t), epoch = raw.getState().sessionEpoch;
+  h.c.peer.close();t.mock.timers.tick(1000);h.peers.at(-1)!.onopen();
+  const count = h.pending.length;
+  h.peers.at(-1)!.receive({type:"snapshot",seq:2,scene:scene(),you:gm,campaign_id:"A",generation:7});
+  assert.equal(h.pending.length,count+1,"a reconnect snapshot must refresh its authoritative catalog");
+  h.pending.at(-1)!.reply(deleted ? [] : [{...character,name:"Saved while offline"}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(raw.getState().sessionEpoch,epoch);
+  assert.equal(raw.getState().openCharacterId,deleted ? null : character.id);
+  assert.equal(raw.getState().characters.c?.name,deleted ? undefined : "Saved while offline");
+  const reads=h.pending.length;
+  h.peers.at(-1)!.receive({type:"snapshot",seq:3,scene:scene(),you:gm,campaign_id:"A",generation:7});
+  assert.equal(h.pending.length,reads,"same-transport projection snapshots do not start repeated catalog reads");
+});
+
+test("late previous reconnect catalog and logout responses cannot replace the current catalog", async t=>{
+  const h=await catalogHarness(t);
+  const reconnect=()=>{h.peers.at(-1)!.close();t.mock.timers.tick(1000);h.peers.at(-1)!.onopen();h.peers.at(-1)!.receive({type:"snapshot",seq:2,scene:scene(),you:gm,campaign_id:"A",generation:7});};
+  reconnect();assert.ok(h.pending.length>=1);const old=h.pending.at(-1)!;
+  reconnect();const fresh=h.pending.at(-1)!;
+  assert.notEqual(fresh,old,"each transport needs a new guarded catalog read");
+  fresh.reply([{...character,name:"Fresh"}]);await new Promise(resolve=>setImmediate(resolve));
+  old.reply([{...character,name:"Stale"}]);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(old.signal.aborted,true);assert.equal(raw.getState().characters.c.name,"Fresh");
+  reconnect();const retired=h.pending.at(-1)!;
+  uiActions.endSession();bridge.setMe({id:"player",name:"Player",is_gm:false});
+  retired.reply([character]);await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(raw.getState().characters,{});assert.equal(raw.getState().openCharacterId,null);
+});
+
+test("catalog response cannot roll back a newer live sheet or resurrect its deletion",async t=>{
+  const h=await catalogHarness(t);
+  h.c.peer.close();t.mock.timers.tick(1000);h.peers.at(-1)!.onopen();
+  h.peers.at(-1)!.receive({type:"snapshot",seq:2,scene:scene(),you:gm,campaign_id:"A",generation:7});
+  assert.ok(h.pending.length>=1);const read=h.pending.at(-1)!;
+  h.peers.at(-1)!.receive({type:"character",character:{...character,name:"New live"}});
+  read.reply([character]);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(raw.getState().characters.c.name,"New live");
+  h.peers.at(-1)!.close();t.mock.timers.tick(1000);h.peers.at(-1)!.onopen();
+  h.peers.at(-1)!.receive({type:"snapshot",seq:3,scene:scene(),you:gm,campaign_id:"A",generation:7});
+  const deletion=h.pending.at(-1)!;h.peers.at(-1)!.receive({type:"character_deleted",id:"c"});
+  deletion.reply([character]);await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(raw.getState().characters,{});assert.equal(raw.getState().openCharacterId,null);
+});
+
+test("catalog cannot resurrect an absent→created→deleted sheet while its response was pending",async t=>{
+  const h=await catalogHarness(t);bridge.dropCharacter("c");
+  h.c.peer.close();t.mock.timers.tick(1000);h.peers.at(-1)!.onopen();
+  h.peers.at(-1)!.receive({type:"snapshot",seq:2,scene:scene(),you:gm,campaign_id:"A",generation:7});
+  const read=h.pending.at(-1)!;
+  h.peers.at(-1)!.receive({type:"character",character});
+  h.peers.at(-1)!.receive({type:"character_deleted",id:"c"});
+  read.reply([character]);await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(raw.getState().characters,{},"live tombstone wins even when both reference maps are empty");
 });
