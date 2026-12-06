@@ -57,6 +57,22 @@ class SnapshotSafety(unittest.TestCase):
                 self.assertFalse(self.dest.exists())
                 self.assertEqual(p.read_text(), 'synthetic private instructions')
 
+    def test_tracked_hook_tests_abort_before_copy_case_insensitively(self):
+        for name in ['test_codex_hooks.py', 'scripts/tests/test_codex_hooks.py',
+                     'nested/TEST_CODEX_HOOKS.PY', 'nested/TeSt_CoDeX_HoOkS.py']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                self.source = Path(temp) / 'source'
+                self.source.mkdir()
+                self.dest = Path(temp) / 'export'
+                target = self.source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('synthetic private hook test')
+                with self.assertRaises(ValueError):
+                    self.run_copy([name])
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(self.dest.with_suffix('.manifest.json').exists())
+                self.assertEqual(target.read_text(), 'synthetic private hook test')
+
     def test_tracked_database_aborts_before_copy(self):
         (self.source / 'campaign.db').write_text('private data')
         with self.assertRaises(ValueError):

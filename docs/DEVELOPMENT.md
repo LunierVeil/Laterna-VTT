@@ -161,4 +161,4 @@ pre-upgrade backups, Alembic lifecycle, offline activation и campaign context.
 
 Локальные подсказки/config не входят в product build и не должны попадать в Git,
 source snapshots или release artifacts. Публичные технические правила остаются в
-[AGENTS](../CONTRIBUTING.md#контракты-и-безопасность), [web](DEVELOPMENT.md#frontend) и [server](DEVELOPMENT.md#backend).
+[Технические правила](../CONTRIBUTING.md#контракты-и-безопасность), [web](DEVELOPMENT.md#frontend) и [server](DEVELOPMENT.md#backend).
