@@ -103,6 +103,12 @@ Campaign           active_scene_id
 полномочие. REST/media проверяют ожидаемую пару после lifecycle admission;
 изменяющий HTTP также требует Origin/CSRF. Owner session отделена от игры.
 
+[PB-11 WS lifecycle](PB11_WEBSOCKET_LIFECYCLE.md) отделяет принятие публикации
+от actual delivery: hub владеет ограниченным FIFO и writer каждого transport.
+Fresh authorization выполняется перед выдачей; mutation/revocation barrier
+завершает несовместимую отправку до изменения прав. Overflow/stale projection
+требуют reconnect с новым snapshot, без replay mutation и без отзыва здоровой session.
+
 Один websocket на сцену:
 `/ws/scene/{scene_id}?campaign_id={campaign_id}&generation={generation}`.
 Кто подключился, сервер

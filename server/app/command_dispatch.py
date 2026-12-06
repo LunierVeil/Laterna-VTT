@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from . import config, protocol, visual_lighting
 from .campaign_lookup import get_campaign
 from .campaign_context import current, scene_links_valid
-from .campaign_lifecycle import nested, operation, commit, scene_lock
+from .campaign_lifecycle import nested, operation, commit, scene_lock, publishing
 from .db import SessionLocal
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError
 from .hub import Hub
@@ -53,12 +53,13 @@ def create_command_dispatcher(
                     try:
                         if 'settings' not in command.payload:
                             raise CommandError('укажи настройки света или явный null')
+                        await hub.delivery_barrier()
                         visual_lighting.configure(scene, command.payload.get('settings'))
                     except CommandError as exc:
                         await hub.send(websocket, protocol.error(str(exc), command.id))
                         return
                 await hub.send(websocket, protocol.reply('scene.visuals', {}, command.id))
-                for sid, peer, viewer in hub.connections():
+                for sid, peer, viewer in hub.transports():
                     if sid != scene_id:
                         continue
                     async with projection_session() as db:
@@ -137,6 +138,7 @@ def create_command_dispatcher(
                     seq = scene.seq
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
+                    publishing()
                     await commit(db)
                 except CommandError as exc:
                     await db.rollback()
@@ -182,6 +184,7 @@ def create_command_dispatcher(
                         raise CommandError("изображение недоступно")
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
+                    publishing()
                     await commit(db)
                 except CommandError as exc:
                     await db.rollback()

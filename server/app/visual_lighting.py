@@ -1,12 +1,18 @@
 """PB-03 ephemeral PUBLIC visual sources. Not lighting authorization or persistence."""
 from copy import deepcopy
 from math import isfinite
+import json
 
 from .handlers import CommandError
 
 _settings: dict[str, dict] = {}
 MAX_SCENES = 64
 MAX_SOURCES = 15
+
+
+def stamp(scene_id):
+    """Internal queued-delivery witness; not a DTO or persisted field."""
+    return json.dumps(_settings.get(scene_id), sort_keys=True, separators=(',', ':'))
 
 
 def configure(scene, settings):

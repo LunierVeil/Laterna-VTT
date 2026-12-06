@@ -547,6 +547,12 @@ DB snapshot до/после, seq и отправки получателям, а 
 
 ### 11.1. PB10-R03 — владение lock и bounded admission
 
+Уточнение PB-11, разрешённое владельцем 06.12.2026: только для managed WS
+admission производителя может завершаться после принятия committed publication
+в owned bounded delivery. Actual send, fresh authorization и revocation barrier
+описаны в [PB-11](PB11_WEBSOCKET_LIFECYCLE.md). HTTP body/stream/upload fence
+и прежние бюджеты сохраняются. Ниже зафиксирован исходный контракт PB-10.
+
 Минимальный online fence APPROVED, его реализация ниже DRAFT. Предлагается
 переиспользовать один hub.lock("campaign") как внешний coordinator. Он
 сериализует конечные игровые операции и select в одном worker. Долгоживущий

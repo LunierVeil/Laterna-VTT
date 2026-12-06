@@ -161,7 +161,8 @@ export class SceneSocket {
     this.emit(msg);
   }
 
-  private async resync() {
+  /** Read-only recovery; pending commands are reverted, never replayed. */
+  async resync() {
     this.ws?.close();
   }
 

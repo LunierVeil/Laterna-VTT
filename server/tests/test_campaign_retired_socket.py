@@ -25,6 +25,11 @@ async def finish_publication():
     # admitted operation before tearing down this unrelated test connection.
     async with lifecycle.operation():
         pass
+    # PB-11 producers release admission after accepting the publication. Wait
+    # for this precondition's actual delivery before observing retirement.
+    receipts = [d.last_receipt for d in hub._deliveries.values() if d.last_receipt is not None]
+    if receipts:
+        assert all(await asyncio.gather(*receipts))
 
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["deadline", "cancelled"])
@@ -70,6 +75,7 @@ def test_retired_real_socket_cannot_mutate_after_failed_select(worlds, monkeypat
                     "id": "preview-before-select", "name": "token.preview", "payload": {
                         "id": "token-a", "drag_id": str(uuid4()), "step": 1,
                         "base_seq": 17, "x": 80, "y": 80}}))
+                await finish_publication()
                 assert main.previews.streams and main.previews.latest and main.previews.last
                 scene_fog._fog_history["sa"] = ["synthetic undo"]
                 visual_lighting._settings["sa"] = {"ambient": "full", "sources": []}

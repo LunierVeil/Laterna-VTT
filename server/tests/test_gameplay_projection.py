@@ -179,7 +179,8 @@ def test_initial_publication_rechecks_geometry_after_preparation(client, room, m
         finally:
             client.portal.call(release.set)
         message = player.receive_json()
-        assert message['type'] == 'campaign', 'fresh navigation control, never stale private snapshot'
+        assert message['type'] == 'snapshot', 'fresh recapture, never stale private snapshot'
+        assert room.obscured not in ids(message['scene'])
         assert room.obscured not in json.dumps(message)
         assert len(prepared) == 1
 

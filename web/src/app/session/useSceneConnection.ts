@@ -5,6 +5,7 @@ import type { Message, Scene, UserInfo } from "../../shared/api/protocol";
 import type { SceneStage } from "../../widgets/scene-canvas/lib/stage";
 import { useUi, selectSessionEpoch } from "../../state/public";
 import { projectionActions } from "../../state/bridge";
+import { loadCharacters } from "./useCampaignScene";
 
 type ConnectionOptions = {
   sceneId: string | null;
@@ -51,12 +52,17 @@ export function connectScene({
   if (!current()) return () => {};
   let active = true;
   const isActive = () => active && current() && buffered.current.socket === socket;
+  let catalog: ReturnType<typeof loadCharacters> | undefined;
+  let needsCatalog = true;
 
   // Сокет новый - значит, и сцена, скорее всего, другая: снапшот и
   // выделение от прошлой к ней не относятся.
   buffered.current = { socket, scene: null, events: [] };
   ui.beginScene();
   const offDisconnect = socket.onDisconnect(() => {
+    catalog?.cancel();
+    catalog = undefined;
+    needsCatalog = true;
     if (isActive()) ui.setConnected(false);
   });
 
@@ -77,6 +83,19 @@ export function connectScene({
       buffered.current.scene = msg.scene;
       buffered.current.events = [];
       stageRef.current?.setSnapshot(msg.scene);
+      // Scene snapshots omit the campaign character catalog. Refresh it even
+      // for a same-epoch reconnect after a lost committed publication.
+      if (needsCatalog) {
+        needsCatalog = false;
+        catalog?.cancel();
+        const read = catalog = loadCharacters(isActive);
+        void read.settled.catch(error => {
+          if (isActive() && catalog === read) {
+            console.error("не получил листы после snapshot", error);
+            void socket.resync();
+          }
+        });
+      }
       return;
     }
     if (msg.type === "auth_required") {
@@ -133,10 +152,12 @@ export function connectScene({
       return;
     }
     if (msg.type === "character") {
+      catalog?.changed(msg.character.id);
       ui.putCharacter(msg.character);
       return;
     }
     if (msg.type === "character_deleted") {
+      catalog?.changed(msg.id);
       ui.dropCharacter(msg.id);
       return;
     }
@@ -180,6 +201,8 @@ export function connectScene({
   socket.connect();
   return () => {
     active = false;
+    catalog?.cancel();
+    catalog = undefined;
     off();
     offDisconnect();
     socket.close();
