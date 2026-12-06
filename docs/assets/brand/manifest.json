@@ -1,11 +1,10 @@
 {
-  "figma_file": "K3w1rS1t3ugjZQcpJGoHEY",
+  "source_kind": "owner-approved AI-assisted brand export",
   "export_date": "2026-12-06",
   "owner_publication_permission_date": "2026-12-06",
   "files": [
     {
       "path": "docs/assets/brand/laterna-header.png",
-      "figma_node": "283:534",
       "width": 1600,
       "height": 480,
       "bytes": 70803,
@@ -17,7 +16,6 @@
     },
     {
       "path": "docs/assets/brand/laterna-emblem-micro.png",
-      "figma_node": "280:78",
       "width": 128,
       "height": 128,
       "bytes": 11759,

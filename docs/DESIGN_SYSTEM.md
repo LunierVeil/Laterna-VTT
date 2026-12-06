@@ -15,7 +15,8 @@ Components v0.3 расширяет библиотеку; новые компон
 
 ## Источники и соответствие Figma
 
-Референс: [Figma UI Kit v0.2](https://www.figma.com/design/K3w1rS1t3ugjZQcpJGoHEY).
+Рабочие design references и node-level provenance ведутся в приватном реестре
+владельца; технические контракты и исторические ограничения сохранены ниже.
 В облачной среде Figma недоступна (HTTP 403), поэтому frame/node/style IDs не
 проверены. Палитра и роли шрифтов взяты из спецификации задачи и сверены с текущим
 CSS; они уже совпадали. Геометрия основана на существующих кнопках, полях и диалоге.
@@ -181,12 +182,9 @@ Browser suite design-system добавлена в группу interaction. Ож
 
 ## Components v0.3
 
-Актуальные источники дизайна:
-
-- [UI Components Overview](https://www.figma.com/design/K3w1rS1t3ugjZQcpJGoHEY?node-id=34-2)
-- [Master Components](https://www.figma.com/design/K3w1rS1t3ugjZQcpJGoHEY?node-id=28-2)
-- [React Integration Specification](https://www.figma.com/design/K3w1rS1t3ugjZQcpJGoHEY?node-id=36-2)
-- [Shared UI States](https://www.figma.com/design/K3w1rS1t3ugjZQcpJGoHEY?node-id=34-233)
+Рабочие источники Components v0.3 (overview, master components, React integration
+specification и shared UI states) сохранены в приватном реестре владельца.
+Общий рабочий файл и его внутренние идентификаторы не публикуются.
 
 Figma v0.3 также отвечает HTTP 403 из облачной среды. Исправленные дизайнером
 Tabs/Dialog/Tooltip не удалось визуально сверить. Реализация следует текстовому
