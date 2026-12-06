@@ -21,7 +21,7 @@ from .config import (
 )
 from .db import get_session
 from .hub import Hub
-from .campaign_lifecycle import nested, commit
+from .campaign_lifecycle import nested, commit, publishing
 from .models import User
 from .ratelimit import LoginLimiter
 from .recipient_projection import recipient
@@ -272,6 +272,7 @@ def create_auth_router(*, hub: Hub, publish_campaign, kick_user, kick) -> APIRou
             except auth.AuthError as exc:
                 raise HTTPException(400, str(exc))
             _set_session(response, await auth.create_session(db, user))
+            publishing()
             await commit(db)
             # Сброс пароля: открытые сокеты со старыми сессиями - выгнать.
             # Новый игрок: мастеру - обновлённый список.

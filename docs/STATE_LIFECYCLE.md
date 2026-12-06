@@ -29,7 +29,7 @@ merge 08b требует отдельного разрешения владел�
 | Та же identity в свежем snapshot | Обновить разрешённые серверные проекции | локальный контекст и настройки |
 | Смена сцены | selected, счётчики, chaining, combat старой сцены, scene metadata/presence, connected до snapshot | characters, открытый лист/черновики, campaign context, chat, настройки |
 | Disconnect / retry | connected=false; существующий renderer очищает drag previews | identity, кэши, листы/черновики, настройки; полный reset запрещён |
-| Свежий snapshot после reconnect | Обновить scene/combat/chat, connected=true | локальные черновики; история не является источником анимации |
+| Свежий snapshot после reconnect | Обновить scene/combat/chat, connected=true; перечитать character catalog через scoped REST | локальные черновики и открытый сохранившийся лист; история не является источником анимации |
 | Последовательные одинаковые toast | Истёкший callback не очищает более новое сообщение | прежние длительности: error 2500 ms, notice 8000 ms |
 
 Смена identity означает смену id либо серверной роли. Это защитная граница,
@@ -84,6 +84,13 @@ Backend, payload, БД, игровые правила, CSS, ROADMAP и Beta UX �
    лист, не очищает drafts и не повторяет анимацию истории. App animation помечена
    epoch; buffered Pixi snapshot/events принадлежат конкретному socket и очищаются
    при cleanup. Сам Pixi renderer/lifecycle не изменён.
+   PB-11 дополнительно перечитывает character catalog после первого snapshot
+   каждого transport: snapshot сцены не содержит пропущенные листы. Старое чтение
+   отменяется при disconnect/cleanup; session/campaign epoch и transport lease
+   проверяются после JSON. Live character/deletion IDs, включая ABA create/delete,
+   имеют приоритет над поздним HTTP. Отсутствующий лист закрывается; drafts
+   сохранившегося листа и identity не сбрасываются. Обычные projection snapshots
+   того же transport не создают новые catalog requests.
 7. Error/notice generations живут в замыкании конкретной UI factory, не в wire state.
    Старый таймер сверяет generation и epoch. Повтор одинакового текста получает
    полный новый срок; manual setError/dismissNotice инвалидируют прежние callbacks.

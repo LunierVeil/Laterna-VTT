@@ -9,6 +9,7 @@ from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 
 from .handlers import CommandError
+from .gameplay_visibility import Witnessed
 from .models import Token
 from .recipient_projection import scene_token_visible
 
@@ -28,6 +29,7 @@ class Stream:
     origin_y: float
     updated: float
     readers: set = field(default_factory=set)
+    incarnation: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class DragPreviews:
@@ -53,6 +55,8 @@ class DragPreviews:
         return self.closed.get((ws, drag_id), 0) > self.clock()
 
     async def close(self, stream, final=True):
+        if hasattr(self.hub, 'preview_barrier'):
+            await self.hub.preview_barrier(drag_id=stream.drag_id)
         if self.streams.get(stream.ws) is stream:
             self.streams.pop(stream.ws, None)
         if final:
@@ -80,6 +84,8 @@ class DragPreviews:
 
     async def clear_scene(self, scene_id=None):
         scenes = {scene_id} if scene_id is not None else {sid for sid, _, _ in self.hub.connections()} | {s.scene_id for s in self.streams.values()}
+        if hasattr(self.hub, 'preview_barrier'):
+            await self.hub.preview_barrier(scene_ids=scenes)
         for sid in scenes: self.epoch[sid] += 1
         for stream in list(self.streams.values()):
             if scene_id is None or stream.scene_id == scene_id:
@@ -155,6 +161,10 @@ class DragPreviews:
         message = {"type": "token_preview", "end": False, "id": token.id, "drag_id": drag_id,
                    "step": step, "base_seq": base, "x": stream.x, "y": stream.y,
                    "origin_x": token.x, "origin_y": token.y, "author": actor.name, "ttl_ms": 2000}
+        message = Witnessed(message, None)
+        message.preview_source = id(ws)
+        message.preview_epoch = epoch
+        message.preview_stream = stream.incarnation
         for sid, peer, viewer in self.hub.connections():
             if self.streams.get(ws) is not stream or self._closed(ws, drag_id):
                 return

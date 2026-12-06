@@ -41,7 +41,29 @@ test('B06: portrait edits and mob deletion update both live scenes after automat
   await until(()=>master.evaluate(id=>window.observedStage.tokens.has(id),plain.id),'master token');
   await master.evaluate(id=>window.observedStage.select(id),plain.id);
   assert.equal((await stageToken(master,plain.id)).hpVisible,true);
+  // A scene snapshot alone cannot repair private sheets missed while offline.
+  // Keep the valid session/React sheet host and hold only its reconnect transport.
+  await openSheet(master,c.id);
+  const epoch=await master.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().sessionEpoch);
+  let releaseUpdate;
+  const updateGate=new Promise(resolve=>{releaseUpdate=resolve;});
+  await master.routeWebSocket('**/ws/scene/**',async ws=>{await updateGate;ws.connectToServer();});
+  await master.evaluate(()=>new Promise(resolve=>{const ws=window.sceneSockets.find(s=>s.readyState===1);ws.addEventListener('close',()=>resolve(),{once:true});ws.close();}));
+  await command('character.update',{id:c.id,name:'Saved while disconnected'});
+  assert.notEqual(await master.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.name,c.id),'Saved while disconnected','the private update was genuinely missed');
+  releaseUpdate();
+  await until(()=>master.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.name==='Saved while disconnected',c.id),'same-session catalog refresh after missed update');
+  assert.equal(await master.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().sessionEpoch),epoch);
+  assert.equal(await master.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().openCharacterId),c.id);
+  let releaseDelete;
+  const deleteGate=new Promise(resolve=>{releaseDelete=resolve;});
+  await master.routeWebSocket('**/ws/scene/**',async ws=>{await deleteGate;ws.connectToServer();});
+  await master.evaluate(()=>new Promise(resolve=>{const ws=window.sceneSockets.find(s=>s.readyState===1);ws.addEventListener('close',()=>resolve(),{once:true});ws.close();}));
   await command('character.delete',{id:c.id});
+  assert.ok(await master.evaluate(async id=>Boolean((await import('/src/state/store.ts')).useUi.getState().characters[id]),c.id),'the deletion was genuinely missed before reconnect');
+  releaseDelete();
+  await until(()=>master.evaluate(async id=>{const state=(await import('/src/state/store.ts')).useUi.getState();return !state.characters[id]&&state.openCharacterId===null;},c.id),'same-session catalog refresh removes deleted sheet');
+  assert.equal(await master.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().sessionEpoch),epoch);
   for(const p of [master,observer]) await until(async()=>{const t=await stageToken(p,plain.id);return t&&t.data.character_id===null&&!t.hpVisible;},'detached rendered token');
   assert.equal((await stageToken(observer,own.id)).image,url);
   assert.ok(frames.some(m=>m.type==='snapshot'&&m.scene.tokens.some(t=>t.id===plain.id&&t.character_id===null&&t.hp===null)));

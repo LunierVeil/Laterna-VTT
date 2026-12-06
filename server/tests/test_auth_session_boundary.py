@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
@@ -120,6 +121,10 @@ def test_cookie_logout_and_websocket_reconnect(monkeypatch, experimental):
     async def lifespan(_app):
         async with sqlite_sessions() as sessions:
             # Isolate this test even when pytest shares a worker with other files.
+            assert not main.hub.connections() and not main.hub._deliveries
+            # Like production startup, bind fresh locks to this TestClient loop.
+            # The fixture replaces the production lifespan, including that reset.
+            monkeypatch.setattr(main.hub, '_locks', defaultdict(asyncio.Lock))
             monkeypatch.setattr(persistence, "SessionLocal", sessions)
             monkeypatch.setattr(recipient_projection, "SessionLocal", sessions)
             async with sessions() as db:
