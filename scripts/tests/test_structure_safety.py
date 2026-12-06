@@ -35,6 +35,22 @@ class StructureSafety(unittest.TestCase):
             self.assertEqual([r['path'] for r in report['files']], ['CONTRIBUTING.md','docs/ARCHITECTURE.md'])
             self.assertFalse(report['has_git_directory'])
 
+    def test_source_only_manifest_accepts_exact_brand_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'source'
+            for name in ['laterna-header.png', 'laterna-emblem-micro.png']:
+                relative = Path('docs/assets/brand') / name
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, target)
+            report = manifest.generate(root, Path(temp) / 'manifest.json')
+            self.assertEqual(len(report['files']), 2)
+            self.assertFalse(report['has_git_directory'])
+            target.write_bytes(target.read_bytes() + b'changed')
+            with self.assertRaises(ValueError):
+                manifest.generate(root, Path(temp) / 'changed.json')
+            self.assertFalse((Path(temp) / 'changed.json').exists())
+
     def test_manifest_rejects_private_agents_at_any_depth(self):
         for name in ['AGENTS.md', 'server/AGENTS.md', 'web/AGENTS.md', 'nested/agents.md', 'AGENTS.override.md']:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:

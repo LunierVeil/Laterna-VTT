@@ -1,0 +1,29 @@
+{
+  "source_kind": "owner-approved AI-assisted brand export",
+  "export_date": "2026-12-06",
+  "owner_publication_permission_date": "2026-12-06",
+  "files": [
+    {
+      "path": "docs/assets/brand/laterna-header.png",
+      "width": 1600,
+      "height": 480,
+      "bytes": 70803,
+      "sha256": "ab5367c7d75038f65e78ade76aa55b3648d70498dd09604fa406428420efd59d",
+      "git_mode": "100644",
+      "text_metadata": [
+        "Software=Figma"
+      ]
+    },
+    {
+      "path": "docs/assets/brand/laterna-emblem-micro.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 11759,
+      "sha256": "0b20e597b88ce7672f057b72118fffeafb2c18d28844fe4e9e5897f0a48ae1a5",
+      "git_mode": "100644",
+      "text_metadata": [
+        "Software=Figma"
+      ]
+    }
+  ]
+}

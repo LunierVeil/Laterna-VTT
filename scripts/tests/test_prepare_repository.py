@@ -48,6 +48,29 @@ class SnapshotSafety(unittest.TestCase):
         self.assertFalse((self.dest / 'deleted.py').exists())
         self.assertEqual(len(json.loads(self.dest.with_suffix('.manifest.json').read_text())['files']), 2)
 
+    def test_exact_brand_pngs_export_with_working_source(self):
+        for name in ['laterna-header.png', 'laterna-emblem-micro.png']:
+            relative = 'docs/assets/brand/' + name
+            data = (Path(__file__).parents[2] / relative).read_bytes()
+            target = self.source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        names = ['docs/assets/brand/laterna-header.png', 'docs/assets/brand/laterna-emblem-micro.png']
+        self.run_copy(names)
+        for name in names:
+            self.assertEqual((self.dest / name).read_bytes(), (self.source / name).read_bytes())
+
+    def test_brand_allowlist_rejects_other_paths_changed_bytes_and_private_paths(self):
+        name = 'docs/assets/brand/laterna-header.png'
+        data = (Path(__file__).parents[2] / name).read_bytes()
+        for relative, content in [(name, data + b'changed'), (name, b'replacement text'),
+                                  ('other/image.png', data), (name.upper(), data),
+                                  ('server/uploads/laterna-header.png', data),
+                                  ('unknown.png', b'\x89PNG\r\n\x1a\n\x00'),
+                                  (name, b'ghp_' + b'A' * 36 + b'\x00')]:
+            with self.subTest(path=relative), self.assertRaises(ValueError):
+                module.audit(relative, content)
+
     def test_tracked_agents_abort_before_copy(self):
         for name in ['AGENTS.md', 'server/AGENTS.md', 'web/AGENTS.md', 'AGENTS.override.md']:
             with self.subTest(name=name):

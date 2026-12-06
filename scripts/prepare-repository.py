@@ -15,6 +15,12 @@ DENIED_PARTS = {'.git', '.venv', 'venv', 'node_modules', 'dist', '__pycache__', 
                 '.cache', '.laterna-owner', '.aws', '.ssh', '.codex', '.agents', 'codex_hooks', 'uploads', 'backup', 'backups', 'data', 'artifacts', 'test-results', 'playwright-report'}
 DENIED_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.sql', '.sql.gz', '.dump',
                    '.backup', '.pem', '.key', '.log', '.tmp', '.zip', '.tar.gz', '.pyc', '.pyo')
+# Only reviewed, byte-identical Figma exports may bypass the binary rejection.
+# New/re-exported images require explicit review of both path and SHA-256.
+BRAND_ASSETS = {
+    'docs/assets/brand/laterna-header.png': 'ab5367c7d75038f65e78ade76aa55b3648d70498dd09604fa406428420efd59d',
+    'docs/assets/brand/laterna-emblem-micro.png': '0b20e597b88ce7672f057b72118fffeafb2c18d28844fe4e9e5897f0a48ae1a5',
+}
 SECRETS = [re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}'), re.compile(rb'github_pat_[A-Za-z0-9_]{30,}'),
            re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'),
            re.compile(rb'AKIA[0-9A-Z]{16}')]
@@ -29,7 +35,10 @@ def audit(relative, data):
         raise ValueError(f'Private/generated filename: {relative}')
     if filename.startswith('.env') and not filename.endswith('.example'):
         raise ValueError(f'Local environment file: {relative}')
-    if b'\0' in data:
+    approved_brand = relative in BRAND_ASSETS
+    if approved_brand and hashlib.sha256(data).hexdigest() != BRAND_ASSETS[relative]:
+        raise ValueError(f'Brand asset integrity mismatch: {relative}')
+    if b'\0' in data and not approved_brand:
         raise ValueError(f'Unexpected binary, review explicitly before migration: {relative}')
     if any(pattern.search(data) for pattern in SECRETS):
         # Report filename only, never the credential value.
