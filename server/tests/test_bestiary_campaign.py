@@ -226,3 +226,65 @@ def test_character_copy_rejects_malformed_srd_import_with_command_error(tmp_path
             await engine.dispose()
 
     asyncio.run(check())
+
+
+def test_character_copy_long_names_digit_transitions_and_srd_independence(tmp_path):
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from app.db import Base
+    from app.models import Campaign, Character, User
+    from app.roles import Actor
+    from app import handlers
+
+    # Unit checks for normal names, max length, trailing spaces at cut, and 9->10 / 99->100 transitions.
+    assert handlers._copy_character_name('Goblin', {'Goblin'}) == 'Goblin 2'
+    assert handlers._copy_character_name('Goblin 2', {'Goblin', 'Goblin 2'}) == 'Goblin 3'
+    long_base = 'A' * 200
+    existing = {long_base}
+    generated = []
+    for _ in range(105):
+        candidate = handlers._copy_character_name(long_base, existing)
+        assert len(candidate) <= 200
+        assert candidate not in existing
+        existing.add(candidate)
+        generated.append(candidate)
+    assert generated[0] == f'{"A" * 198} 2'
+    assert generated[7] == f'{"A" * 198} 9'
+    assert generated[8] == f'{"A" * 197} 10'
+    assert generated[97] == f'{"A" * 197} 99'
+    assert generated[98] == f'{"A" * 196} 100'
+    spaced = 'B' * 197 + '  Z'
+    assert handlers._copy_character_name(spaced, {spaced}) == f'{"B" * 197} 2'
+
+    # End-to-end DB check on a 200-char SRD mob copy across 9->10 transition.
+    path = tmp_path / 'copy_names.sqlite'
+
+    async def run_db():
+        engine = create_async_engine(f'sqlite+aiosqlite:///{path}')
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c = Campaign(id='c1', name='C1')
+                actor = Actor('gm1', 'GM', True)
+                db.add_all([c, User(id='gm1', campaign_id='c1', name='GM', is_gm=True, password_hash='synthetic')])
+                await db.flush()
+                _, created = await handlers.character_from_srd(db, c, actor, {'template_id': 'srd51:goblin'})
+                orig = created['character']
+                _, renamed = await handlers.character_update(db, c, actor, {'id': orig['id'], 'name': long_base})
+                assert len(renamed['character']['name']) == 200
+                copies = []
+                for _ in range(10):
+                    _, copied = await handlers.character_copy(db, c, actor, {'id': orig['id']})
+                    copies.append(copied['character'])
+                names = [ch['name'] for ch in copies]
+                assert len(names) == len(set(names)) == 10
+                assert all(len(n) <= 200 for n in names)
+                assert names[0].endswith(' 2') and names[7].endswith(' 9') and names[8].endswith(' 10') and names[9].endswith(' 11')
+                snap_ids = {orig['data']['srd_import']['snapshot']['id'], *(ch['data']['srd_import']['snapshot']['id'] for ch in copies)}
+                assert len(snap_ids) == 11
+                assert len({orig['id'], *(ch['id'] for ch in copies)}) == 11
+                assert all(ch['data']['srd_import']['snapshot']['statblock'] == orig['data']['srd_import']['snapshot']['statblock'] for ch in copies)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run_db())

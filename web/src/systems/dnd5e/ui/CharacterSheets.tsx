@@ -11,9 +11,10 @@ export function Dnd5eSheet(props: CharacterSheetProps) {
 }
 export function MobSheet(props: CharacterSheetProps) {
   const raw = props.character.data.srd_import;
-  const archive = isSrdArchive(raw) ? raw : undefined;
-  return <CharacterSheetView {...props} schema={archive ? srdMob : mob}
-    headerExtra={archive && <SrdArchiveButton archive={archive} />} />;
+  const valid = isSrdArchive(raw);
+  const hasArchive = raw !== undefined && raw !== null;
+  return <CharacterSheetView {...props} schema={valid ? srdMob : mob}
+    headerExtra={hasArchive ? <SrdArchiveButton archive={raw} /> : undefined} />;
 }
 /** Preserve legacy unknown-system UI; this does not resolve a D&D definition. */
 export function UnsupportedSheet(props: CharacterSheetProps) {

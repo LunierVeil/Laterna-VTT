@@ -307,8 +307,25 @@ async def _own_character(db: AsyncSession, campaign: Campaign, actor: Actor, cha
     return character
 
 
+MAX_CHARACTER_NAME = 200
+
+
 def _character_name(value: object) -> str:
-    return str(value or "").strip()[:200] or "Персонаж"
+    return str(value or "").strip()[:MAX_CHARACTER_NAME] or "Персонаж"
+
+
+def _copy_character_name(source_name: str, existing_names: set[str]) -> str:
+    # Резервируем место под числовой суффикс до обрезки до 200 символов, чтобы
+    # подбор имени гарантированно завершался при длинных именах и смене разрядности.
+    base = re.sub(r"\s+\d+$", "", source_name).strip() or _character_name(source_name)
+    n = 2
+    while True:
+        suffix = f" {n}"
+        prefix = base[: MAX_CHARACTER_NAME - len(suffix)].rstrip()
+        candidate = _character_name(f"{prefix}{suffix}" if prefix else str(n))
+        if candidate not in existing_names:
+            return candidate
+        n += 1
 
 
 def _editable_character_path(path: object) -> None:
@@ -436,13 +453,10 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     source = await _own_character(db, campaign, actor, payload.get("id"))
     # Имя - первый свободный номер: копия "Гоблина" - "Гоблин 2", копия
     # "Гоблина 2" - "Гоблин 3", а не "Гоблин 2 2".
-    base = re.sub(r"\s+\d+$", "", source.name) or source.name
     names = set(
         (await db.execute(select(Character.name).where(Character.campaign_id == campaign.id))).scalars().all()
     )
-    n = 2
-    while _character_name(f"{base} {n}") in names:
-        n += 1
+    copy_name = _copy_character_name(source.name, names)
     data = json.loads(source.data_json or "{}")
     if not isinstance(data, dict):
         raise CommandError("повреждённые данные листа")
@@ -458,7 +472,7 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     character = Character(
         campaign_id=campaign.id,
         owner_id=source.owner_id,
-        name=_character_name(f"{base} {n}"),
+        name=copy_name,
         system=source.system,
         data_json=encoded,
     )

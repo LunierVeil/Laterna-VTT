@@ -71,15 +71,51 @@ export interface SrdArchive {
   };
 }
 
+const ABILITY_KEYS = ["str", "dex", "con", "int", "wis", "cha"] as const;
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalText(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isSrdAbility(value: unknown): value is SrdAbility {
+  return isObject(value) && typeof value.label === "string" && typeof value.text === "string";
+}
+
+function isSrdAbilityList(value: unknown): value is SrdAbility[] {
+  return Array.isArray(value) && value.every(isSrdAbility);
+}
+
+function isSrdBonusEntry(value: unknown): value is { name: string; bonus: number } {
+  return isObject(value) && typeof value.name === "string" && isFiniteNumber(value.bonus);
+}
+
+function isSrdBonusList(value: unknown): value is { name: string; bonus: number }[] {
+  return Array.isArray(value) && value.every(isSrdBonusEntry);
+}
+
+function isSrdAbilities(value: unknown): value is Record<string, { score: number; modifier: number }> {
+  if (!isObject(value)) return false;
+  for (const key of ABILITY_KEYS) {
+    if (!(key in value)) return false;
+  }
+  return Object.values(value).every(
+    (entry) => isObject(entry) && isFiniteNumber(entry.score) && isFiniteNumber(entry.modifier),
+  );
 }
 
 function isSrdLocation(value: unknown): value is SrdLocation {
   return (
     isObject(value) &&
-    typeof value.first_page === "number" &&
-    typeof value.last_page === "number" &&
+    isFiniteNumber(value.first_page) &&
+    isFiniteNumber(value.last_page) &&
     typeof value.last_line === "string"
   );
 }
@@ -87,7 +123,7 @@ function isSrdLocation(value: unknown): value is SrdLocation {
 function isSrdManifest(value: unknown): value is SrdManifest {
   return (
     isObject(value) &&
-    typeof value.catalog_schema_version === "number" &&
+    isFiniteNumber(value.catalog_schema_version) &&
     typeof value.title === "string" &&
     typeof value.document_url === "string" &&
     typeof value.document_sha256 === "string" &&
@@ -105,22 +141,29 @@ function isSrdStatblock(value: unknown): value is SrdStatblock {
     typeof value.size === "string" &&
     typeof value.creature_type === "string" &&
     typeof value.alignment === "string" &&
-    typeof value.armor_class === "number" &&
-    typeof value.hit_points === "number" &&
+    isFiniteNumber(value.armor_class) &&
+    isOptionalText(value.armor_class_details) &&
+    isFiniteNumber(value.hit_points) &&
     typeof value.hit_dice === "string" &&
     typeof value.movement === "string" &&
-    isObject(value.abilities) &&
-    Array.isArray(value.saving_throws) &&
-    Array.isArray(value.skills) &&
+    isSrdAbilities(value.abilities) &&
+    isSrdBonusList(value.saving_throws) &&
+    isSrdBonusList(value.skills) &&
+    isOptionalText(value.damage_vulnerabilities) &&
+    isOptionalText(value.damage_resistances) &&
+    isOptionalText(value.damage_immunities) &&
+    isOptionalText(value.condition_immunities) &&
     typeof value.senses === "string" &&
     typeof value.languages === "string" &&
     typeof value.challenge_rating === "string" &&
-    typeof value.xp === "number" &&
-    Array.isArray(value.traits) &&
-    Array.isArray(value.actions) &&
-    Array.isArray(value.bonus_actions) &&
-    Array.isArray(value.reactions) &&
-    Array.isArray(value.legendary_actions)
+    isFiniteNumber(value.xp) &&
+    isSrdAbilityList(value.traits) &&
+    isSrdAbilityList(value.actions) &&
+    isSrdAbilityList(value.bonus_actions) &&
+    isSrdAbilityList(value.reactions) &&
+    isSrdAbilityList(value.legendary_actions) &&
+    isOptionalText(value.legendary_intro) &&
+    isOptionalText(value.source_note)
   );
 }
 
@@ -138,7 +181,7 @@ export function isSrdCatalog(value: unknown): value is SrdCatalog {
 export function isSrdArchive(value: unknown): value is SrdArchive {
   return (
     isObject(value) &&
-    typeof value.catalog_schema_version === "number" &&
+    isFiniteNumber(value.catalog_schema_version) &&
     isSrdManifest(value.manifest) &&
     isObject(value.snapshot) &&
     typeof value.snapshot.id === "string" &&

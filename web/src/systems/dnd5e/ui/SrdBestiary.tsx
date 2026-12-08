@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  isSrdArchive,
   isSrdCatalog,
-  type SrdArchive,
   type SrdCatalog,
   type SrdLocation,
   type SrdManifest,
@@ -52,14 +52,15 @@ function Source({ manifest: m, location: p, version }: { manifest: SrdManifest; 
   </section>;
 }
 
-export function SrdArchiveButton({ archive }: { archive: SrdArchive }) {
+export function SrdArchiveButton({ archive }: { archive: unknown }) {
   const [open, setOpen] = useState(false);
+  const valid = isSrdArchive(archive) ? archive : null;
   return <><button className="tool" onClick={() => setOpen(true)}>Исходник SRD 5.1</button>
     <Dialog open={open} kind="information" title="Исходник SRD 5.1" confirmLabel="Закрыть" onConfirm={() => setOpen(false)} onClose={() => setOpen(false)}
-      description={open ? <><p>Исходник при создании копии. Ваши правки сохраняются в листе.</p>
-        <Statblock data={archive.snapshot.statblock} />
-        <Source manifest={archive.manifest} location={archive.snapshot.origin.provenance} version={archive.catalog_schema_version} />
-      </> : null} />
+      description={open ? (valid ? <><p>Исходник при создании копии. Ваши правки сохраняются в листе.</p>
+        <Statblock data={valid.snapshot.statblock} />
+        <Source manifest={valid.manifest} location={valid.snapshot.origin.provenance} version={valid.catalog_schema_version} />
+      </> : <p role="alert">Исходник SRD повреждён или несовместим с текущей версией каталога. Сохранённые данные листа не изменены и доступны для редактирования.</p>) : null} />
   </>;
 }
 

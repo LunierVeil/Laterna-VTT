@@ -116,6 +116,7 @@ SRD-типы, валидация архива (`web/src/systems/dnd5e/model/best
 - `server/app/handlers.py` (`character.from_srd`, `_editable_character_path` для `srd_import`, `character_copy` обновление `srd_import.snapshot.id`) — будущая граница: серверный `SystemSheetAdapter` по `system` с сохранением wire keys `dnd5e`/`mob`.
 - `web/src/entities/character/ui/catalog-slot.ts` (`onFromSrd`) и `web/src/features/character-management/ui/CharactersPanel.tsx` (`character.from_srd`) — будущая граница: системно-нейтральный слот создания из каталога шаблонов.
 - `server/app/bestiary/campaign_npc.py` — уже изолирован в пакете `bestiary/`; будущая граница: перенос в backend-модуль системы `dnd5e`.
+- Неблокирующие заметки: синхронное чтение `load_catalog()` остаётся без кэширования до профилирования (F03); синхронизация хранимого `abilities.*.modifier` при изменении `abilities.*.score` передана в PB-21 (F04, UI вычисляет модификатор динамически).
 
 Локальное окружение кандидата: Node 24.22.3, доступный venv Python 3.14.10.
 Поддерживаемый Python 3.12 проверяется действующим Fast CI. Локальные результаты

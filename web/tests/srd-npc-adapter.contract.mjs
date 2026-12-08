@@ -88,4 +88,29 @@ test("TypeScript checks 58 live Python drafts and an editable homebrew NPC", asy
   assert.deepEqual(copied, { ...homebrew, sheetId: "homebrew-copy" });
   copied.statblock.abilityScores.str.score = 99;
   assert.equal(homebrew.statblock.abilityScores.str.score, 42);
+
+  // Verify live server wire JSON from load_catalog() and mob_from_srd() against frontend runtime guards.
+  const liveScript = [
+    "import json",
+    "from app.bestiary.catalog import load_catalog",
+    "from app.bestiary.campaign_npc import mob_from_srd",
+    "cat = load_catalog()",
+    "archives = [mob_from_srd(t.id, f'sheet-{i}')[1]['srd_import'] for i, t in enumerate(cat.templates)]",
+    "print(json.dumps({'catalog': cat.model_dump(mode='json'), 'archives': archives}))",
+  ].join("; ");
+  const wire = spawnSync(
+    process.env.PYTHON ?? "python3",
+    ["-c", liveScript],
+    { cwd: server, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }, encoding: "utf8", timeout: 20000, maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.ifError(wire.error);
+  assert.equal(wire.status, 0, wire.stderr);
+  const { catalog, archives } = JSON.parse(wire.stdout);
+  const bestiaryModel = join(web, "src/systems/dnd5e/model/bestiary.ts");
+  const { isSrdCatalog, isSrdArchive } = await import(pathToFileURL(bestiaryModel));
+  assert.equal(isSrdCatalog(catalog), true, "live GET /api/bestiary payload passes isSrdCatalog");
+  assert.equal(archives.length, 58);
+  for (const archive of archives) {
+    assert.equal(isSrdArchive(archive), true, `${archive.snapshot.origin.template_id} archive passes isSrdArchive`);
+  }
 });
