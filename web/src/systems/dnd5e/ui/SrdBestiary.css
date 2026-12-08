@@ -1,0 +1,4 @@
+.srd-catalog-list { max-height: min(35dvh, 16rem); overflow-y: auto; }
+.srd-catalog-list .ds-button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.srd-create-btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.srd-rule-text { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -2,6 +2,7 @@ import { contextualUrl } from "../../../shared/api/campaign-context";
 import { useRef, useState } from "react";
 import { safeUpload } from "../../../shared/api/upload";
 import { at } from "../model/tokenStats";
+import { SrdBestiary } from "./SrdBestiary";
 import type { Character } from "../../../shared/api/protocol";
 import type { CatalogRootProps, PlayerCatalogProps, MobCatalogProps } from "../../../entities/character/ui/catalog-slot";
 
@@ -50,7 +51,7 @@ export function PlayerSheets({ list, accounts, isGm, renderRow, onCreate, onImpo
  * со своими хитами и номером (Гоблин 1, Гоблин 2). Нужен другой вариант
  * («гоблин с луком») - «Копия», и правишь её.
  */
-export function MobSheets({ list, placeHidden, renderRow, onCreate, onCopy, onPlace: place, onPlaceHidden }: MobCatalogProps) {
+export function MobSheets({ list, placeHidden, renderRow, onCreate, onFromSrd, loadBestiary, resetKey, onCopy, onPlace: place, onPlaceHidden }: MobCatalogProps) {
   const num = (c: Character, path: string) => {
     const v = at(c.data, path);
     return typeof v === "number" ? v : "—";
@@ -96,6 +97,7 @@ export function MobSheets({ list, placeHidden, renderRow, onCreate, onCopy, onPl
       <button className="tool" onClick={onCreate}>
         Новый моб
       </button>
+      <SrdBestiary onCreate={onFromSrd} loadBestiary={loadBestiary} resetKey={resetKey} />
       <label className="side-check" title="новые токены сразу скрыты от игроков - засада">
         <input type="checkbox" checked={placeHidden} onChange={(e) => onPlaceHidden(e.target.checked)} />
         Ставить скрытыми

@@ -29,6 +29,9 @@ export interface MobCatalogProps {
   placeHidden: boolean;
   renderRow: RenderCatalogRow;
   onCreate: () => void;
+  onFromSrd: (templateId: string) => void;
+  loadBestiary: (signal: AbortSignal) => Promise<unknown>;
+  resetKey: number;
   onCopy: (character: Character) => void;
   onPlace: (character: Character) => void;
   onPlaceHidden: (hidden: boolean) => void;

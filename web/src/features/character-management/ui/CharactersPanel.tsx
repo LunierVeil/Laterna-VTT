@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
 import { useUi, uiActions, selectAccounts, selectIsGm, selectPlaceHidden, selectCharacters } from "../../../state/public";
+import { fetchBestiary } from "../../../shared/api/bestiary";
+import { onCampaignReset } from "../../../shared/api/campaign-context";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { TokenPlacementPort } from "../../../entities/scene/model/scene-port";
 import type { Character } from "../../../shared/api/protocol";
@@ -23,9 +26,14 @@ function PlayerSheets({ socket, stageRef, catalog, list }: HostProps & { list: C
 
 function MobSheets({ socket, stageRef, catalog, list }: HostProps & { list: Character[] }) {
   const placeHidden = useUi(selectPlaceHidden);
+  const [resetKey, setResetKey] = useState(0);
+  useEffect(() => onCampaignReset(() => setResetKey(n => n + 1)), []);
   const View = catalog.Mobs;
   return <View list={list} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
     onCreate={() => socket.send("character.create", { name: "Новый моб", system: "mob" })}
+    onFromSrd={template_id => socket.send("character.from_srd", {template_id})}
+    loadBestiary={fetchBestiary}
+    resetKey={resetKey}
     onCopy={c => socket.send("character.copy", { id: c.id })}
     onPlace={c => {
       const p = stageRef.current?.freeCellNearCenter(); if (!p) return;

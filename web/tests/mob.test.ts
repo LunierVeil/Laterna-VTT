@@ -37,3 +37,28 @@ test("NPC equipment shares the PC JSON card contract and editor without carrying
  assert.equal(item.titleKey,equipmentBlock.titleKey);assert.deepEqual(item.fields,equipmentBlock.fields);assert.equal(item.weight,undefined);
  assert.ok(item.fields.some(f=>f.key==='qty'));assert.equal(item.path,'equipment');
 });
+
+test("isSrdArchive rejects malformed or partial payloads and accepts valid archive", async () => {
+  const { isSrdArchive } = await import("../src/systems/dnd5e/model/bestiary.ts");
+  for (const bad of [null, undefined, {}, { snapshot: null }, { catalog_schema_version: 1, manifest: {}, snapshot: {} }]) {
+    assert.equal(isSrdArchive(bad), false);
+  }
+  assert.equal(isSrdArchive({
+    catalog_schema_version: 1,
+    manifest: {
+      catalog_schema_version: 1, title: "SRD 5.1", document_url: "https://example.invalid/srd.pdf",
+      document_sha256: "a".repeat(64), attribution: "CC BY 4.0", license: "CC BY 4.0",
+      license_url: "https://creativecommons.org/licenses/by/4.0/legalcode", changes: "none",
+    },
+    snapshot: {
+      id: "snap-1",
+      origin: { template_id: "srd51:goblin", provenance: { first_page: 1, last_page: 1, last_line: "end" } },
+      statblock: {
+        name: "Goblin", size: "Small", creature_type: "humanoid", alignment: "neutral evil",
+        armor_class: 15, hit_points: 7, hit_dice: "2d6", movement: "30 ft.", abilities: {},
+        saving_throws: [], skills: [], senses: "darkvision 60 ft.", languages: "Common",
+        challenge_rating: "1/4", xp: 50, traits: [], actions: [], bonus_actions: [], reactions: [], legendary_actions: [],
+      },
+    },
+  }), true);
+});

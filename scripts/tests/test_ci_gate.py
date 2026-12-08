@@ -70,7 +70,7 @@ class RequiredGateTests(unittest.TestCase):
         self.assertEqual(gate.validate(self.needs, self.records, '123', '2', SHA), SHA)
 
     def test_groups_require_the_full_catalog_and_sheet_lifecycle_counts(self):
-        for group, expected, invalid in [('sheets', 7, (6, 8)), ('interaction', 4, (3, 5))]:
+        for group, expected, invalid in [('sheets', 7, (6, 8)), ('interaction', 5, (4, 6))]:
             self.assertEqual(gate.GROUP_COUNTS[group], expected)
             for count in invalid:
                 records = copy.deepcopy(self.records)
@@ -103,11 +103,11 @@ class RequiredGateTests(unittest.TestCase):
                 with self.subTest(invalid=label), self.assertRaises(ValueError):
                     gate.browser_evidence('sheets', SHA, '123', '2', path)
 
-    def test_http_uuid_requires_eight_passes_in_the_same_attempt(self):
-        self.assertEqual(gate.GROUP_COUNTS.get('http-uuid'), 8)
+    def test_http_uuid_requires_nine_passes_in_the_same_attempt(self):
+        self.assertEqual(gate.GROUP_COUNTS.get('http-uuid'), 9)
         original = copy.deepcopy(self.records)
         http = next(record for record in self.records if record['group'] == 'http-uuid')
-        for key, value in [('passed', 7), ('sha', 'b' * 40), ('run_id', '122'), ('attempt', '1')]:
+        for key, value in [('passed', 8), ('sha', 'b' * 40), ('run_id', '122'), ('attempt', '1')]:
             with self.subTest(key=key):
                 self.records = [dict(record, **{key: value}) if record == http else record for record in original]
                 with self.assertRaises(ValueError):

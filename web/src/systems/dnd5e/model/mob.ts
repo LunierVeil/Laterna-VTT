@@ -127,3 +127,38 @@ export const mob: SheetSchema = {
     {id: "gear", title: "Снаряжение", blocks: [{...equipmentBlock, weight: undefined}]},
   ],
 };
+
+/** Imported SRD sheets keep the working mob fields and equipment UI. */
+export const srdMob: SheetSchema = {
+  ...mob,
+  tabs: [
+    {...mob.tabs[0], blocks: [
+      ...mob.tabs[0].blocks.map(block => block.kind === 'fields' && block.title === 'Чувства и защита'
+        ? {...block, fields: block.fields.filter(field => !['defenses', 'saves_skills'].includes(field.key))}
+        : block),
+      {kind: 'cards', title: 'Действия', path: 'actions', titleKey: 'title', addLabel: '+ Действие', resourcesPath: 'resources', fields: []},
+      {kind: 'fields', title: 'Легендарные действия — условия', fields: [{key:'legendary_intro',label:'Условия',kind:'longtext'}]},
+      {kind: 'cards', title: 'Легендарные действия', path: 'legendaryActions', titleKey: 'title', addLabel: '+ Легендарное действие', resourcesPath: 'resources', fields: []},
+    ]},
+    {id:'statblock', title:'Статблок', blocks:[
+      {kind:'fields',title:'Уточнения SRD',fields:[
+        {key:'alignment',label:'Мировоззрение',kind:'text'},
+        {key:'ac_details',label:'Условия КД',kind:'text'},
+        {key:'hit_dice',label:'Кости хитов',kind:'text'},
+        {key:'xp',label:'XP',kind:'number',min:0},
+        {key:'damage_vulnerabilities',label:'Уязвимости',kind:'longtext'},
+        {key:'damage_resistances',label:'Сопротивления',kind:'longtext'},
+        {key:'damage_immunities',label:'Иммунитеты к урону',kind:'longtext'},
+        {key:'condition_immunities',label:'Иммунитеты к состояниям',kind:'longtext'},
+        {key:'source_note',label:'Примечание',kind:'longtext'},
+      ]},
+      {kind:'table',title:'Спасброски',path:'savingThrows',addLabel:'Добавить спасбросок',columns:[
+        {key:'ability',label:'Характеристика',kind:'text'}, {key:'bonus',label:'Бонус',kind:'number'},
+      ]},
+      {kind:'table',title:'Навыки',path:'skills',addLabel:'Добавить навык',columns:[
+        {key:'name',label:'Название',kind:'text'}, {key:'bonus',label:'Бонус',kind:'number'},
+      ]},
+    ]},
+    ...mob.tabs.slice(1),
+  ],
+};

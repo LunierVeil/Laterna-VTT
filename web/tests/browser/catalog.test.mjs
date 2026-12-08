@@ -1,6 +1,82 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, gm, player, pageFor, command, closeSheet, until, scene, stageToken } from './fixture.mjs';
+import { api, gm, player, pageFor, command, closeSheet, openSheet, restartServer, until, scene, stageToken } from './fixture.mjs';
+
+test('PB20: SRD preview, independent editable copies, archive and token HP survive reload', {timeout:120000}, async()=>{
+  const master = await pageFor(gm);
+  const createdIds = [];
+  let tokId = null;
+  try {
+    await master.getByRole('tab', {name:'Персонажи',exact:true}).click();
+    await master.getByRole('tab', {name:'Мобы и NPC',exact:true}).click();
+    await master.getByRole('button', {name:'Бестиарий SRD 5.1',exact:true}).click();
+    const dialog = master.getByRole('dialog', {name:'Бестиарий SRD 5.1',exact:true});
+    await dialog.getByRole('textbox', {name:'Поиск по названию'}).waitFor();
+    await master.setViewportSize({width:390,height:844});
+    for (const sel of ['dialog[open]', 'dialog[open] .ds-dialog-body', 'dialog[open] .srd-catalog-list']) {
+      assert.equal(await master.locator(sel).first().evaluate(el=>el.scrollWidth<=el.clientWidth),true,`compact ${sel} does not overflow`);
+    }
+    await master.setViewportSize({width:1280,height:900});
+    await dialog.getByRole('textbox', {name:'Поиск по названию'}).fill('Goblin');
+    await dialog.getByRole('button', {name:'Goblin · CR 1/4',exact:true}).click();
+    assert.ok((await dialog.textContent()).includes('Nimble Escape'));
+    assert.ok((await dialog.textContent()).includes('Creative Commons'));
+    await dialog.getByRole('button', {name:'Создать копию в кампании',exact:true}).click();
+    const sheet = master.locator('.sheet'); await sheet.waitFor();
+    const first = await master.evaluate(async()=>{const s=(await import('/src/state/store.ts')).useUi.getState();return s.characters[s.openCharacterId];});
+    createdIds.push(first.id);
+    assert.equal(first.system,'mob');
+    await sheet.getByRole('button', {name:'Исходник SRD 5.1',exact:true}).click();
+    const source = master.getByRole('dialog', {name:'Исходник SRD 5.1',exact:true});
+    assert.ok((await source.textContent()).includes('Nimble Escape'));
+    await source.press('Escape');
+    await source.waitFor({state:'hidden'});
+    assert.equal(await sheet.isVisible(),true,'Escape closes only the source dialog');
+    first.data.actions[0].legacy_extension = {value:[null,'retained']};
+    await command('character.update',{id:first.id,set:{actions:first.data.actions, damage_resistances:'fire', damage_immunities:'poison'}});
+    await until(()=>master.evaluate(async id=>Boolean((await import('/src/state/store.ts')).useUi.getState().characters[id]?.data?.actions?.[0]?.legacy_extension),first.id),'legacy_extension delivered to master store');
+    await sheet.getByRole('tab', {name:'Статблок',exact:true}).click();
+    await sheet.getByText('Сопротивления',{exact:true}).waitFor();
+    await sheet.getByText('Иммунитеты к урону',{exact:true}).waitFor();
+    await sheet.getByRole('tab', {name:'Главное',exact:true}).click();
+    const action = sheet.locator('.card').filter({has:master.locator('.card-title', {hasText:'Scimitar'})});
+    await action.getByTitle('править',{exact:true}).click();
+    await sheet.locator('.card-title-input').fill('Custom scimitar');
+    await sheet.getByRole('button', {name:'Сохранить',exact:true}).click();
+    await until(async()=> (await (await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===first.id)?.data.actions[0].title==='Custom scimitar','edited action saved');
+    const tok = (await command('token.add', {character_id:first.id,x:140,y:140})).payload.token;
+    tokId = tok.id;
+    await command('token.update',{id:tok.id,hp:2});
+    await closeSheet(master);
+    await master.getByRole('button', {name:'Бестиарий SRD 5.1',exact:true}).click();
+    await dialog.getByRole('textbox', {name:'Поиск по названию'}).fill('Goblin');
+    await dialog.getByRole('button', {name:'Goblin · CR 1/4',exact:true}).click();
+    await dialog.getByRole('button', {name:'Создать копию в кампании',exact:true}).click();
+    await sheet.waitFor();
+    const second = await master.evaluate(async()=>{const s=(await import('/src/state/store.ts')).useUi.getState();return s.characters[s.openCharacterId];});
+    createdIds.push(second.id);
+    assert.notEqual(second.id,first.id);assert.equal(second.data.actions[0].title,'Scimitar');
+    assert.notEqual(second.data.srd_import.snapshot.id,first.data.srd_import.snapshot.id);
+    await restartServer();
+    await master.reload();
+    await until(()=>master.evaluate(async id=>Boolean((await import('/src/state/store.ts')).useUi.getState().characters[id]),first.id),'characters loaded after server restart');
+    await openSheet(master,first.id);
+    await sheet.getByText('Custom scimitar',{exact:true}).waitFor();
+    await until(async()=>{const rows=await (await gm.request.get(`${api}/api/characters`)).json();return rows.find(c=>c.id===first.id)?.data.actions[0].title==='Custom scimitar';},'persisted sheet');
+    const rows=await (await gm.request.get(`${api}/api/characters`)).json();
+    const saved=rows.find(c=>c.id===first.id);
+    assert.equal(saved.data.actions[0].id,first.data.actions[0].id);
+    assert.deepEqual(saved.data.actions[0].doc,first.data.actions[0].doc);
+    assert.deepEqual(saved.data.actions[0].legacy_extension,first.data.actions[0].legacy_extension);
+    assert.deepEqual(saved.data.srd_import,first.data.srd_import);
+    assert.equal((await scene(master)).tokens.find(t=>t.id===tok.id).hp,2);
+    assert.equal((await (await player.request.get(`${api}/api/characters`)).json()).some(c=>createdIds.includes(c.id)),false);
+  } finally {
+    await master.setViewportSize({width:1280,height:900}).catch(()=>{});
+    for(const id of createdIds) await command('character.delete',{id}).catch(()=>{});
+    if (tokId) await command('token.remove',{id:tokId}).catch(()=>{});
+  }
+});
 
 test('Catalog: PC/NPC UI create, copy, placement, owner/GM visibility and safe deletion detach', {timeout:120000}, async()=>{
   const sent=[];const observe=p=>p.on('websocket',ws=>ws.on('framesent',frame=>{try{const m=JSON.parse(String(frame.payload));if(m.type==='cmd')sent.push({page:p,...m});}catch{}}));

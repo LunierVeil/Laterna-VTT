@@ -506,9 +506,16 @@ function ViewBlock({
           <dl className="view-fields">
             {filled.map((f) =>
               f.kind === "longtext" ? (
-                <div key={f.key} className="view-long">
-                  {String(get(data, f.key))}
-                </div>
+                block.fields.length > 1 ? (
+                  <div key={f.key} className="view-field view-long">
+                    <dt className="muted">{f.label}</dt>
+                    <dd>{String(get(data, f.key))}</dd>
+                  </div>
+                ) : (
+                  <div key={f.key} className="view-long">
+                    {String(get(data, f.key))}
+                  </div>
+                )
               ) : (
                 <div key={f.key} className="view-field">
                   <dt className="muted">{f.label}</dt>
@@ -1007,7 +1014,7 @@ function AbilityChecks({ block, checks, data, editing, set, roll }: {
 const TAB_KEY = "lanterna.sheetTab";
 
 /** Лист персонажа поверх сцены. Сам ничего не хранит: правки - командами. */
-export function CharacterSheetView({ character, isGm, owner, actions, schema }: CharacterSheetProps & { schema?: SheetSchema }) {
+export function CharacterSheetView({ character, isGm, owner, actions, schema, headerExtra }: CharacterSheetProps & { schema?: SheetSchema; headerExtra?: React.ReactNode }) {
   const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState(() => localStorage.getItem(TAB_KEY) || "main");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1017,6 +1024,7 @@ export function CharacterSheetView({ character, isGm, owner, actions, schema }: 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       const t = e.target as HTMLElement | null;
       // В полях и в редакторе описаний Esc - их дело, а не закрыть лист.
       if (e.key === "Escape" && !(t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable))) close();
@@ -1099,6 +1107,7 @@ export function CharacterSheetView({ character, isGm, owner, actions, schema }: 
             {isGm && owner && character.system !== "mob" && <span className="muted sheet-owner">Игрок: {owner}</span>}
           </div>
           <span className="sheet-head-actions">
+            {headerExtra}
             <button className={editing ? "tool tool-active" : "tool"} onClick={() => setEditing((e) => !e)}>
               {editing ? "Готово" : "Редактировать"}
             </button>
