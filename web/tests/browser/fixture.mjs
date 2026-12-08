@@ -15,6 +15,7 @@ const httpHost = process.env.LATERNA_HTTP_HOST || '127.0.0.1';
 export let browser, server, vite, dir, base, api, gm, player, sceneId, control;
 let fixtureRoot;
 let key;
+let serverOptions;
 const python = process.env.LATERNA_TEST_PYTHON || resolve(root, 'server/.venv/bin/python');
 export function setSceneId(id) { sceneId = id; }
 export const errors = [];
@@ -129,6 +130,19 @@ export function capture(p) {
   const messages = []; p.on('websocket', ws => ws.on('framereceived', frame => { try { messages.push(JSON.parse(String(frame.payload))); } catch {} }));
   return messages;
 }
+export async function restartServer() {
+  const args = server.spawnargs.slice(1);
+  const stopped = new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => reject(Error('Synthetic server did not stop')), 5000);
+    server.once('exit', () => {clearTimeout(deadline); resolve();});
+  });
+  server.kill('SIGTERM');
+  await stopped;
+  server = spawn(python, args, serverOptions);
+  server.stderr.on('data', x => serverLog += x); server.stdout.on('data', x => serverLog += x);
+  await ready(`${api}/api/health`);
+  await probe(control, sceneId);
+}
 before(async () => {
   fixtureRoot = await mkdtemp(resolve(tmpdir(), 'laterna-regression-'));
   dir = resolve(fixtureRoot, 'laterna-regression-state');
@@ -138,8 +152,9 @@ before(async () => {
   const serverEnv = {...process.env};
   delete serverEnv.LANTERNA_DATA_HOME;
   delete serverEnv.LANTERNA_PORTABLE;
-  server = spawn(python, ['-m','uvicorn','app.main:app','--host',httpHost,'--port',String(apiPort),'--no-proxy-headers'], {
-    cwd: resolve(root,'server'), env: {...serverEnv, DATABASE_URL:`sqlite+aiosqlite:///${dir}/test.db`, UPLOAD_DIR:resolve(dir,'uploads'), GM_KEY_FILE:resolve(dir,'key'), LANTERNA_GM_KEY:key, FRONTEND_URL:base}, stdio: ['ignore','pipe','pipe']});
+  serverOptions = {
+    cwd: resolve(root,'server'), env: {...serverEnv, DATABASE_URL:`sqlite+aiosqlite:///${dir}/test.db`, UPLOAD_DIR:resolve(dir,'uploads'), GM_KEY_FILE:resolve(dir,'key'), LANTERNA_GM_KEY:key, FRONTEND_URL:base}, stdio: ['ignore','pipe','pipe']};
+  server = spawn(python, ['-m','uvicorn','app.main:app','--host',httpHost,'--port',String(apiPort),'--no-proxy-headers'], serverOptions);
   server.stderr.on('data', x => serverLog += x); server.stdout.on('data', x => serverLog += x);
   vite = spawn(process.execPath, [resolve(web,'node_modules/vite/bin/vite.js'),'--host',httpHost,'--port',String(webPort),'--strictPort'], {cwd:web,env:{...process.env,VITE_API_TARGET:api},stdio:['ignore','pipe','pipe']});
   vite.stdout.on('data', x => viteLog += x); vite.stderr.on('data', x => viteLog += x);

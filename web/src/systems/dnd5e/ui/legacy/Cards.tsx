@@ -149,13 +149,13 @@ export function Cards({
       const e = fieldError(f, draft[f.key] ?? "");
       if (e) return setError(e);
     }
-    const card: Card = { id: editingId!, [block.titleKey]: title };
+    const old = cards.find((c) => c.id === editingId);
+    const card: Card = { ...old, id: editingId!, [block.titleKey]: title };
     for (const f of block.fields) {
       const v = (draft[f.key] ?? "").trim();
       card[f.key] =
         v === "" ? null : f.kind === "number" ? Math.round(Number(v.replace(",", ".").replace(/^\+/, "")) * 100) / 100 : v;
     }
-    const old = cards.find((c) => c.id === editingId);
     card.doc = doc.current ?? old?.doc ?? null;
     if (old?.source) card.source = old.source;
     write(old ? cards.map((c) => (c.id === editingId ? card : c)) : [...cards, card]);

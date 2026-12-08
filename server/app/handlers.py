@@ -19,6 +19,7 @@ import math
 import re
 import secrets
 import time
+from uuid import uuid4
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +43,7 @@ from .models import (
     Wall,
 )
 from .roles import Actor
+from .bestiary.campaign_npc import mob_from_srd
 
 # Compatibility imports and the command registries remain at this entry point.
 from .command_support import (
@@ -305,8 +307,51 @@ async def _own_character(db: AsyncSession, campaign: Campaign, actor: Actor, cha
     return character
 
 
+MAX_CHARACTER_NAME = 200
+
+
 def _character_name(value: object) -> str:
-    return str(value or "").strip()[:200] or "Персонаж"
+    return str(value or "").strip()[:MAX_CHARACTER_NAME] or "Персонаж"
+
+
+def _copy_character_name(source_name: str, existing_names: set[str]) -> str:
+    # Резервируем место под числовой суффикс до обрезки до 200 символов, чтобы
+    # подбор имени гарантированно завершался при длинных именах и смене разрядности.
+    base = re.sub(r"\s+\d+$", "", source_name).strip() or _character_name(source_name)
+    n = 2
+    while True:
+        suffix = f" {n}"
+        prefix = base[: MAX_CHARACTER_NAME - len(suffix)].rstrip()
+        candidate = _character_name(f"{prefix}{suffix}" if prefix else str(n))
+        if candidate not in existing_names:
+            return candidate
+        n += 1
+
+
+def _editable_character_path(path: object) -> None:
+    if str(path).split('.')[0] == 'srd_import':
+        raise CommandError('исходник SRD неизменяем; редактируйте поля листа')
+
+
+async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    _require_gm(actor, 'мобов из каталога заводит ГМ')
+    template_id = payload.get('template_id')
+    if not isinstance(template_id, str) or not template_id or len(template_id) > 100:
+        raise CommandError('неверный ID шаблона SRD')
+    sheet_id = str(uuid4())
+    try:
+        name, data = mob_from_srd(template_id, sheet_id)
+        sheet_data.check_value(data)
+        encoded = sheet_data.dump(data)
+    except KeyError:
+        raise CommandError('нет такого шаблона SRD')
+    except (ValueError, sheet_data.SheetError) as exc:
+        raise CommandError(f'импорт SRD: {exc}')
+    character = Character(id=sheet_id, campaign_id=campaign.id, owner_id=actor.id,
+                          name=_character_name(name), system=MOB, data_json=encoded)
+    db.add(character)
+    await db.flush()
+    return 'character.created', {'character': character.to_dict()}
 
 
 async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
@@ -339,6 +384,10 @@ async def character_update(db: AsyncSession, campaign: Campaign, actor: Actor, p
     только форму данных (sheet_data).
     """
     character = await _own_character(db, campaign, actor, payload.get("id"))
+    changes = payload.get("set")
+    if isinstance(changes, dict):
+        for path in changes:
+            _editable_character_path(path)
     if "name" in payload:
         character.name = _character_name(payload["name"])
     if "set" in payload:
@@ -359,6 +408,7 @@ async def character_list(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     одновременных добавления не затирают друг друга. Что за элементы, сервер
     не знает - проверяет только форму (sheet_data)."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
+    _editable_character_path(payload.get("path"))
     try:
         data = sheet_data.apply_list(
             json.loads(character.data_json or "{}"),
@@ -381,6 +431,7 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
     заклинаний - delta -1 по "slots.N.left" с max_path "slots.N.total":
     сколько осталось, считает сервер, а не клиент."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
+    _editable_character_path(payload.get("path"))
     try:
         data = sheet_data.apply_counter(
             json.loads(character.data_json or "{}"),
@@ -397,24 +448,33 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
 
 
 async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
-    """Копия листа - «гоблин, но с луком». Владелец тот же; исходник
-    импорта не копируем: копию правят руками."""
+    """Копия листа - «гоблин, но с луком». Владелец тот же; исходник LSS
+    не копируем, а архив srd_import сохраняем с новым UUID снимка."""
     source = await _own_character(db, campaign, actor, payload.get("id"))
     # Имя - первый свободный номер: копия "Гоблина" - "Гоблин 2", копия
     # "Гоблина 2" - "Гоблин 3", а не "Гоблин 2 2".
-    base = re.sub(r"\s+\d+$", "", source.name) or source.name
     names = set(
         (await db.execute(select(Character.name).where(Character.campaign_id == campaign.id))).scalars().all()
     )
-    n = 2
-    while _character_name(f"{base} {n}") in names:
-        n += 1
+    copy_name = _copy_character_name(source.name, names)
+    data = json.loads(source.data_json or "{}")
+    if not isinstance(data, dict):
+        raise CommandError("повреждённые данные листа")
+    srd_import = data.get("srd_import")
+    if srd_import is not None:
+        if not isinstance(srd_import, dict) or not isinstance(srd_import.get("snapshot"), dict):
+            raise CommandError("повреждён исходник SRD")
+        srd_import["snapshot"]["id"] = str(uuid4())
+    try:
+        encoded = sheet_data.dump(data)
+    except sheet_data.SheetError as exc:
+        raise CommandError(str(exc))
     character = Character(
         campaign_id=campaign.id,
         owner_id=source.owner_id,
-        name=_character_name(f"{base} {n}"),
+        name=copy_name,
         system=source.system,
-        data_json=source.data_json,
+        data_json=encoded,
     )
     db.add(character)
     await db.flush()
@@ -550,6 +610,7 @@ CAMPAIGN_HANDLERS = {
     "invite.revoke": invite_revoke,
     "player.delete": player_delete,
     "character.create": character_create,
+    "character.from_srd": character_from_srd,
     "character.update": character_update,
     "character.list": character_list,
     "character.counter": character_counter,

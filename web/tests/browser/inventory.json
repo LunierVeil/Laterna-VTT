@@ -14,6 +14,7 @@
       "PB10: owner creates three campaigns, switches A→B→C→A and requires fresh game login"
     ],
     "catalog": [
+      "PB20: SRD preview, independent editable copies, archive and token HP survive reload",
       "Catalog: PC/NPC UI create, copy, placement, owner/GM visibility and safe deletion detach"
     ],
     "chat-dice": [

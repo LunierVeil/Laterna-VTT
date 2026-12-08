@@ -41,6 +41,8 @@ test("system code cannot reach app/store/widgets or the scene transport; model s
   for (const e of edges.filter(e=>e.from.startsWith("systems/"))) {
     assert.ok(!/^(app|pages|widgets|features|state)\//.test(e.to),JSON.stringify(e));
     assert.notEqual(e.to,"shared/api/scene-socket.ts",JSON.stringify(e));
+    assert.notEqual(e.to,"shared/api/bestiary.ts",JSON.stringify(e));
+    assert.ok(!e.names.includes("onCampaignReset")&&!e.names.includes("request"),JSON.stringify(e));
     if (e.from.startsWith("systems/dnd5e/model/")) assert.ok(!/^(react|react-dom|zustand|pixi\.js)(\/|$)/.test(e.specifier)&&!e.to.includes("/ui/"),JSON.stringify(e));
   }
   for (const {name,ast} of sources.filter(s=>s.name.startsWith("systems/"))) {

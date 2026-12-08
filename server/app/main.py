@@ -853,6 +853,16 @@ async def get_campaign_view(request: Request, response: Response, db: AsyncSessi
     return dict(data, campaign_id=actor.campaign_id, generation=actor.generation)
 
 
+@app.get('/api/bestiary')
+async def get_bestiary(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> dict:
+    from .bestiary.catalog import load_catalog
+    actor = await require_actor(request, db)
+    if not actor.is_gm:
+        raise HTTPException(status_code=403, detail='каталог доступен ГМ')
+    response.headers['Cache-Control'] = 'private, no-store'
+    return load_catalog().model_dump(mode='json')
+
+
 @app.get("/api/characters")
 async def list_characters(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> list[dict]:
     # Игрок получает только свои листы, ГМ - все. Чужие игроку не уходят
