@@ -70,9 +70,6 @@ def alpha(tmp_path):
             Character(id=uid(9), campaign_id=uid(1), name="NPC", system="mob",
                       data_json=json.dumps({"hp": {"current": 8, "max": 9}, "notes": "GM only"}),
                       created_at=NOW, updated_at=NOW),
-            Token(id=uid(8), scene_id=uid(5), name="Linked", owner_id=uid(3), character_id=uid(7),
-                  hp=12, image_url=MEDIA_URL, x=4, y=9),
-            Token(id=uid(10), scene_id=uid(6), name="Secret", character_id=uid(9), layer="gm"),
             Wall(id=uid(11), scene_id=uid(5), x1=0, y1=0, x2=30, y2=10, owner_id=uid(3)),
             Wall(id=uid(12), scene_id=uid(5), x1=30, y1=10, x2=45, y2=10, kind="secret_door", door_state="locked"),
             Message(id=uid(13), campaign_id=uid(1), author_id=uid(3), author="Player", text="Roll",
@@ -84,6 +81,16 @@ def alpha(tmp_path):
     with engine.begin() as conn:
         for token, user in [("fixture-player-session", uid(3)), ("fixture-gm-session", uid(2))]:
             conn.exec_driver_sql("INSERT INTO sessions (token_hash,user_id,created_at) VALUES (?,?,?)", (token_digest(token), user, NOW))
+        conn.exec_driver_sql(
+            "INSERT INTO tokens (id,scene_id,name,x,y,size,color,image_url,layer,owner_id,character_id,hp,vision_range,emits_light) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid(8), uid(5), "Linked", 4.0, 9.0, 1.0, "#c75c5c", MEDIA_URL, "tokens", uid(3), uid(7), 12, 0.0, 0.0),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO tokens (id,scene_id,name,x,y,size,color,image_url,layer,owner_id,character_id,hp,vision_range,emits_light) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid(10), uid(6), "Secret", 0.0, 0.0, 1.0, "#c75c5c", None, "gm", None, uid(9), None, 0.0, 0.0),
+        )
     engine.dispose()
     return paths
 
@@ -125,7 +132,12 @@ def read_game_state(database):
                 scene = await db.get(Scene, campaign.active_scene_id)
                 hero = await db.get(Character, uid(7))
                 npc = await db.get(Character, uid(9))
-                token = await db.get(Token, uid(8))
+                token = (await db.execute(
+                    text("SELECT owner_id, character_id, hp FROM tokens WHERE id=:id"), {"id": uid(8)},
+                )).one()
+                secret_layer = (await db.execute(
+                    text("SELECT layer FROM tokens WHERE id=:id"), {"id": uid(10)},
+                )).scalar_one()
                 door = await db.get(Wall, uid(12))
                 invite = await db.get(Invite, token_digest("fixture-invite"))
                 roll = await db.get(Message, uid(13))
@@ -133,8 +145,8 @@ def read_game_state(database):
                     campaign.id, scene.id, scene.folder_id, scene.seq, scene.background_url,
                     json.loads(scene.combat_json), json.loads(scene.fog_json),
                     hero.system, json.loads(hero.data_json), npc.system, json.loads(npc.data_json),
-                    token.owner_id, token.character_id, token.hp, door.kind, door.door_state,
-                    invite.campaign_id, invite.reusable, (await db.get(Token, uid(10))).layer,
+                    token[0], token[1], token[2], door.kind, door.door_state,
+                    invite.campaign_id, invite.reusable, secret_layer,
                     roll.author_id, json.loads(roll.roll_json),
                 )
         finally:
@@ -151,7 +163,7 @@ def assert_fenced_alpha_copy(paths, destination, invoke=prepare):
     target = files(destination)
     target_marker = json.loads(target.pop(pre_upgrade.FENCE))
     with closing(sqlite3.connect(destination / "lanterna.db")) as conn:
-        assert inspect_schema(conn) is SchemaState.CURRENT
+        assert inspect_schema(conn) is SchemaState.LEGACY_REVISION
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(INITIAL_REVISION,)]
     assert read_game_state(destination / "lanterna.db") == semantic_state
     assert target["gm_key.txt"] == before["gm_key.txt"]
@@ -297,7 +309,7 @@ def test_publication_sync_error_leaves_both_homes_fenced(alpha, tmp_path, suppor
     target_marker = json.loads((target / pre_upgrade.FENCE).read_bytes())
     assert target_marker["attempt_id"] == source_marker["attempt_id"]
     with closing(sqlite3.connect(target / "lanterna.db")) as conn:
-        assert inspect_schema(conn) is SchemaState.CURRENT
+        assert inspect_schema(conn) is SchemaState.LEGACY_REVISION
 
 
 def test_process_crash_before_stamp_blocks_staging_and_source(alpha, tmp_path):

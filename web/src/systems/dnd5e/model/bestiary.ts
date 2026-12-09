@@ -71,7 +71,13 @@ export interface SrdArchive {
   };
 }
 
+export const SUPPORTED_CATALOG_SCHEMA_VERSION = 1 as const;
+
 const ABILITY_KEYS = ["str", "dex", "con", "int", "wis", "cha"] as const;
+
+function isSupportedCatalogSchemaVersion(value: unknown): value is typeof SUPPORTED_CATALOG_SCHEMA_VERSION {
+  return typeof value === "number" && Number.isInteger(value) && value === SUPPORTED_CATALOG_SCHEMA_VERSION;
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -123,7 +129,7 @@ function isSrdLocation(value: unknown): value is SrdLocation {
 function isSrdManifest(value: unknown): value is SrdManifest {
   return (
     isObject(value) &&
-    isFiniteNumber(value.catalog_schema_version) &&
+    isSupportedCatalogSchemaVersion(value.catalog_schema_version) &&
     typeof value.title === "string" &&
     typeof value.document_url === "string" &&
     typeof value.document_sha256 === "string" &&
@@ -181,8 +187,9 @@ export function isSrdCatalog(value: unknown): value is SrdCatalog {
 export function isSrdArchive(value: unknown): value is SrdArchive {
   return (
     isObject(value) &&
-    isFiniteNumber(value.catalog_schema_version) &&
+    isSupportedCatalogSchemaVersion(value.catalog_schema_version) &&
     isSrdManifest(value.manifest) &&
+    value.catalog_schema_version === value.manifest.catalog_schema_version &&
     isObject(value.snapshot) &&
     typeof value.snapshot.id === "string" &&
     isObject(value.snapshot.origin) &&

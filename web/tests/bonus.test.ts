@@ -141,3 +141,19 @@ test("main tab preserves every skill/save path and removes the separate skills t
   assert.deepEqual(saveBlock.fields.map(f=>f.key), ["save", "save_bonus"]);
   assert.ok(main.blocks.some(b=>b.kind==="table"&&b.path==="tools"));
 });
+
+test("nextHp: урон не режет current > max, лечение при current >= max является no-op", async () => {
+  const { nextHp } = await import("../src/systems/dnd5e/model/bonus.ts");
+  assert.equal(nextHp(18, 10, -1), 17);
+  assert.equal(nextHp(18, 10, 5), 18);
+  assert.equal(nextHp(10, 10, 3), 10);
+  assert.equal(nextHp(6, 10, 10), 10);
+  assert.equal(nextHp(6, 10, 3), 9);
+  assert.equal(nextHp(6, 10, -4), 2);
+  assert.equal(nextHp(undefined, 15, -3), 12);
+  assert.equal(nextHp(undefined, 15, 5), 15);
+  assert.equal(nextHp(10, undefined, 5), 15);
+  assert.equal(nextHp(10, 0, 5), 15);
+  assert.equal(nextHp(5, 10, 0), 5);
+  assert.equal(nextHp(-995, 10, -20), -999);
+});

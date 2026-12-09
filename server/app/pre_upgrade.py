@@ -23,13 +23,20 @@ from .instance_backup import (
     MAX_BYTES, MAX_MANIFEST, BackupError, _regular_file, _stamp, _upload_paths,
     create_backup, verify_backup,
 )
-from .schema_catalog import ALPHA_CATALOG_SHA256 as SOURCE_CATALOG_SHA256
-from .schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema, sqlite_catalog
+from .schema_catalog import (
+    ALPHA_CATALOG_SHA256, CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION,
+    REVISION_CATALOG_SHA256, SchemaState, inspect_schema, schema_revision, sqlite_catalog,
+)
 from .storage_lock import own_storage
 from .storage_preflight import StorageError, _entry, check_storage, open_quiescent_sqlite
 
+SOURCE_CATALOG_SHA256 = ALPHA_CATALOG_SHA256
 FENCE = ".laterna-upgrade-in-progress"
 SOURCE_REVISION = "pb07-v0"
+_SOURCE_CATALOG_SHA256 = {
+    SOURCE_REVISION: ALPHA_CATALOG_SHA256,
+    **{rev: REVISION_CATALOG_SHA256[rev] for rev in HISTORICAL_REVISIONS},
+}
 LOCAL_FILESYSTEMS = {"ext4", "xfs", "btrfs"}
 UNSAFE_OPTIONS = {"nobarrier", "barrier=0"}
 
@@ -160,8 +167,8 @@ def _require_known_schema(database: Path, *, source_revision: str = SOURCE_REVIS
     with open_quiescent_sqlite(database, require_rollback_journal=True) as current:
         state = inspect_schema(current)
         known = state is SchemaState.ALPHA if source_revision == SOURCE_REVISION else (
-            source_revision == INITIAL_REVISION and state is SchemaState.CURRENT
-            and current.execute("SELECT version_num FROM alembic_version").fetchall() == [(INITIAL_REVISION,)])
+            source_revision in HISTORICAL_REVISIONS and state is SchemaState.LEGACY_REVISION
+            and schema_revision(current) == source_revision)
         if not known:
             raise UpgradeBlocked("Исходная версия или схема SQLite неизвестна этому gate.")
         return {
@@ -225,7 +232,7 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
         with _regular_file(home / FENCE) as file:
             if json.load(file) != expected_fence:
                 raise UpgradeBlocked("Fence активированного источника изменился. HOLD.")
-    beta = source_revision == INITIAL_REVISION
+    beta = source_revision in HISTORICAL_REVISIONS
     read_files = lambda: _source_files(paths, beta=True) if beta else _source_files(paths)
     source_mount = _mount_id(home)
     snapshot_mount = _mount_id(home.parent)
@@ -272,7 +279,7 @@ def _prepare(paths: StoragePaths, home: Path, server_dir: Path, cwd: Path,
     evidence = {
         "format": "laterna-pre-upgrade-v1", "attempt_id": identifier,
         "source_identity": source_key, "source_directory": home_id,
-        "source_database": source_files[database], "source_schema_sha256": SOURCE_CATALOG_SHA256,
+        "source_database": source_files[database], "source_schema_sha256": _SOURCE_CATALOG_SHA256[source_revision],
         "source_revision": source_revision, "target_revision": target_revision,
         "sqlite_user_version": 0, "manifest_sha256": manifest_sha,
         "created_utc": datetime.now(UTC).isoformat(),
@@ -331,10 +338,10 @@ def run_pre_upgrade(paths: StoragePaths, *, server_dir: Path, cwd: Path, env: Ma
     """
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", target_revision) or target_revision == SOURCE_REVISION:
         raise UpgradeBlocked("Целевая ревизия должна быть задана отдельно от исходной.")
-    if source_revision not in (SOURCE_REVISION, INITIAL_REVISION) or (
-            source_revision == INITIAL_REVISION and target_revision != CURRENT_REVISION):
+    if source_revision not in (SOURCE_REVISION, *HISTORICAL_REVISIONS) or (
+            source_revision in HISTORICAL_REVISIONS and target_revision != CURRENT_REVISION):
         raise UpgradeBlocked("Неподдерживаемый переход версий.")
-    if expected_fence is not None and source_revision != INITIAL_REVISION:
+    if expected_fence is not None and source_revision not in HISTORICAL_REVISIONS:
         raise UpgradeBlocked("Существующий fence разрешён только проверенному переходу Beta.")
     if paths.data_home is None or paths.database_url.get_backend_name() != "sqlite":
         raise UpgradeBlocked("Gate поддерживает только существующую SQLite в едином DataHome.")

@@ -83,7 +83,7 @@ async def _command_target_visible(db, scene, actor, name, payload):
         return True
     regions = json.loads(scene.fog_json or '[]')
     token_id = None
-    if name in ('token.move', 'token.update', 'token.remove'):
+    if name in ('token.move', 'token.update', 'token.remove', 'token.state'):
         token_id = payload.get('id')
     elif name == 'combat.add':
         token_id = payload.get('token_id')

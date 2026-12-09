@@ -6,14 +6,23 @@ import json
 import sqlite3
 
 INITIAL_REVISION = "0001_alpha_baseline"
-CURRENT_REVISION = "0002_campaign_context"
+CAMPAIGN_CONTEXT_REVISION = "0002_campaign_context"
+CURRENT_REVISION = "0003_token_instance_state"
 ALPHA_CATALOG_SHA256 = "9ad6459f345338d3cb76f5720090000b2f56bf2d1f439cfb53513d5979700c4b"
-CURRENT_CATALOG_SHA256 = "347606fe288e231b5e14a6ce212b3db75b9c7fd2bd47ee4575a4b6dd337be7a2"
+CAMPAIGN_CONTEXT_CATALOG_SHA256 = "347606fe288e231b5e14a6ce212b3db75b9c7fd2bd47ee4575a4b6dd337be7a2"
+CURRENT_CATALOG_SHA256 = "6cb28c2b13132efbf420622fa4a51ffab482694e4cb3aac395fa291c4bc8e439"
+REVISION_CATALOG_SHA256 = {
+    INITIAL_REVISION: ALPHA_CATALOG_SHA256,
+    CAMPAIGN_CONTEXT_REVISION: CAMPAIGN_CONTEXT_CATALOG_SHA256,
+    CURRENT_REVISION: CURRENT_CATALOG_SHA256,
+}
+HISTORICAL_REVISIONS = frozenset({INITIAL_REVISION, CAMPAIGN_CONTEXT_REVISION})
 
 
 class SchemaState(StrEnum):
     EMPTY = "empty"
     ALPHA = "alpha"
+    LEGACY_REVISION = "legacy_revision"
     CURRENT = "current"
     UNKNOWN = "unknown"
     DRIFT = "drift"
@@ -58,12 +67,19 @@ def identify_schema(connection: sqlite3.Connection) -> SchemaState:
     if " ".join((version[3] or "").split()) != _VERSION_TABLE:
         return SchemaState.DRIFT
     revisions = connection.execute("SELECT version_num FROM main.alembic_version LIMIT 2").fetchall()
-    expected = {INITIAL_REVISION: ALPHA_CATALOG_SHA256, CURRENT_REVISION: CURRENT_CATALOG_SHA256}
-    if len(revisions) != 1 or revisions[0][0] not in expected:
+    if len(revisions) != 1 or revisions[0][0] not in REVISION_CATALOG_SHA256:
         return SchemaState.UNKNOWN
-    if catalog_digest([row for row in catalog if row != version]) != expected[revisions[0][0]]:
+    revision = revisions[0][0]
+    if catalog_digest([row for row in catalog if row != version]) != REVISION_CATALOG_SHA256[revision]:
         return SchemaState.DRIFT
-    return SchemaState.CURRENT
+    return SchemaState.CURRENT if revision == CURRENT_REVISION else SchemaState.LEGACY_REVISION
+
+
+def schema_revision(connection: sqlite3.Connection) -> str | None:
+    """Return the verified Alembic revision when catalog matches a known revision."""
+    if identify_schema(connection) not in (SchemaState.LEGACY_REVISION, SchemaState.CURRENT):
+        return None
+    return connection.execute("SELECT version_num FROM main.alembic_version").fetchone()[0]
 
 
 def has_active_campaign_scene(connection: sqlite3.Connection) -> bool:
@@ -93,7 +109,7 @@ def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
         if connection.execute("PRAGMA main.integrity_check(1)").fetchall() != [("ok",)]:
             return SchemaState.INVALID
         state = identify_schema(connection)
-        if state not in (SchemaState.ALPHA, SchemaState.CURRENT):
+        if state not in (SchemaState.ALPHA, SchemaState.LEGACY_REVISION, SchemaState.CURRENT):
             return state
         if connection.execute("PRAGMA main.foreign_key_check").fetchone() is not None:
             return SchemaState.INVALID
@@ -104,7 +120,7 @@ def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
 
 def supported_columns(connection: sqlite3.Connection) -> dict[str, set[str]]:
     """Source-version schema for offline backup/restore, never an unknown catalog."""
-    if inspect_schema(connection) not in (SchemaState.ALPHA, SchemaState.CURRENT):
+    if inspect_schema(connection) not in (SchemaState.ALPHA, SchemaState.LEGACY_REVISION, SchemaState.CURRENT):
         raise ValueError("Unsupported SQLite source catalog")
     return {name: {row[0] for row in connection.execute(
         "SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0", (name,))}

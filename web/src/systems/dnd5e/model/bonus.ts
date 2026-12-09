@@ -84,6 +84,24 @@ export function blockTotal(total: Total, data: unknown): number {
 }
 
 /**
+ * Новое значение хитов после правки на delta:
+ * - Урон (delta < 0) не обрезает текущие хиты искусственно до max, если current > max.
+ * - Лечение (delta > 0) ограничивается max; если current >= max, лечение является no-op.
+ */
+export function nextHp(current: number | undefined, max: number | undefined, delta: number): number {
+  const base = current ?? max ?? 0;
+  if (delta === 0) return base;
+  if (delta > 0) {
+    if (max !== undefined && max > 0) {
+      if (base >= max) return base;
+      return Math.min(max, base + delta);
+    }
+    return base + delta;
+  }
+  return Math.max(-999, base + delta);
+}
+
+/**
  * Новые хиты одной правкой: вылечили с 0 и ниже - заодно сбросить то, что
  * схема велит (resetOnHeal: отметки спасбросков от смерти). Одной командой,
  * чтобы хиты и отметки не разъехались.

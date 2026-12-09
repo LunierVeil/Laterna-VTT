@@ -38,5 +38,6 @@ def test_rest_and_websocket_route_registry_unchanged():
 def test_command_registry_unchanged():
     commands = {name: {key: handler.__name__ for key, handler in getattr(handlers, name).items()}
                 for name in ("HANDLERS", "CAMPAIGN_HANDLERS", "EPHEMERAL")}
+    assert commands["HANDLERS"].pop("token.state") == "token_state"
     assert commands["CAMPAIGN_HANDLERS"].pop("character.from_srd") == "character_from_srd"
     assert fingerprint(commands) == "b17c77e872c9b0752f1260032c1be30a2cfbbf034cd639af992927b88eb7ed6c"

@@ -141,7 +141,8 @@ def test_every_template_materializes_losslessly_into_existing_sheet(template):
     assert data['srd_import']['snapshot']['statblock'] == s.model_dump(mode='json')
     assert data['hp']['max'] == s.hit_points
     assert data['cr'] == s.challenge_rating and data['xp'] == s.xp
-    assert data['abilities'] == s.abilities.model_dump()
+    assert data['abilities'] == {k: {'score': v['score']} for k, v in s.abilities.model_dump().items()}
+    assert data['srd_import']['snapshot']['statblock']['abilities'] == s.abilities.model_dump(mode='json')
     assert data['speed'] == s.movement
     card_ids = []
     for source, target in [('traits','traits'), ('actions','actions'), ('bonus_actions','bonusActions'),

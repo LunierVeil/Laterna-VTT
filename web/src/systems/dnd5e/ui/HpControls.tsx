@@ -1,12 +1,10 @@
 import { useState } from "react";
+import { nextHp } from "../model/bonus";
 
 export function HpControls({ current, max, onSet }: { current?: number; max?: number; onSet: (v: number) => void }) {
   const [amount, setAmount] = useState("");
   const change = (delta: number) => {
-    const base = current ?? max ?? 0;
-    let next = base + delta;
-    if (max !== undefined) next = Math.min(next, max);
-    onSet(Math.max(-999, next));
+    onSet(nextHp(current, max, delta));
   };
   return (
     <div className="hp-controls">

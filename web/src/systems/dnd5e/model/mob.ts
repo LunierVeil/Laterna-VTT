@@ -162,3 +162,41 @@ export const srdMob: SheetSchema = {
     ...mob.tabs.slice(1),
   ],
 };
+
+const EXTENDED_STATBLOCK_KEYS = [
+  "actions",
+  "bonusActions",
+  "legendaryActions",
+  "lairActions",
+  "legendary_intro",
+  "lair_intro",
+  "savingThrows",
+  "skills",
+  "alignment",
+  "ac_details",
+  "hit_dice",
+  "xp",
+  "damage_vulnerabilities",
+  "damage_resistances",
+  "damage_immunities",
+  "condition_immunities",
+  "source_note",
+] as const;
+
+/**
+ * F07: выбор схемы отображения листа моба.
+ * При наличии srd_import (включая повреждённый или несовместимый архив) либо
+ * сохранённых расширенных полей статблока сохраняем доступ к полному набору
+ * полей srdMob, не скрывая их за fallback на узкую legacy-схему mob.
+ */
+export function selectMobSchema(data: Record<string, unknown> | undefined | null): SheetSchema {
+  if (!data || typeof data !== "object") return mob;
+  if (data.srd_import !== undefined && data.srd_import !== null) return srdMob;
+  for (const key of EXTENDED_STATBLOCK_KEYS) {
+    const value = data[key];
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    return srdMob;
+  }
+  return mob;
+}

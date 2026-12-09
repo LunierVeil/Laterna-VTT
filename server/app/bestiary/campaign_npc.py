@@ -26,7 +26,9 @@ def mob_from_srd(template_id: str, sheet_id: str) -> tuple[str, dict]:
         'kind': stat['creatureType'], 'size': stat['size'], 'alignment': stat['alignment'],
         'ac': stat['armorClass']['value'], 'hp': {'max': stat['hp']['max']},
         'hit_dice': stat['hp']['hitDice'], 'speed': stat['movement'],
-        'abilities': deepcopy(stat['abilityScores']),
+        # Каноническое поле характеристик — только score; modifier вычисляется на лету
+        # (оригинальный SRD {score, modifier} сохраняется в read-only srd_import.snapshot).
+        'abilities': {key: {'score': val['score']} for key, val in stat['abilityScores'].items()},
         'senses': stat['senses'], 'languages': stat['languages'],
         'cr': stat['challengeRating'], 'xp': stat['xp'],
         'srd_import': {

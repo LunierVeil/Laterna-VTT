@@ -16,7 +16,8 @@ export interface NpcAbility {
   readonly role?: "multiattack" | "spellcasting" | "innateSpellcasting";
   readonly usage?: readonly NpcUsage[];
   readonly resourceIds?: readonly string[];
-  readonly attack?: { readonly toHit?: string; readonly damage?: string; readonly damageType?: string };
+  readonly save?: string;
+  readonly attack?: { readonly toHit?: string; readonly damage?: string; readonly damageType?: string; readonly range?: string };
 }
 
 export interface NpcResource {
@@ -36,6 +37,7 @@ export interface NpcStatblock {
   readonly movement?: string;
   readonly abilityScores?: Readonly<Partial<Record<NpcAbilityKey, {
     readonly score: number;
+    /** Optional read-only derived hint; canonical value is score -> Math.floor((score - 10) / 2). */
     readonly modifier?: number;
   }>>>;
   readonly savingThrows?: readonly { readonly ability: NpcAbilityKey; readonly bonus: number }[];

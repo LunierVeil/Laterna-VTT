@@ -44,13 +44,15 @@ def test_active_pointer_is_authoritative(monkeypatch, experimental):
 
 
 def test_pb10_is_a_child_revision():
-    """T20/T33: the immutable Alpha revision remains the parent."""
+    """T20/T33: the immutable Alpha revision remains the ancestor of PB-10 and PB-21."""
     settings = Config()
     settings.set_main_option("script_location", str(Path(__file__).parents[1] / "app/migrations"))
     scripts = ScriptDirectory.from_config(settings)
+    pb10 = scripts.get_revision("0002_campaign_context")
+    assert pb10.down_revision == "0001_alpha_baseline"
     head = scripts.get_revision(scripts.get_current_head())
-    assert head.revision == "0002_campaign_context"
-    assert head.down_revision == "0001_alpha_baseline"
+    assert head.revision == "0003_token_instance_state"
+    assert head.down_revision == "0002_campaign_context"
 
 
 @contextmanager

@@ -76,6 +76,8 @@ def apply_set(data: dict, changes: object) -> dict:
         node = data
         for part in parts[:-1]:
             nxt = node.get(part)
+            if isinstance(nxt, list):
+                raise SheetError("нельзя обращаться по вложенному пути внутрь списка")
             if not isinstance(nxt, dict):
                 nxt = node[part] = {}
             node = nxt
@@ -89,6 +91,10 @@ def _at(data: dict, parts: list[str], create: bool = False):
     node = data
     for part in parts[:-1]:
         nxt = node.get(part)
+        if isinstance(nxt, list):
+            if not create:
+                return None, parts[-1]
+            raise SheetError("нельзя обращаться по вложенному пути внутрь списка")
         if not isinstance(nxt, dict):
             if not create:
                 return None, parts[-1]

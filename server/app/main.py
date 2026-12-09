@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI):
             schema = {table.name: set(table.columns.keys()) for table in Base.metadata.sorted_tables}
             state = check_storage(config.STORAGE_PATHS, server_dir=config.SERVER_DIR,
                                   cwd=config.STARTUP_CWD, env=os.environ, schema=schema,
-                                  require_supported_catalog=True)
+                                  require_supported_catalog=True, require_current_revision=True)
             if (activated or os.getenv("LANTERNA_REQUIRE_EXISTING") == "1") and state != "existing":
                 raise StorageError("Указанный восстановленный DataHome не содержит готовый стол.")
             prepare_storage(config.STORAGE_PATHS, state)
@@ -548,12 +548,27 @@ def token_visibility_mark(token: Token, regions: list[dict]) -> dict:
             "obscured": fog.contains_point(regions, token.x, token.y)}
 
 
+_CHAR_OWNER = "__char_owner_id"
+
+
 def token_for(token: dict, actor: Actor) -> dict:
-    """Токен глазами получателя: хиты моба видит ГМ и владелец токена.
-    Игроку они бы выдали, сколько осталось добить."""
-    if actor.is_gm or token.get("hp") is None or token.get("owner_id") == actor.id:
-        return token
-    return {**token, "hp": None}
+    """Токен глазами получателя: боевое состояние (hp, instance_state) видит
+    ГМ и владелец одновременно токена и связанного листа. Транзиентный ключ
+    владельца связанного листа всегда удаляется из wire DTO."""
+    char_owner_id = token.get(_CHAR_OWNER)
+    clean = {k: v for k, v in token.items() if k != _CHAR_OWNER}
+    if actor.is_gm:
+        return clean
+    owner_id = clean.get("owner_id")
+    char_id = clean.get("character_id")
+    allowed = (
+        owner_id is not None
+        and owner_id == actor.id
+        and (char_id is None or (char_owner_id is not None and char_owner_id == actor.id))
+    )
+    if allowed:
+        return clean
+    return {**clean, "hp": None, "instance_state": None}
 
 
 def event_for(actor: Actor, name: str, seq: int, payload: dict, hidden, cmd_id: str | None) -> dict:
@@ -611,12 +626,16 @@ def _visible(mark: dict, actor: Actor, index: int) -> bool:
 async def token_view(db: AsyncSession, token: Token | dict) -> dict:
     # Visibility transitions contain captured dicts, snapshots contain ORM rows.
     # Always use the same public representation, including the sheet portrait.
+    # Transient __char_owner_id is added here and ALWAYS stripped by token_for.
     data = dict(token) if isinstance(token, dict) else token.to_dict()
     data["portrait_url"] = None
+    char_owner_id = None
     if data.get("character_id"):
         character = await db.get(Character, data["character_id"])
         if character:
             data["portrait_url"] = _mob_portrait(character)
+            char_owner_id = character.owner_id
+    data[_CHAR_OWNER] = char_owner_id
     return data
 
 

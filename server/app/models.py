@@ -205,6 +205,9 @@ class Token(Base):
     # листа ранены по-разному. null - хиты берутся из листа (персонаж игрока).
     # Игрокам не уходят, кроме владельца токена (main.token_for).
     hp: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Состояние экземпляра моба (temp_hp, resources, slots) в формате JSON v1.
+    # null для PC/непривязанных токенов и существующих записей до первой мутации.
+    state_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Пока не используется. Понадобится на этапе освещения.
     vision_range: Mapped[float] = mapped_column(Float, default=0.0)
@@ -213,6 +216,8 @@ class Token(Base):
     scene: Mapped[Scene] = relationship(back_populates="tokens")
 
     def to_dict(self) -> dict:
+        from .token_state import parse_stored_state
+
         return {
             "id": self.id,
             "name": self.name,
@@ -225,6 +230,7 @@ class Token(Base):
             "owner_id": self.owner_id,
             "character_id": self.character_id,
             "hp": self.hp,
+            "instance_state": parse_stored_state(self.state_json),
             "vision_range": self.vision_range,
             "emits_light": self.emits_light,
         }
