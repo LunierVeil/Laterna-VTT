@@ -451,13 +451,20 @@ test('PB21B2 review fixes: role creation, reconnect input safety, read-only inst
     await tplSheet.getByRole('tab', {name:'Статблок', exact:true}).click();
     const resInput = tplSheet.getByLabel('Новый ресурс', {exact:true});
     await resInput.fill('Ресурс в реконнекте');
-    // Force disconnect on live socket and immediately attempt to submit while disconnected
-    await master.evaluate(() => { for (const ws of window.sceneSockets) { if (ws.readyState === 1) ws.close(); } });
-    await until(() => master.evaluate(async () => !(await import('/src/state/store.ts')).useUi.getState().connected), 'socket disconnected');
-    await tplSheet.locator('.mob-reconnect-banner').first().waitFor();
-    await tplSheet.getByRole('button', {name:'+ Ресурс', exact:true}).click();
-    assert.equal(await resInput.inputValue(), 'Ресурс в реконнекте', 'F04: resource input preserved when disconnected');
-    assert.match(await tplSheet.locator('.sheet-hint').first().textContent(), /Нет связи с сервером/, 'F04: explicit offline error shown');
+    // Force real network offline on master page so reconnect cannot outrace Playwright on slow CI runners
+    const cdp = await master.context().newCDPSession(master);
+    try {
+      await cdp.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+      await master.evaluate(() => { for (const ws of window.sceneSockets) { if (ws.readyState === 1) ws.close(); } });
+      await until(() => master.evaluate(async () => !(await import('/src/state/store.ts')).useUi.getState().connected), 'socket disconnected');
+      await tplSheet.locator('.mob-reconnect-banner').first().waitFor();
+      await tplSheet.getByRole('button', {name:'+ Ресурс', exact:true}).click();
+      assert.equal(await resInput.inputValue(), 'Ресурс в реконнекте', 'F04: resource input preserved when disconnected');
+      assert.match(await tplSheet.locator('.sheet-hint').first().textContent(), /Нет связи с сервером/, 'F04: explicit offline error shown');
+    } finally {
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).catch(() => {});
+      await cdp.detach().catch(() => {});
+    }
     // Wait for automatic reconnect and submit successfully
     await until(() => master.evaluate(async () => (await import('/src/state/store.ts')).useUi.getState().connected), 'socket reconnected');
     await tplSheet.getByRole('button', {name:'+ Ресурс', exact:true}).click();
