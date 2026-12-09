@@ -167,14 +167,18 @@ test("PB21-B2-F07: buildInstanceRichResources projects live token resources and 
   ]);
 });
 
-test("PB21-B2-F08: canControlInstanceCombat allows authorized legacy tokens without instance_state while blocking shared/foreign/mismatched tokens", () => {
-  // GM always authorized (including legacy NULL state_json, shared, foreign)
+test("PB21-B2-F08a: canControlInstanceCombat is fail-closed on missing/empty meId and allows authorized legacy tokens", () => {
+  // GM always authorized (including legacy NULL state_json, shared, foreign, even without meId)
   assert.equal(canControlInstanceCombat({ isGm: true, meId: "gm", tokenOwnerId: null, characterOwnerId: "gm" }), true);
-  assert.equal(canControlInstanceCombat({ isGm: true, meId: "gm", tokenOwnerId: "alice", characterOwnerId: "bob" }), true);
+  assert.equal(canControlInstanceCombat({ isGm: true, meId: undefined, tokenOwnerId: "alice", characterOwnerId: "bob" }), true);
 
-  // Authorized player owning both token and mob template -> allowed (even when instance_state is null!)
+  // Authorized player with confirmed meId owning both token and mob template -> allowed (even when instance_state is null!)
   assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: "alice", characterOwnerId: "alice" }), true);
-  assert.equal(canControlInstanceCombat({ isGm: false, tokenOwnerId: "alice", characterOwnerId: "alice" }), true);
+
+  // Fail-closed: undefined, null, empty, or whitespace meId MUST NOT grant access even if owners match
+  for (const badMe of [undefined, null, "", "   "]) {
+    assert.equal(canControlInstanceCombat({ isGm: false, meId: badMe, tokenOwnerId: "alice", characterOwnerId: "alice" }), false);
+  }
 
   // Unauthorized player (different meId)
   assert.equal(canControlInstanceCombat({ isGm: false, meId: "bob", tokenOwnerId: "alice", characterOwnerId: "alice" }), false);
@@ -188,4 +192,30 @@ test("PB21-B2-F08: canControlInstanceCombat allows authorized legacy tokens with
 
   // Unowned character
   assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: "alice", characterOwnerId: null }), false);
+});
+
+test("PB21-B2-F08b: uninitialized/corrupted null instance_state never fabricates full or zero remainders for authorized viewers", () => {
+  const data = {
+    slots: { "1": { total: 4 }, "2": { total: 2 } },
+    resources: [{ id: "i-res1", name: "Рывок", max: 3, rest: "short" }],
+    equipment: [{ id: "c-eq1", name: "Кинжал", qty: 1 }],
+  };
+  // Authorized viewer with instance_state=null (legacy NULL or corrupted JSON): remainders stay undefined
+  assert.deepEqual(readInstanceSlots(data, null, true), [
+    { level: 1, total: 4, remaining: undefined },
+    { level: 2, total: 2, remaining: undefined },
+  ]);
+  assert.deepEqual(buildInstanceRichResources(data, null, true), [
+    { id: "i-res1", name: "Рывок", current: undefined, max: 3 },
+    { id: "c-eq1", name: "Кинжал", qty: 1 },
+  ]);
+  // Once initialized by server, exact authoritative values are projected
+  assert.deepEqual(readInstanceSlots(data, { "1": 3, "2": 2 }, true), [
+    { level: 1, total: 4, remaining: 3 },
+    { level: 2, total: 2, remaining: 2 },
+  ]);
+  assert.deepEqual(buildInstanceRichResources(data, { "i-res1": 2 }, true), [
+    { id: "i-res1", name: "Рывок", current: 2, max: 3 },
+    { id: "c-eq1", name: "Кинжал", qty: 1 },
+  ]);
 });

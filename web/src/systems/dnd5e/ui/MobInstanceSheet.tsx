@@ -101,8 +101,9 @@ export function MobInstanceSheet({
     tokenOwnerId: token.owner_id,
     characterOwnerId: character.owner_id,
   });
+  const hasKnownState = hasCombatAccess && state != null;
   const curHp = hasCombatAccess && typeof token.hp === "number" ? token.hp : undefined;
-  const tempHp = hasCombatAccess && state ? state.temp_hp : 0;
+  const tempHp = hasKnownState ? state.temp_hp : 0;
   const bar = hasCombatAccess ? computeHpBarLayout(curHp, maxHp, tempHp) : { visible: false, mainRatio: 0, tempRatio: 0, healthRatio: 0, label: "" };
 
   const [tempInput, setTempInput] = useState("");
@@ -259,6 +260,11 @@ export function MobInstanceSheet({
                   Боевое состояние этого экземпляра недоступно (нет прав на токен).
                 </p>
               )}
+              {hasCombatAccess && !hasKnownState && (
+                <p className="mob-acl-notice" role="status">
+                  Состояние ресурсов, ячеек и временных HP ещё не инициализировано и будет определено сервером при первом игровом действии.
+                </p>
+              )}
 
               {bar.visible && (
                 <div className="mob-hp-bar" aria-label={`Полоска здоровья: ${bar.label}`}>
@@ -376,7 +382,7 @@ export function MobInstanceSheet({
                 <h3>Ресурсы экземпляра</h3>
                 <ul className="mob-res-list">
                   {resources.map((res) => {
-                    const remaining = hasCombatAccess ? (state?.resources?.[res.id] ?? res.max) : undefined;
+                    const remaining = hasKnownState ? (state.resources[res.id] ?? res.max) : undefined;
                     return (
                       <li key={res.id} className="mob-res-row" data-resource-id={res.id}>
                         <span>
@@ -392,7 +398,7 @@ export function MobInstanceSheet({
                             <button
                               className="tool"
                               aria-label={`Потратить ${res.name}`}
-                              disabled={(remaining ?? 0) <= 0}
+                              disabled={remaining !== undefined ? remaining <= 0 : res.max <= 0}
                               onClick={() => sendState({ op: "resource", resource_id: res.id, delta: -1 })}
                             >
                               −
@@ -405,13 +411,13 @@ export function MobInstanceSheet({
                             <button
                               className="tool"
                               aria-label={`Восстановить ${res.name}`}
-                              disabled={(remaining ?? 0) >= res.max}
+                              disabled={remaining === undefined || remaining >= res.max}
                               onClick={() => sendState({ op: "resource", resource_id: res.id, delta: 1 })}
                             >
                               +
                             </button>
                           )}
-                          {hasCombatAccess && res.rest === "recharge" && (remaining ?? 0) < res.max && (
+                          {hasKnownState && res.rest === "recharge" && (remaining ?? 0) < res.max && (
                             <button
                               className="tool tool-active"
                               onClick={() => sendState({ op: "resource", resource_id: res.id, value: res.max })}
@@ -439,7 +445,7 @@ export function MobInstanceSheet({
                         <button
                           className="tool"
                           aria-label={`Потратить ячейку ${level} круга`}
-                          disabled={(remaining ?? 0) <= 0}
+                          disabled={remaining !== undefined ? remaining <= 0 : total <= 0}
                           onClick={() => sendState({ op: "slot", level, delta: -1 })}
                         >
                           −
@@ -452,7 +458,7 @@ export function MobInstanceSheet({
                         <button
                           className="tool"
                           aria-label={`Восстановить ячейку ${level} круга`}
-                          disabled={(remaining ?? 0) >= total}
+                          disabled={remaining === undefined || remaining >= total}
                           onClick={() => sendState({ op: "slot", level, delta: 1 })}
                         >
                           +
@@ -637,10 +643,10 @@ export function MobInstanceSheet({
                             {linked && hasCombatAccess && (
                               <button
                                 className="tool"
-                                disabled={(state?.resources?.[linked.id] ?? linked.max) <= 0}
+                                disabled={hasKnownState ? (state.resources[linked.id] ?? linked.max) <= 0 : linked.max <= 0}
                                 onClick={() => sendState({ op: "resource", resource_id: linked.id, delta: -1 })}
                               >
-                                −1 {linked.name} ({state?.resources?.[linked.id] ?? linked.max}/{linked.max})
+                                −1 {linked.name} ({hasKnownState ? (state.resources[linked.id] ?? linked.max) : "—"}/{linked.max})
                               </button>
                             )}
                           </div>

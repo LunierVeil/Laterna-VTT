@@ -7,8 +7,8 @@ export type SelectedToken = Pick<
 >;
 
 /**
- * PB21-B2-F08: UI authorization check matching server `_require_token_state_access` / `token_for`.
- * Authorizes GM or a player who explicitly owns BOTH the token and its linked mob template.
+ * PB21-B2-F08 / F08a: Fail-closed UI authorization check matching server `_require_token_state_access` / `token_for`.
+ * Authorizes GM or a player with a confirmed non-empty `meId` who explicitly owns BOTH the token and its linked mob template.
  * Intentionally does NOT require `instance_state != null`, so migrated legacy mob tokens with
  * `NULL state_json` remain accessible for lazy server initialization on their first mutation.
  */
@@ -19,7 +19,8 @@ export function canControlInstanceCombat(params: {
   characterOwnerId: string | null | undefined;
 }): boolean {
   if (params.isGm) return true;
+  const me = typeof params.meId === "string" ? params.meId.trim() : "";
+  if (!me) return false;
   if (!params.tokenOwnerId || !params.characterOwnerId) return false;
-  if (params.tokenOwnerId !== params.characterOwnerId) return false;
-  return params.meId === undefined ? true : params.tokenOwnerId === params.meId;
+  return params.tokenOwnerId === me && params.characterOwnerId === me;
 }

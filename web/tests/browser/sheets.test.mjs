@@ -398,9 +398,9 @@ test('PB21B2 review fixes: role creation, reconnect input safety, read-only inst
     const ownInst = observer.locator('.mob-instance-sheet');
     await ownInst.waitFor();
     assert.equal(await ownInst.locator('.mob-acl-notice').count(), 0, 'F08: authorized player has no ACL denial notice');
-    const ownHpInput = ownInst.locator('.hp-step input');
-    await ownHpInput.fill('4');
-    await ownInst.getByRole('button', {name:'урон', exact:true}).click();
+    const ownHpInput = ownInst.getByLabel('изменить хиты на');
+    await ownHpInput.fill('-4');
+    await ownHpInput.press('Enter');
     await until(async () => (await scene(observer)).tokens.find(t => t.id === ownCompTok.id)?.hp === 20, 'F08: authorized player companion damage persisted');
     await ownInst.getByRole('button', {name:'Закрыть', exact:true}).click();
 

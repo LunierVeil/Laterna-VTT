@@ -398,9 +398,11 @@ function Circle({
   const total = num(get(data, `${block.slots}.${level}.total`));
   const safeTotal = total ?? 0;
   // У PC "Осталось" хранится в slots.N.left; у mob остаток живёт только в Token.state_json.slots.
+  // PB21-B2-F08b: при отсутствии инициализированного instanceSlots (legacy NULL / повреждённый JSON)
+  // не подставляем safeTotal как достоверный остаток.
   const left = mobTemplate
-    ? (canMutateSlots
-        ? (instanceSlots && typeof instanceSlots[String(level)] === "number" ? instanceSlots[String(level)] : safeTotal)
+    ? (canMutateSlots && instanceSlots != null
+        ? (typeof instanceSlots[String(level)] === "number" ? instanceSlots[String(level)] : safeTotal)
         : undefined)
     : (num(get(data, `${block.slots}.${level}.left`)) ?? total);
   const hasMobSlot = safeTotal > 0 || (typeof left === "number" && left > 0);
@@ -420,18 +422,18 @@ function Circle({
                   <button
                     className="tool"
                     aria-label={`Потратить ячейку ${level} круга`}
-                    disabled={(left ?? 0) <= 0}
+                    disabled={left !== undefined ? left <= 0 : safeTotal <= 0}
                     onClick={() => onSlotDelta(level, -1)}
                   >
                     −
                   </button>
                   <span className="slot-instance-count">
-                    {left ?? safeTotal}/{safeTotal}
+                    {left !== undefined ? left : "—"}/{safeTotal}
                   </span>
                   <button
                     className="tool"
                     aria-label={`Восстановить ячейку ${level} круга`}
-                    disabled={(left ?? 0) >= safeTotal}
+                    disabled={left === undefined || left >= safeTotal}
                     onClick={() => onSlotDelta(level, 1)}
                   >
                     +

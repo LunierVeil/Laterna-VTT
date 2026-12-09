@@ -127,13 +127,14 @@ export function readInstanceSlots(
 ): InstanceSlotView[] {
   const raw = data.slots;
   const slotsObj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const hasKnownState = hasCombatAccess && instanceSlots != null;
   const out: InstanceSlotView[] = [];
   for (let level = 1; level <= 9; level++) {
     const entry = slotsObj[String(level)];
     const rawTotal = entry && typeof entry === "object" ? (entry as Record<string, unknown>).total : undefined;
     const total = typeof rawTotal === "number" && Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 0;
-    const instRaw = hasCombatAccess && instanceSlots ? instanceSlots[String(level)] : undefined;
-    const remaining = hasCombatAccess
+    const instRaw = hasKnownState ? instanceSlots[String(level)] : undefined;
+    const remaining = hasKnownState
       ? (typeof instRaw === "number" && Number.isInteger(instRaw) && instRaw >= 0 ? instRaw : total)
       : undefined;
     if (total > 0 || (remaining !== undefined && remaining > 0)) {
@@ -162,6 +163,7 @@ export function buildInstanceRichResources(
   instanceResources: Record<string, number> | null | undefined,
   hasCombatAccess = true,
 ): InstanceRichResource[] {
+  const hasKnownState = hasCombatAccess && instanceResources != null;
   const out: InstanceRichResource[] = [];
   if (Array.isArray(data.resources)) {
     for (const entry of data.resources) {
@@ -170,13 +172,13 @@ export function buildInstanceRichResources(
       const id = typeof item.id === "string" ? item.id : undefined;
       const max = typeof item.max === "number" && Number.isInteger(item.max) && item.max >= 0 ? item.max : undefined;
       const instVal =
-        hasCombatAccess && id && instanceResources && typeof instanceResources[id] === "number"
+        hasKnownState && id && typeof instanceResources[id] === "number"
           ? instanceResources[id]
           : undefined;
       out.push({
         id: item.id,
         name: item.name,
-        current: hasCombatAccess ? (instVal ?? max) : undefined,
+        current: hasKnownState ? (instVal ?? max) : undefined,
         max,
       });
     }
