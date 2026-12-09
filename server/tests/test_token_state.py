@@ -209,25 +209,27 @@ def test_resources_slots_lazy_init_and_orphan_pruning():
     assert state["resources"] == {"res-turn": 2}
     assert state["slots"] == {}
 
-    # Restore capped at max; over-max value preserved on positive delta and reduced normally on negative delta
-    _, state = apply_resource(20, state, data, "res-turn", value=5)
-    assert state["resources"]["res-turn"] == 5
+    # Boundary absolute sets within 0..template_max
+    _, state = apply_resource(20, state, data, "res-turn", value=3)
+    assert state["resources"]["res-turn"] == 3
     _, state = apply_resource(20, state, data, "res-turn", delta=1)
-    assert state["resources"]["res-turn"] == 5
+    assert state["resources"]["res-turn"] == 3
     _, state = apply_resource(20, state, data, "res-turn", delta=-1)
-    assert state["resources"]["res-turn"] == 4
+    assert state["resources"]["res-turn"] == 2
     _, state = apply_resource(20, state, data, "res-turn", delta=-10)
     assert state["resources"]["res-turn"] == 0
+    _, state = apply_resource(20, state, data, "res-turn", value=0)
+    assert state["resources"]["res-turn"] == 0
 
-    # Slots lazy init + bounds
+    # Slots lazy init + bounds within 0..template_max
     _, state = apply_slot(20, state, data, 1, delta=-1)
     assert state["slots"]["1"] == 3
-    _, state = apply_slot(20, state, data, 1, value=MAX_SLOT_VALUE)
-    assert state["slots"]["1"] == MAX_SLOT_VALUE
-    _, state = apply_slot(20, state, data, 1, delta=1)
-    assert state["slots"]["1"] == MAX_SLOT_VALUE
+    _, state = apply_slot(20, state, data, 1, value=4)
+    assert state["slots"]["1"] == 4
+    _, state = apply_slot(20, state, data, 1, value=0)
+    assert state["slots"]["1"] == 0
 
-    # Validation errors
+    # Validation errors (including PB21-B1-F02: value > template_max rejected)
     with pytest.raises(CommandError):
         apply_resource(20, state, data, "missing", delta=-1)
     with pytest.raises(CommandError):
@@ -235,13 +237,77 @@ def test_resources_slots_lazy_init_and_orphan_pruning():
     with pytest.raises(CommandError):
         apply_resource(20, state, data, "res-turn")
     with pytest.raises(CommandError):
+        apply_resource(20, state, data, "res-turn", value=4)
+    with pytest.raises(CommandError):
+        apply_resource(20, state, data, "res-turn", value=-1)
+    with pytest.raises(CommandError):
         apply_resource(20, state, data, "res-turn", value=MAX_RESOURCE_VALUE + 1)
+    with pytest.raises(CommandError):
+        apply_slot(20, state, data, 1, value=5)
+    with pytest.raises(CommandError):
+        apply_slot(20, state, data, 1, value=MAX_SLOT_VALUE)
+    with pytest.raises(CommandError):
+        apply_slot(20, state, data, 1, value=-1)
     with pytest.raises(CommandError):
         apply_slot(20, state, data, 2, delta=-1)  # not defined in template
     with pytest.raises(CommandError):
         apply_slot(20, state, data, 0, delta=-1)
     with pytest.raises(CommandError):
         apply_slot(20, state, data, True, delta=-1)
+
+
+def test_pb21_b1_f02_absolute_counter_bounds_and_existing_over_max():
+    # Template maxes lowered from 5 -> 3 (resource) and 6 -> 4 (slot 1), plus zero-max boundary
+    data = _mob_template(
+        resources=[
+            {"id": "res-turn", "name": "Legendary", "max": 3, "rest": "turn"},
+            {"id": "res-zero", "name": "Disabled", "max": 0, "rest": "long"},
+        ],
+        slots={"1": {"total": 4}, "2": {"total": 0}},
+    )
+    # Pre-existing instance state holds over-max counts saved before template max was reduced
+    state = {"v": 1, "temp_hp": 4, "resources": {"res-turn": 5}, "slots": {"1": 6}}
+
+    # Zero-max boundary: value=0 allowed, value=1 rejected, delta=+1 is no-op
+    _, state = apply_resource(20, state, data, "res-zero", value=0)
+    assert state["resources"]["res-zero"] == 0
+    _, state = apply_resource(20, state, data, "res-zero", delta=1)
+    assert state["resources"]["res-zero"] == 0
+    with pytest.raises(CommandError):
+        apply_resource(20, state, data, "res-zero", value=1)
+    _, state = apply_slot(20, state, data, 2, value=0)
+    assert state["slots"]["2"] == 0
+    with pytest.raises(CommandError):
+        apply_slot(20, state, data, 2, value=1)
+
+    # Damage/heal/rest/replenish/spend preserve existing over-max without unexpected reset
+    hp, state = apply_damage(20, state, data, 2)
+    assert (hp, state["temp_hp"], state["resources"]["res-turn"], state["slots"]["1"]) == (20, 2, 5, 6)
+    _, state = apply_resource(20, state, data, "res-turn", delta=1)
+    assert state["resources"]["res-turn"] == 5
+    _, state = apply_slot(20, state, data, 1, delta=1)
+    assert state["slots"]["1"] == 6
+    _, state = apply_rest(20, state, data, ["long"], clear_temp_hp=False)
+    assert state["resources"]["res-turn"] == 5
+    assert state["slots"]["1"] == 6
+
+    # Spend reduces normally by 1 without snapping down to template max
+    _, state = apply_resource(20, state, data, "res-turn", delta=-1)
+    assert state["resources"]["res-turn"] == 4
+    _, state = apply_slot(20, state, data, 1, delta=-1)
+    assert state["slots"]["1"] == 5
+
+    # Absolute value still cannot set any value above current template max
+    with pytest.raises(CommandError):
+        apply_resource(20, state, data, "res-turn", value=4)
+    with pytest.raises(CommandError):
+        apply_slot(20, state, data, 1, value=5)
+
+    # Absolute value within 0..template_max succeeds
+    _, state = apply_resource(20, state, data, "res-turn", value=3)
+    assert state["resources"]["res-turn"] == 3
+    _, state = apply_slot(20, state, data, 1, value=4)
+    assert state["slots"]["1"] == 4
 
 
 def test_rest_semantics_and_never_auto_restores_recharge():

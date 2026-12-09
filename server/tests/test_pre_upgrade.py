@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import automatic_backup as auto, instance_backup as backup, pre_upgrade as gate
+from app import alpha_upgrade, automatic_backup as auto, instance_backup as backup, pre_upgrade as gate
 from app.data_home import resolve_storage
 from app.instance_restore import restore_backup
+from app.schema_catalog import INITIAL_REVISION, supported_columns
 from app.storage_lock import own_storage
 from .test_instance_backup import storage  # noqa: F401
 from .test_storage_preflight import snapshot  # noqa: F401
@@ -255,11 +256,59 @@ def test_real_linux_mount_and_durability(storage, tmp_path):
     assert backup.verify_backup(result.snapshot, schema)["complete"]
     restored = tmp_path / "Восстановленный экземпляр"
     restore_backup(result.snapshot, restored, schema)
+
     server = Path(__file__).resolve().parents[1]
-    env = dict(os.environ, PYTHONPATH=str(server), LANTERNA_DATA_HOME=str(restored),
-               LANTERNA_AUTO_BACKUP="0", LANTERNA_REQUIRE_EXISTING="1")
+    base_env = dict(os.environ, PYTHONPATH=str(server), LANTERNA_AUTO_BACKUP="0", LANTERNA_REQUIRE_EXISTING="1")
     for name in ("DATABASE_URL", "UPLOAD_DIR", "GM_KEY_FILE", "LANTERNA_GM_KEY", "LANTERNA_PORTABLE"):
-        env.pop(name, None)
+        base_env.pop(name, None)
+
+    # Restored Alpha DB must NOT boot directly under current runtime (PB-08 require_current_revision)
+    restored_db = restored / "lanterna.db"
+    before_reject = restored_db.read_bytes()
+    rejected = subprocess.run([sys.executable, "-c", """
+import asyncio
+from app import main
+async def start():
+    async with main.lifespan(main.app):
+        raise AssertionError('unmigrated Alpha DataHome must not start')
+asyncio.run(start())
+"""], cwd=tmp_path, env={**base_env, "LANTERNA_DATA_HOME": str(restored)},
+        capture_output=True, text=True, timeout=20)
+    assert rejected.returncode != 0
+    assert "StorageError" in rejected.stderr and "alpha" in rejected.stderr.lower(), rejected.stderr
+    assert restored_db.read_bytes() == before_reject
+
+    # Approved offline migration lifecycle on real Linux mount: Alpha -> 0001 -> 0003
+    restored_paths = resolve_storage({"LANTERNA_DATA_HOME": str(restored)}, server_dir=tmp_path, cwd=tmp_path)
+    stage_0001 = tmp_path / "Этап 0001"
+    stage_0003 = tmp_path / "Этап 0003"
+    alpha_upgrade.prepare_alpha_upgrade(restored_paths, stage_0001, server_dir=tmp_path, cwd=tmp_path, env={})
+    fence_0001 = json.loads((stage_0001 / gate.FENCE).read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(stage_0001 / "lanterna.db")) as db:
+        campaign_id = db.execute("SELECT id FROM campaigns").fetchone()[0]
+    stage_0001_paths = resolve_storage({"LANTERNA_DATA_HOME": str(stage_0001)}, server_dir=tmp_path, cwd=tmp_path)
+    alpha_upgrade.prepare_beta_upgrade(
+        stage_0001_paths,
+        stage_0003,
+        server_dir=tmp_path,
+        cwd=tmp_path,
+        env={},
+        source_revision=INITIAL_REVISION,
+        active_campaign_id=campaign_id,
+        expected_fence=fence_0001,
+    )
+
+    # Verify PB-06 backup/restore on the migrated 0003 DataHome, then start real main.lifespan
+    with closing(sqlite3.connect(stage_0003 / "lanterna.db")) as db:
+        current_schema = supported_columns(db)
+    backup_0003 = tmp_path / "Резервная копия 0003"
+    migrated_paths = resolve_storage({"LANTERNA_DATA_HOME": str(stage_0003)}, server_dir=tmp_path, cwd=tmp_path)
+    with own_storage(migrated_paths):
+        backup.create_backup(migrated_paths, backup_0003, current_schema, external_key=False)
+    assert backup.verify_backup(backup_0003, current_schema)["complete"]
+    runnable = tmp_path / "Рабочий 0003"
+    restore_backup(backup_0003, runnable, current_schema)
+
     process = subprocess.run([sys.executable, "-c", """
 import asyncio
 from app import main
@@ -267,7 +316,8 @@ async def start():
     async with main.lifespan(main.app):
         assert main.roles.is_gm_key('fixture-key')
 asyncio.run(start())
-"""], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
+"""], cwd=tmp_path, env={**base_env, "LANTERNA_DATA_HOME": str(runnable)},
+        capture_output=True, text=True, timeout=20)
     assert process.returncode == 0, process.stderr
 
 

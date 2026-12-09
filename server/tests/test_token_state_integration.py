@@ -556,3 +556,130 @@ def test_b1_g04_canonical_resources_derived_modifier_and_b1_g05_legacy_compatibi
             await engine.dispose()
 
     asyncio.run(check())
+
+
+def test_pb21_b1_f01_resource_identity_reuse_and_legacy_normalization(tmp_path):
+    """PB21-B1-F01: character.update cannot mint arbitrary or previously deleted resource IDs,
+    while preserving safe editing of existing IDs, legacy ID-less rows, unknown fields and RichText."""
+    db_file = tmp_path / "f01_resource_reuse.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c1 = Campaign(id="c1", name="C1", active_scene_id="s1")
+                s1 = Scene(id="s1", campaign_id="c1", name="S1")
+                gm1 = User(id="gm1", campaign_id="c1", name="GM1", password_hash="x", is_gm=True)
+                db.add_all([c1, s1, gm1])
+                await db.flush()
+                actor = Actor("gm1", "GM1", True, campaign_id="c1")
+
+                _, created = await handlers.character_create(db, c1, actor, {"name": "Дракон", "system": "mob"})
+                mob_id = created["character"]["id"]
+                await handlers.character_update(db, c1, actor, {"id": mob_id, "set": {"hp.max": 60}})
+
+                # Client cannot mint a new resource ID via character.update
+                with pytest.raises(CommandError):
+                    await handlers.character_update(db, c1, actor, {
+                        "id": mob_id,
+                        "set": {"resources": [{"id": "client-custom-id", "name": "Дыхание", "max": 3}]},
+                    })
+
+                # Server issues the resource ID via character.list(op="add"), ignoring any client id
+                _, added = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"id": "ignored-client-id", "name": "Дыхание", "max": 3, "rest": "short", "meta": "keep"},
+                })
+                rid = added["character"]["data"]["resources"][0]["id"]
+                assert rid.startswith("i-") and rid != "ignored-client-id"
+                assert added["character"]["data"]["resources"][0]["meta"] == "keep"
+
+                # Place token and spend resource 3 -> 1
+                _, placed = await handlers.token_add(db, s1, actor, {"character_id": mob_id, "x": 100, "y": 100})
+                tid = placed["token"]["id"]
+                _, spent = await handlers.token_state(db, s1, actor, {
+                    "id": tid, "op": "resource", "resource_id": rid, "delta": -2,
+                })
+                assert spent["token"]["instance_state"]["resources"][rid] == 1
+
+                # Remove resource via character.list(op="remove") BEFORE any further token mutation
+                await handlers.character_list(db, c1, actor, {
+                    "id": mob_id, "path": "resources", "op": "remove", "item_id": rid,
+                })
+
+                # Attempting to recreate/reuse deleted rid via character.update MUST be rejected
+                with pytest.raises(CommandError):
+                    await handlers.character_update(db, c1, actor, {
+                        "id": mob_id,
+                        "set": {"resources": [{"id": rid, "name": "Подмена", "max": 5}]},
+                    })
+
+                # Adding a replacement via character.list(op="add") even with deleted rid mints a brand-new server ID
+                _, readded = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"id": rid, "name": "Новое дыхание", "max": 5, "rest": "long"},
+                })
+                new_rid = readded["character"]["data"]["resources"][0]["id"]
+                assert new_rid.startswith("i-") and new_rid != rid
+
+                # Next token.state starts fresh from new_rid max (5 -> 4), NOT stale count 1, and prunes rid
+                _, after = await handlers.token_state(db, s1, actor, {
+                    "id": tid, "op": "resource", "resource_id": new_rid, "delta": -1,
+                })
+                assert after["token"]["instance_state"]["resources"] == {new_rid: 4}
+                assert rid not in after["token"]["instance_state"]["resources"]
+
+                # Safe editing of existing server-issued resource + legacy ID-less normalization + RichText preservation
+                richtext_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [
+                    {"type": "resource", "attrs": {"id": new_rid}},
+                ]}]}
+                legacy_row = {"name": "Старый заряд", "max": 2, "unknown_flag": "keep", "note": richtext_doc}
+                raw_mob = await db.get(Character, mob_id)
+                assert raw_mob is not None
+                raw_data = json.loads(raw_mob.data_json)
+                raw_data["resources"].insert(0, legacy_row)
+                raw_data["traits"] = [{"id": "tr-1", "title": "Способность", "doc": richtext_doc}]
+                raw_mob.data_json = json.dumps(raw_data)
+                await db.flush()
+
+                # Round-trip edit of existing ID-bearing resource preserves legacy ID-less row, unknown fields and RichText
+                _, edited = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id,
+                    "set": {
+                        "resources": [
+                            legacy_row,
+                            {"id": new_rid, "name": "Обновлённое дыхание", "max": 6, "rest": "long", "extra": 7},
+                        ]
+                    },
+                })
+                assert edited["character"]["data"]["resources"][0] == legacy_row
+                assert edited["character"]["data"]["resources"][1]["id"] == new_rid
+                assert edited["character"]["data"]["resources"][1]["extra"] == 7
+                assert edited["character"]["data"]["traits"][0]["doc"] == richtext_doc
+
+                # Safe normalization of legacy ID-less row: add tracked server-ID entry via character.list, then drop ID-less row
+                _, normalized_add = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"name": legacy_row["name"], "max": legacy_row["max"], "unknown_flag": "keep", "note": richtext_doc},
+                })
+                tracked_rows = [r for r in normalized_add["character"]["data"]["resources"] if "id" in r]
+                assert len(tracked_rows) == 2
+                _, cleaned = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id, "set": {"resources": tracked_rows},
+                })
+                assert len(cleaned["character"]["data"]["resources"]) == 2
+                assert all(r["id"].startswith("i-") for r in cleaned["character"]["data"]["resources"])
+                assert cleaned["character"]["data"]["resources"][1]["unknown_flag"] == "keep"
+                assert cleaned["character"]["data"]["resources"][1]["note"] == richtext_doc
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())

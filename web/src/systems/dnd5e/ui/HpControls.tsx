@@ -1,10 +1,12 @@
 import { useState } from "react";
+import type { HealthControlsProps } from "../../../entities/character/ui/health-slot";
 import { nextHp } from "../model/bonus";
 
-export function HpControls({ current, max, onSet }: { current?: number; max?: number; onSet: (v: number) => void }) {
+export function HpControls({ current, max, onSet, onDelta }: HealthControlsProps) {
   const [amount, setAmount] = useState("");
   const change = (delta: number) => {
-    onSet(nextHp(current, max, delta));
+    if (onDelta) onDelta(delta);
+    else onSet(nextHp(current, max, delta));
   };
   return (
     <div className="hp-controls">

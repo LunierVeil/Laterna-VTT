@@ -156,4 +156,10 @@ test("nextHp: урон не режет current > max, лечение при curr
   assert.equal(nextHp(10, 0, 5), 15);
   assert.equal(nextHp(5, 10, 0), 5);
   assert.equal(nextHp(-995, 10, -20), -999);
+  assert.equal(nextHp(-999, 10, -5), -999);
+  // PB21-B1-F04: damage on values already below -999 must never increase HP
+  assert.equal(nextHp(-1500, 10, -5), -1505);
+  assert.equal(nextHp(-99998, 10, -5), -99999);
+  assert.equal(nextHp(-99999, 10, -5), -99999);
+  assert.equal(nextHp(-150000, 10, -5), -150000);
 });

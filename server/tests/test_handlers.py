@@ -283,7 +283,11 @@ def test_mob_sheet_edits_preserve_three_instances_hp_and_legacy_gear(client, gm,
         })["data"]["equipment"][0]
         assert gear["doc"] == doc
         traits = [{"id": "trait-a", "title": "Засада", "doc": doc}]
-        resources = [{"id": "resource-a", "name": "Заряды", "current": 1, "max": 2}]
+        added_resource = update("character.list", {
+            "path": "resources", "op": "add", "item": {"name": "Заряды", "current": 1, "max": 2},
+        })["data"]["resources"][0]
+        assert added_resource["id"].startswith("i-")
+        resources = [{**added_resource, "name": "Заряды (обновлено)", "max": 3}]
         saved = update("character.update", {"name": "Переименованный гоблин", "set": {
             "traits": traits, "resources": resources,
         }})

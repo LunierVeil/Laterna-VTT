@@ -4,7 +4,7 @@ import type { SelectedToken } from "../../../entities/token/model/selection";
 import { uploadImage } from "../../../shared/api/upload";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { TokenAnchorPort } from "../../../entities/scene/model/scene-port";
-import type { CharacterPresentation } from "../../../entities/character/model/definition";
+import type { CharacterPresentation, HealthChange } from "../../../entities/character/model/definition";
 import type { HealthControlResolver } from "../../../entities/character/ui/health-slot";
 import { Icon } from "../../../shared/ui/icons/icons";
 
@@ -29,7 +29,7 @@ export function TokenCard({
   socket,
   stageRef,
 }: {
-  presentation: Pick<CharacterPresentation, "tokenInspector" | "healthChange">;
+  presentation: Pick<CharacterPresentation, "tokenInspector" | "healthChange" | "healthDelta">;
   healthControl: HealthControlResolver;
   socket: SceneSocket;
   stageRef: React.MutableRefObject<TokenAnchorPort | null>;
@@ -95,6 +95,17 @@ export function TokenCard({
     </div>
   );
 
+  const dispatchHealth = (change: HealthChange | undefined) => {
+    if (!character) return;
+    if (change?.target === "token_state") {
+      socket.send("token.state", { id: selected.id, op: change.op, amount: change.amount });
+    } else if (change?.target === "token") {
+      socket.send("token.update", { id: selected.id, hp: change.hp });
+    } else if (change?.target === "character") {
+      socket.send("character.update", { id: character.id, set: change.set });
+    }
+  };
+
   return (
     <div className="token-card" ref={root} style={{ visibility: "hidden" }}>
       <div className="token-card-head">
@@ -115,11 +126,12 @@ export function TokenCard({
             <HealthControls
               current={view.health.current}
               max={view.health.max}
-              onSet={(v) => {
-                const change = presentation.healthChange(character, selected, v);
-                if (change?.target === "token") socket.send("token.update", { id: selected.id, hp: change.hp });
-                else if (change?.target === "character") socket.send("character.update", { id: character.id, set: change.set });
-              }}
+              onSet={(v) => dispatchHealth(presentation.healthChange(character, selected, v))}
+              onDelta={
+                presentation.healthDelta
+                  ? (delta) => dispatchHealth(presentation.healthDelta!(character, selected, delta))
+                  : undefined
+              }
             />
           )}
         </>

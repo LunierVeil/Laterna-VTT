@@ -256,6 +256,8 @@ def apply_resource(hp: int | None, state: dict, data: dict, resource_id: object,
             nxt = current
     else:
         nxt = _require_int(value, "value", 0, MAX_RESOURCE_VALUE)
+        if nxt > res_max:
+            raise CommandError(f"значение ресурса не может превышать максимум шаблона ({res_max})")
     return hp, {**clean, "resources": {**clean["resources"], resource_id: nxt}}
 
 
@@ -281,6 +283,8 @@ def apply_slot(hp: int | None, state: dict, data: dict, level: object, *,
             nxt = current
     else:
         nxt = _require_int(value, "value", 0, MAX_SLOT_VALUE)
+        if nxt > slot_max:
+            raise CommandError(f"значение ячеек не может превышать максимум шаблона ({slot_max})")
     return hp, {**clean, "slots": {**clean["slots"], key: nxt}}
 
 

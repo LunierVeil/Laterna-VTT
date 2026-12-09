@@ -399,12 +399,17 @@ def _validate_mob_resources_list(new_resources: object, old_resources: object) -
     if len(new_resources) > MAX_TOKEN_RESOURCES:
         raise CommandError(f"слишком много ресурсов (максимум {MAX_TOKEN_RESOURCES})")
     old_list = old_resources if isinstance(old_resources, list) else []
-    old_ids = {
-        item["id"]
-        for item in old_list
-        if isinstance(item, dict) and isinstance(item.get("id"), str) and _RESOURCE_ID_RE.fullmatch(item["id"])
-    }
-    remaining_legacy = [item for item in old_list if isinstance(item, dict) and "id" not in item]
+    old_by_id: dict[str, dict] = {}
+    remaining_legacy: list[dict] = []
+    for item in old_list:
+        if not isinstance(item, dict):
+            continue
+        rid = item.get("id")
+        if isinstance(rid, str) and _RESOURCE_ID_RE.fullmatch(rid) and rid not in old_by_id:
+            old_by_id[rid] = item
+        else:
+            remaining_legacy.append(item)
+    old_ids = set(old_by_id)
     seen_ids: set[str] = set()
     for item in new_resources:
         if not isinstance(item, dict):
@@ -413,15 +418,25 @@ def _validate_mob_resources_list(new_resources: object, old_resources: object) -
             # B1-G05: сохраняем нетронутые legacy-строки без id, но не даём создавать новые без id.
             match_idx = next((i for i, legacy in enumerate(remaining_legacy) if legacy == item), None)
             if match_idx is None:
-                raise CommandError("каждому ресурсу нужен корректный id")
+                raise CommandError("новые ресурсы создаются через character.list с серверным id")
             remaining_legacy.pop(match_idx)
             continue
         rid = item["id"]
         if not isinstance(rid, str) or not _RESOURCE_ID_RE.fullmatch(rid):
+            match_idx = next((i for i, legacy in enumerate(remaining_legacy) if legacy == item), None)
+            if match_idx is not None:
+                remaining_legacy.pop(match_idx)
+                continue
             raise CommandError("некорректный id ресурса")
+        if rid not in old_ids:
+            # PB21-B1-F01: новые id выдаёт только сервер через character.list(op="add");
+            # произвольные или ранее удалённые id через character.update запрещены.
+            raise CommandError("новые ресурсы создаются через character.list с серверным id")
         if rid in seen_ids:
             raise CommandError("повторяющийся id ресурса")
         seen_ids.add(rid)
+        if item == old_by_id[rid] and "max" not in item:
+            continue
         _validate_mob_resource_fields(item, require_max=True)
     if old_ids - seen_ids:
         raise CommandError("нельзя изменять или удалять стабильный id ресурса через character.update")

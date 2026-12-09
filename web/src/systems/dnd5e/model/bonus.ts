@@ -98,7 +98,8 @@ export function nextHp(current: number | undefined, max: number | undefined, del
     }
     return base + delta;
   }
-  return Math.max(-999, base + delta);
+  const floor = base >= -999 ? -999 : Math.min(base, -99999);
+  return Math.max(floor, base + delta);
 }
 
 /**
