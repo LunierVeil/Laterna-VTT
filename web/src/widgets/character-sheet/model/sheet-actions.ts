@@ -1,19 +1,29 @@
 import type { SheetActions } from "../../../entities/character/ui/sheet-port";
 
+const DISCONNECTED_MSG = "Нет связи с сервером — дождитесь переподключения";
+
 /** Connected host supplies the live hidden-roll preference, not a captured snapshot. */
-export function createSheetActions(id: string, send: (name: string, payload: Record<string, unknown>) => void,
+export function createSheetActions(id: string, send: (name: string, payload: Record<string, unknown>) => string | void,
   hidden: () => boolean, local: Pick<SheetActions, "close" | "error" | "uploadPortrait">): SheetActions {
+  const dispatch = (name: string, payload: Record<string, unknown>): boolean => {
+    const sent = send(name, payload);
+    if (sent === "") {
+      local.error(DISCONNECTED_MSG);
+      return false;
+    }
+    return true;
+  };
   return {
     ...local,
-    set: (path, value) => send("character.update", { id, set: { [path]: value } }),
-    setMany: changes => send("character.update", { id, set: changes }),
-    rename: name => send("character.update", { id, name: name ?? "" }),
-    remove: () => send("character.delete", { id }),
-    reimport: () => send("character.reimport", { id }),
-    say: text => send("chat.say", { text }),
-    roll: (formula, label) => send("dice.roll", { formula, label, hidden: hidden() }),
-    list: (path, op, extra) => send("character.list", { id, path, op, ...extra }),
-    counter: (path, delta, maxPath) => send("character.counter", { id, path, delta, ...(maxPath ? { max_path: maxPath } : {}) }),
-    tokenState: payload => send("token.state", payload),
+    set: (path, value) => dispatch("character.update", { id, set: { [path]: value } }),
+    setMany: changes => dispatch("character.update", { id, set: changes }),
+    rename: name => dispatch("character.update", { id, name: name ?? "" }),
+    remove: () => dispatch("character.delete", { id }),
+    reimport: () => dispatch("character.reimport", { id }),
+    say: text => dispatch("chat.say", { text }),
+    roll: (formula, label) => dispatch("dice.roll", { formula, label, hidden: hidden() }),
+    list: (path, op, extra) => dispatch("character.list", { id, path, op, ...extra }),
+    counter: (path, delta, maxPath) => dispatch("character.counter", { id, path, delta, ...(maxPath ? { max_path: maxPath } : {}) }),
+    tokenState: payload => dispatch("token.state", payload),
   };
 }

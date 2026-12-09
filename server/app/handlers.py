@@ -529,6 +529,9 @@ def _validate_mob_set_changes(old_data: dict, changes: dict) -> tuple[bool, bool
                     if len(parts) > 3:
                         raise CommandError(f"максимум ячеек круга должен быть целым от 0 до {MAX_SLOT_VALUE}")
                     _validate_mob_slot_total(value)
+        elif parts[0] == "role":
+            if len(parts) != 1 or (value is not None and (not isinstance(value, str) or value not in _MOB_ROLES)):
+                raise CommandError("недопустимая роль существа")
     return touched_abilities, touched_slots
 
 
@@ -553,6 +556,9 @@ async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor,
     return 'character.created', {'character': character.to_dict()}
 
 
+_MOB_ROLES = {"", "monster", "npc", "companion"}
+
+
 async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     # Свой лист заводит любой. Чужим (NPC для игрока) владельца ставит ГМ.
     owner_id = actor.id
@@ -561,14 +567,21 @@ async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, p
     system = str(payload.get("system") or "dnd5e")
     if system not in SYSTEMS:
         raise CommandError("нет такой системы листа")
+    initial_data: dict[str, object] = {}
     if system == MOB:
         _require_gm(actor, "мобов заводит ГМ")
+        if "role" in payload and payload["role"] is not None:
+            raw_role = payload["role"]
+            if not isinstance(raw_role, str) or raw_role not in _MOB_ROLES:
+                raise CommandError("недопустимая роль существа")
+            if raw_role in ("npc", "companion"):
+                initial_data["role"] = raw_role
     character = Character(
         campaign_id=campaign.id,
         owner_id=owner_id,
         name=_character_name(payload.get("name")),
         system=system,
-        data_json="{}",
+        data_json=sheet_data.dump(initial_data) if initial_data else "{}",
     )
     db.add(character)
     await db.flush()
@@ -692,6 +705,8 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     """Копия листа - «гоблин, но с луком». Владелец тот же; исходник LSS
     не копируем, а архив srd_import сохраняем с новым UUID снимка."""
     source = await _own_character(db, campaign, actor, payload.get("id"))
+    if source.system == MOB:
+        _require_gm(actor, "копировать шаблоны существ может только ГМ")
     # Имя - первый свободный номер: копия "Гоблина" - "Гоблин 2", копия
     # "Гоблина 2" - "Гоблин 3", а не "Гоблин 2 2".
     names = set(

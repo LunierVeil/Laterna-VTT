@@ -25,6 +25,7 @@ export function MobSheet(props: CharacterSheetProps) {
   if (props.token && mode === "instance") {
     return (
       <MobInstanceSheet
+        key={props.token.id}
         {...props}
         token={props.token}
         onOpenTemplate={() => setMode("template")}
@@ -50,13 +51,13 @@ export function MobSheet(props: CharacterSheetProps) {
         statblock: (
           <>
             <div className="sheet-cell">
-              <MobSpeedEditor speed={data.speed} onChange={(next) => props.actions.set("speed", next)} />
+              <MobSpeedEditor speed={data.speed} connected={props.connected} onChange={(next) => props.actions.set("speed", next)} />
             </div>
             <div className="sheet-cell">
-              <MobResourcesEditor resources={data.resources} actions={props.actions} />
+              <MobResourcesEditor resources={data.resources} connected={props.connected} actions={props.actions} />
             </div>
             <div className="sheet-cell">
-              <MobImagesEditor portrait={data.portrait} tokenImage={data.token_image} actions={props.actions} />
+              <MobImagesEditor portrait={data.portrait} tokenImage={data.token_image} connected={props.connected} actions={props.actions} />
             </div>
           </>
         ),

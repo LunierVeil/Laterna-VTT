@@ -349,3 +349,190 @@ test('PB21B2: unified creature editor, structured rolls, three independent insta
     await observer.close();
   }
 });
+
+test('PB21B2 review fixes: role creation, reconnect input safety, read-only instance SpellBook, zero-max slots, RichText refs, ACL and draft isolation', {timeout:120000}, async () => {
+  const master = await pageFor(gm, {trackSockets:true});
+  const observer = await pageFor(player, {trackSockets:true});
+  const charIds = [];
+  const tokIds = [];
+  const clickToken = async (p, id) => {
+    await until(() => stageToken(p, id), `token ${id} rendered`);
+    const pt = await atToken(p, id);
+    await p.mouse.click(pt.x, pt.y);
+  };
+  try {
+    const playerAcct = await until(() => master.evaluate(async () => (await import('/src/state/store.ts')).useUi.getState().accounts.find(a => !a.is_gm)), 'non-GM player account loaded');
+
+    // === F02: Atomic role creation via UI (+ NPC, + Спутник with owner picker), player catalog & placement ===
+    await master.getByRole('tab', {name:'Персонажи', exact:true}).click();
+    await master.getByRole('tab', {name:'Мобы и NPC', exact:true}).click();
+    await master.getByRole('button', {name:'+ NPC', exact:true}).click();
+    const npcChar = await until(async () => (await (await gm.request.get(`${api}/api/characters`)).json()).find(c => c.name === 'Новый NPC' && c.system === 'mob'), 'UI + NPC created');
+    charIds.push(npcChar.id);
+    assert.equal(npcChar.data.role, 'npc', 'F02: + NPC atomically initializes data.role=npc');
+
+    await master.getByRole('button', {name:'+ Спутник', exact:true}).click();
+    await master.getByLabel('Владелец спутника', {exact:true}).selectOption(playerAcct.id);
+    await master.getByRole('button', {name:'Создать спутника', exact:true}).click();
+    const compChar = await until(async () => (await (await gm.request.get(`${api}/api/characters`)).json()).find(c => c.name === 'Новый спутник' && c.owner_id === playerAcct.id), 'UI + Спутник created for player');
+    charIds.push(compChar.id);
+    assert.equal(compChar.data.role, 'companion', 'F02: + Спутник atomically initializes data.role=companion');
+    await command('character.update', {id: compChar.id, set: {'hp.max': 24, ac: 13}});
+
+    // Player sees assigned companion in sidebar with role badge and can place an instance
+    await observer.getByRole('tab', {name:'Персонажи', exact:true}).click();
+    const compRow = observer.locator('.sheet-row').filter({hasText:'Новый спутник'});
+    await compRow.waitFor();
+    assert.match(await compRow.textContent(), /Спутник/, 'F02: player sidebar shows companion badge');
+    await compRow.getByRole('button', {name:'На карту', exact:true}).click();
+    const ownCompTok = await until(async () => (await scene(observer)).tokens.find(t => t.character_id === compChar.id && t.owner_id === playerAcct.id), 'player placed own companion');
+    tokIds.push(ownCompTok.id);
+    assert.equal(ownCompTok.hp, 24);
+
+    // === UI ACL consistency: player owns Character, GM places SHARED (owner_id=null) token linked to it ===
+    const sharedCompTok = (await command('token.add', {x: 315, y: 245, character_id: compChar.id, owner_id: null})).payload.token;
+    tokIds.push(sharedCompTok.id);
+    await until(async () => (await scene(observer)).tokens.some(t => t.id === sharedCompTok.id), 'shared companion token visible to player');
+    const sharedView = (await scene(observer)).tokens.find(t => t.id === sharedCompTok.id);
+    assert.equal(sharedView.hp, null, 'B1 ACL withholds hp on shared mob token');
+    assert.equal(sharedView.instance_state, null, 'B1 ACL withholds instance_state on shared mob token');
+
+    // Player selects the shared token: TokenCard shows "—" and NO HealthControls; Instance Sheet shows "Скрыто" and NO combat controls
+    await clickToken(observer, sharedCompTok.id);
+    const playerCard = observer.locator('.token-card');
+    await playerCard.waitFor();
+    assert.equal(await playerCard.locator('.hp-controls, .hp-step').count(), 0, 'UI ACL: TokenCard hides HP controls on unauthorized mob token');
+    await playerCard.getByRole('button', {name:'Открыть лист', exact:true}).click();
+    const playerInst = observer.locator('.mob-instance-sheet');
+    await playerInst.waitFor();
+    assert.match(await playerInst.locator('.mob-hp-readout').textContent(), /Скрыто/, 'UI ACL: instance sheet does not fabricate max HP');
+    assert.ok(await playerInst.locator('.mob-acl-notice').isVisible(), 'UI ACL: explicit unavailable notice shown');
+    assert.equal(await playerInst.locator('.mob-hp-bar').count(), 0, 'UI ACL: HP bar hidden');
+    assert.equal(await playerInst.locator('.mob-temp-row').count(), 0, 'UI ACL: Temp HP controls hidden');
+    assert.equal(await playerInst.locator('.mob-rest-bar').count(), 0, 'UI ACL: Rest bar hidden');
+    await playerInst.getByRole('button', {name:'Закрыть', exact:true}).click();
+
+    // === F04, F05, F06, F07, Draft Isolation on a 2-instance Caster Mob ===
+    const caster = (await command('character.create', {name: 'Архимаг', system: 'mob', role: 'npc'})).payload.character;
+    charIds.push(caster.id);
+    await command('character.update', {id: caster.id, set: {
+      'hp.max': 45, ac: 15,
+      'slots.1.total': 4,
+      equipment: [{id: 'c-eq-staff', name: 'Посох огня', qty: 2}],
+    }});
+    const withRes = (await command('character.list', {id: caster.id, path: 'resources', op: 'add', item: {name: 'Заряд посоха', max: 3, rest: 'short'}})).character;
+    const resId = withRes.data.resources[0].id;
+    const richDoc = {
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          {type: 'text', text: 'Тратит '},
+          {type: 'resource', attrs: {id: resId, label: 'Заряд посоха'}},
+          {type: 'text', text: ' и предмет '},
+          {type: 'resource', attrs: {id: 'c-eq-staff', label: 'Посох огня'}},
+        ],
+      }],
+    };
+    await command('character.update', {id: caster.id, set: {
+      actions: [{id: 'c-act-fire', title: 'Огненный луч', action_kind: 'ranged', hit_bonus: 6, damage: '2d6', damage_type: 'огонь', resource_id: resId, doc: richDoc}],
+    }});
+    await command('character.list', {id: caster.id, path: 'spells', op: 'add', item: {
+      name: 'Огненная стрела', level: 1, prepared: true, roll: '1d20+6', doc: richDoc,
+    }});
+
+    // === F04: Intentional resource submission during disconnect MUST NOT clear user input ===
+    await until(() => master.evaluate(async id => {
+      const s = (await import('/src/state/store.ts')).useUi.getState();
+      return Boolean(s.characters[id]?.data?.spells?.length) && s.connected && window.sceneSockets.some(ws => ws.readyState === 1);
+    }, caster.id), 'caster synced and connected');
+    await openSheet(master, caster.id);
+    const tplSheet = master.locator('.sheet');
+    await tplSheet.getByRole('tab', {name:'Статблок', exact:true}).click();
+    const resInput = tplSheet.getByLabel('Новый ресурс', {exact:true});
+    await resInput.fill('Ресурс в реконнекте');
+    // Force disconnect on live socket and immediately attempt to submit while disconnected
+    await master.evaluate(() => { for (const ws of window.sceneSockets) { if (ws.readyState === 1) ws.close(); } });
+    await until(() => master.evaluate(async () => !(await import('/src/state/store.ts')).useUi.getState().connected), 'socket disconnected');
+    await tplSheet.locator('.mob-reconnect-banner').first().waitFor();
+    await tplSheet.getByRole('button', {name:'+ Ресурс', exact:true}).click();
+    assert.equal(await resInput.inputValue(), 'Ресурс в реконнекте', 'F04: resource input preserved when disconnected');
+    assert.match(await tplSheet.locator('.sheet-hint').first().textContent(), /Нет связи с сервером/, 'F04: explicit offline error shown');
+    // Wait for automatic reconnect and submit successfully
+    await until(() => master.evaluate(async () => (await import('/src/state/store.ts')).useUi.getState().connected), 'socket reconnected');
+    await tplSheet.getByRole('button', {name:'+ Ресурс', exact:true}).click();
+    await tplSheet.getByText('Ресурс в реконнекте', {exact:true}).waitFor();
+    await closeSheet(master);
+
+    // Place TWO independent instances of Архимаг
+    const m1 = (await command('token.add', {x: 175, y: 385, character_id: caster.id})).payload.token;
+    const m2 = (await command('token.add', {x: 315, y: 385, character_id: caster.id})).payload.token;
+    tokIds.push(m1.id, m2.id);
+    // Spend 2 charges of Заряд посоха on m1 (1/3 left); m2 stays full (3/3)
+    await command('token.state', {id: m1.id, op: 'resource', resource_id: resId, delta: -2});
+
+    // === F05 + F07 + Draft Isolation on m1 vs m2 ===
+    await clickToken(master, m1.id);
+    await master.locator('.token-card').getByRole('button', {name:'Открыть лист', exact:true}).click();
+    const instM1 = master.locator('.mob-instance-sheet');
+    await instM1.waitFor();
+
+    // F05: Instance SpellBook has NO template-editing controls
+    const sb1 = instM1.locator('.spellbook');
+    await sb1.waitFor();
+    assert.equal(await sb1.getByLabel('Всего ячеек', {exact:true}).count(), 0, 'F05: no template max-slot input in instance SpellBook');
+    assert.equal(await sb1.getByRole('button', {name:'разрешить правку ячеек', exact:true}).count(), 0, 'F05: no slot lock toggle in instance SpellBook');
+    assert.equal(await sb1.locator('.circle-add').count(), 0, 'F05: no add-spell button in instance SpellBook');
+    assert.equal(await sb1.locator('button.spell-prep').count(), 0, 'F05: prepared indicator is read-only (not a toggle button)');
+
+    // Expand spell details in instance SpellBook: read-only (no Правка / Удалить), quick roll & spend slot work
+    const spellRow1 = sb1.locator('.spell-row').filter({hasText:'Огненная стрела'});
+    await spellRow1.getByRole('button', {name:'подробнее', exact:true}).click();
+    assert.equal(await spellRow1.getByRole('button', {name:'Правка', exact:true}).count(), 0, 'F05: no spell edit button in instance mode');
+    assert.equal(await spellRow1.getByRole('button', {name:'Удалить', exact:true}).count(), 0, 'F05: no spell delete button in instance mode');
+
+    // F07: BOTH Action card RichText AND SpellBook RichText show m1's live resource (1/3) AND equipment (Посох огня ×2)
+    const actionCard1 = instM1.locator('.card').filter({hasText:'Огненный луч'});
+    assert.match(await actionCard1.textContent(), /Заряд посоха.*1\/3/, 'F07: action card shows m1 live resource 1/3');
+    assert.match(await actionCard1.textContent(), /Посох огня.*×2/, 'F07: action card shows equipment qty ×2');
+    assert.match(await spellRow1.textContent(), /Заряд посоха.*1\/3/, 'F07: SpellBook shows m1 live resource 1/3');
+    assert.match(await spellRow1.textContent(), /Посох огня.*×2/, 'F07: SpellBook shows equipment qty ×2');
+
+    // Quick roll from instance SpellBook + spend 1st-level slot (4 -> 3) via token.state (m2 unaffected!)
+    const rollMark = master.received.length;
+    await spellRow1.getByRole('button', {name:'Бросок 1d20+6', exact:true}).click();
+    await until(() => master.received.slice(rollMark).some(m => m.type === 'chat' && m.message.roll?.formula === '1d20+6'), 'F05: instance spell roll delivered');
+    await spellRow1.getByRole('button', {name:'Потратить ячейку', exact:true}).click();
+    await until(async () => (await scene(master)).tokens.find(t => t.id === m1.id)?.instance_state?.slots?.['1'] === 3, 'F05: m1 slot spent 4->3');
+    assert.equal((await scene(master)).tokens.find(t => t.id === m2.id)?.instance_state?.slots?.['1'], 4, 'F05: m2 slot unaffected (still 4)');
+
+    // === F06: Lower template slots.1.total 4 -> 0 while m1 has remaining 3 ===
+    await command('character.update', {id: caster.id, set: {'slots.1.total': 0}});
+    const slotPill = instM1.locator('.mob-slot-pill[data-slot-level="1"]');
+    await until(async () => (await slotPill.textContent())?.includes('3/0'), 'F06: 3/0 slot remains visible when total lowered to 0');
+    assert.equal(await slotPill.getByRole('button', {name:'Восстановить ячейку 1 круга', exact:true}).isDisabled(), true, 'F06: + disabled when remaining >= total');
+    await slotPill.getByRole('button', {name:'Потратить ячейку 1 круга', exact:true}).click();
+    await until(async () => (await scene(master)).tokens.find(t => t.id === m1.id)?.instance_state?.slots?.['1'] === 2, 'F06: spending from 3/0 decrements to 2/0');
+
+    // === Per-instance draft isolation: type unsaved Temp HP on m1, switch to m2 -> m2 draft is clean & shows 3/3 ===
+    await instM1.getByLabel('Временные хиты', {exact:true}).fill('17');
+    await instM1.getByRole('button', {name:'Закрыть', exact:true}).click();
+    await clickToken(master, m2.id);
+    await master.locator('.token-card').getByRole('button', {name:'Открыть лист', exact:true}).click();
+    const instM2 = master.locator('.mob-instance-sheet');
+    await instM2.waitFor();
+    assert.equal(await instM2.getByLabel('Временные хиты', {exact:true}).inputValue(), '', 'Draft isolation: m2 does not inherit m1 tempInput draft');
+    const actionCard2 = instM2.locator('.card').filter({hasText:'Огненный луч'});
+    const spellRow2 = instM2.locator('.spellbook .spell-row').filter({hasText:'Огненная стрела'});
+    await spellRow2.getByRole('button', {name:'подробнее', exact:true}).click();
+    assert.match(await actionCard2.textContent(), /Заряд посоха.*3\/3/, 'F07: m2 action card shows m2 live resource 3/3');
+    assert.match(await spellRow2.textContent(), /Заряд посоха.*3\/3/, 'F07: m2 SpellBook shows m2 live resource 3/3');
+    assert.match(await spellRow2.textContent(), /Посох огня.*×2/, 'F07: m2 SpellBook preserves equipment qty ×2');
+    await instM2.getByRole('button', {name:'Закрыть', exact:true}).click();
+  } finally {
+    for (const id of tokIds) await command('token.remove', {id}).catch(() => {});
+    for (const id of charIds) await command('character.delete', {id}).catch(() => {});
+    await master.close();
+    await observer.close();
+  }
+});

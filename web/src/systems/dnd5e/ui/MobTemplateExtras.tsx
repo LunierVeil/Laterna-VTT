@@ -38,13 +38,16 @@ interface MobResourceRow {
  */
 export function MobSpeedEditor({
   speed,
+  connected = true,
   onChange,
 }: {
   speed: unknown;
-  onChange: (next: string | null) => void;
+  connected?: boolean;
+  onChange: (next: string | null) => boolean | void;
 }) {
   const parsed = parseSpeeds(speed);
   const update = (patch: Partial<ParsedSpeeds>) => {
+    if (!connected) return;
     const next = formatSpeeds({ ...parsed, ...patch });
     onChange(next || null);
   };
@@ -55,6 +58,7 @@ export function MobSpeedEditor({
         aria-label={`Скорость: ${label}`}
         inputMode="numeric"
         style={{ width: "6ch" }}
+        disabled={!connected}
         value={parsed[key] === undefined ? "" : String(parsed[key])}
         onChange={(e) => {
           const raw = e.target.value.trim();
@@ -68,6 +72,11 @@ export function MobSpeedEditor({
   return (
     <section className="sheet-block sheet-block-wide mob-extra-block">
       <h3>Скорости (единое поле speed)</h3>
+      {!connected && (
+        <p className="mob-reconnect-banner" role="status">
+          Переподключение к серверу — правка скоростей временно заблокирована.
+        </p>
+      )}
       <div className="sheet-fields mob-speed-grid">
         {numField("Ходьба", "walk")}
         {numField("Полёт", "fly")}
@@ -75,7 +84,7 @@ export function MobSpeedEditor({
           <input
             type="checkbox"
             aria-label="Парение"
-            disabled={!parsed.fly}
+            disabled={!connected || !parsed.fly}
             checked={!!parsed.fly && parsed.hover}
             onChange={(e) => update({ hover: e.target.checked })}
           />
@@ -98,9 +107,11 @@ export function MobSpeedEditor({
  */
 export function MobResourcesEditor({
   resources,
+  connected = true,
   actions,
 }: {
   resources: unknown;
+  connected?: boolean;
   actions: SheetActions;
 }) {
   const list: MobResourceRow[] = Array.isArray(resources)
@@ -115,13 +126,17 @@ export function MobResourcesEditor({
   const [editMax, setEditMax] = useState("1");
   const [editRest, setEditRest] = useState("");
 
+  const offlineError = "Нет связи с сервером — ввод сохранён, повторите после переподключения";
+
   const addResource = () => {
     const cleanName = name.trim();
     const maxVal = Number(maxText.trim());
     if (!cleanName) return setError("Укажите название ресурса");
     if (!Number.isInteger(maxVal) || maxVal < 0 || maxVal > 9999) return setError("Максимум: целое 0..9999");
+    if (!connected) return setError(offlineError);
+    const sent = actions.list("resources", "add", { item: { name: cleanName, max: maxVal, rest } });
+    if (sent === false) return setError(offlineError);
     setError(null);
-    actions.list("resources", "add", { item: { name: cleanName, max: maxVal, rest } });
     setName("");
     setMaxText("1");
   };
@@ -140,21 +155,36 @@ export function MobResourcesEditor({
     const maxVal = Number(editMax.trim());
     if (!cleanName) return setError("Укажите название ресурса");
     if (!Number.isInteger(maxVal) || maxVal < 0 || maxVal > 9999) return setError("Максимум: целое 0..9999");
+    if (!connected) return setError(offlineError);
+    const sent = actions.list("resources", "update", { item_id: rid, changes: { name: cleanName, max: maxVal, rest: editRest } });
+    if (sent === false) return setError(offlineError);
     setError(null);
-    actions.list("resources", "update", { item_id: rid, changes: { name: cleanName, max: maxVal, rest: editRest } });
     setEditingId(null);
   };
 
   const normalizeLegacy = (row: MobResourceRow, idx: number) => {
+    if (!connected) return setError(offlineError);
     const maxVal = typeof row.max === "number" && Number.isInteger(row.max) && row.max >= 0 && row.max <= 9999 ? row.max : 1;
     const item = { ...row, name: String(row.name ?? `Ресурс ${idx + 1}`), max: maxVal };
     delete (item as Record<string, unknown>).id;
-    actions.list("resources", "add", { item });
+    const sent = actions.list("resources", "add", { item });
+    if (sent === false) setError(offlineError);
+    else setError(null);
   };
 
   const dropLegacyRow = (idx: number) => {
+    if (!connected) return setError(offlineError);
     const next = list.filter((_, i) => i !== idx);
-    actions.set("resources", next);
+    const sent = actions.set("resources", next);
+    if (sent === false) setError(offlineError);
+    else setError(null);
+  };
+
+  const removeResource = (rid: string) => {
+    if (!connected) return setError(offlineError);
+    const sent = actions.list("resources", "remove", { item_id: rid });
+    if (sent === false) setError(offlineError);
+    else setError(null);
   };
 
   return (
@@ -163,6 +193,11 @@ export function MobResourcesEditor({
       <p className="muted mob-hint">
         Остатки ресурсов хранятся отдельно у каждого токена на карте. Новые ID выдаёт сервер.
       </p>
+      {!connected && (
+        <p className="mob-reconnect-banner" role="status">
+          Переподключение к серверу — ввод сохранён, дождитесь восстановления связи.
+        </p>
+      )}
       {list.length === 0 ? (
         <p className="muted">Ресурсов пока нет.</p>
       ) : (
@@ -228,7 +263,7 @@ export function MobResourcesEditor({
                   <button className="tool" onClick={() => startEdit(row)}>
                     Правка
                   </button>
-                  <button className="tool tool-danger" onClick={() => actions.list("resources", "remove", { item_id: rid })}>
+                  <button className="tool tool-danger" onClick={() => removeResource(rid)}>
                     Удалить
                   </button>
                 </span>
@@ -274,10 +309,12 @@ export function MobResourcesEditor({
 export function MobImagesEditor({
   portrait,
   tokenImage,
+  connected = true,
   actions,
 }: {
   portrait: unknown;
   tokenImage: unknown;
+  connected?: boolean;
   actions: SheetActions;
 }) {
   const portraitUrl = safeUpload(portrait);
@@ -287,6 +324,10 @@ export function MobImagesEditor({
   const [busy, setBusy] = useState<string | null>(null);
 
   const upload = async (path: "portrait" | "token_image", file: File) => {
+    if (!connected) {
+      actions.error("Нет связи с сервером — дождитесь переподключения");
+      return;
+    }
     setBusy(path);
     try {
       const url = await actions.uploadPortrait(file);
@@ -368,6 +409,6 @@ export function MobImagesEditor({
 }
 
 /** Mob template SpellBook wrapper: edits ONLY template totals (`slots.<1..9>.total`) and spell cards. */
-export function MobTemplateSpellBook({ data, set }: { data: Record<string, unknown>; set: (path: string, value: unknown) => void }) {
+export function MobTemplateSpellBook({ data, set }: { data: Record<string, unknown>; set: (path: string, value: unknown) => boolean | void }) {
   return <SpellBook block={MOB_SPELLBOOK_BLOCK} data={data} set={set} mobTemplate={true} />;
 }

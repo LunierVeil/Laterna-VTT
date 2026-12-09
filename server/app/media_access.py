@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import auth, config
+from .command_support import projected_token_portrait
 from .upload_files import UPLOAD_NAME, UPLOAD_TEMP, upload_references as _upload_references
 from .models import Character, Scene, Token
 from .recipient_projection import projection_session, read_snapshot, recipient, scene_token_visible
@@ -65,8 +66,8 @@ def _character_references(raw: str, url: str):
             stack.extend(value.values())
         elif isinstance(value, list):
             stack.extend(value)
-    portrait = data.get('portrait') if isinstance(data, dict) else None
-    return found, portrait == url
+    projected = projected_token_portrait(data)
+    return found, projected == url
 
 
 async def attachment_allowed(actor, event_name: str, payload: dict) -> bool:

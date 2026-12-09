@@ -59,7 +59,8 @@
       "Alpha skills: grouped main controls, expertise/manual/automatic bonuses, search and server rolls preserve data",
       "Final sheets: native middle autoscroll cannot escape the sheet; wheel and reopening work",
       "Final NPC equipment: shared card editor CRUD, document, reload and player privacy",
-      "PB21B2: unified creature editor, structured rolls, three independent instances, Temp HP bar, rest/recharge, reload and privacy"
+      "PB21B2: unified creature editor, structured rolls, three independent instances, Temp HP bar, rest/recharge, reload and privacy",
+      "PB21B2 review fixes: role creation, reconnect input safety, read-only instance SpellBook, zero-max slots, RichText refs, ACL and draft isolation"
     ],
     "smoke": [
       "Repository smoke_test.py"

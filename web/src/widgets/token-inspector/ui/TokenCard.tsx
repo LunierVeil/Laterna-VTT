@@ -95,14 +95,35 @@ export function TokenCard({
     </div>
   );
 
+  const isInstanceHealth = !!(character && presentation.healthDelta?.(character, selected, -1)?.target === "token_state");
+  // UI ACL consistency: never offer combat controls when B1 ACL withholds instance_state (e.g. mismatched owner/shared token).
+  const canControlHealth = Boolean(
+    view?.health &&
+      HealthControls &&
+      (!isInstanceHealth ||
+        isGm ||
+        (selected.owner_id !== null &&
+          selected.owner_id === me?.id &&
+          character?.owner_id === me?.id &&
+          selected.instance_state != null)),
+  );
+
   const dispatchHealth = (change: HealthChange | undefined) => {
-    if (!character) return;
-    if (change?.target === "token_state") {
-      socket.send("token.state", { id: selected.id, op: change.op, amount: change.amount });
-    } else if (change?.target === "token") {
-      socket.send("token.update", { id: selected.id, hp: change.hp });
-    } else if (change?.target === "character") {
-      socket.send("character.update", { id: character.id, set: change.set });
+    if (!character || !change) return;
+    if (!socket.isOpen()) {
+      uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+      return;
+    }
+    let sent = "";
+    if (change.target === "token_state") {
+      sent = socket.send("token.state", { id: selected.id, op: change.op, amount: change.amount });
+    } else if (change.target === "token") {
+      sent = socket.send("token.update", { id: selected.id, hp: change.hp });
+    } else if (change.target === "character") {
+      sent = socket.send("character.update", { id: character.id, set: change.set });
+    }
+    if (!sent) {
+      uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
     }
   };
 
@@ -128,7 +149,7 @@ export function TokenCard({
             {tile(view!.badgeLabel, stats.badge)}
             {tile("Скор.", stats.speed)}
           </div>
-          {view?.health && HealthControls && (
+          {canControlHealth && view?.health && HealthControls && (
             <HealthControls
               current={view.health.current}
               max={view.health.max}

@@ -31,10 +31,28 @@ function MobSheets({ socket, stageRef, catalog, list }: HostProps & { list: Char
   useEffect(() => onCampaignReset(() => setResetKey(n => n + 1)), []);
   const View = catalog.Mobs;
   return <View list={list} accounts={accounts} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
-    onCreate={() => socket.send("character.create", { name: "Новый моб", system: "mob" })}
-    onCreateWith={({ name, owner_id }) =>
-      socket.send("character.create", { name, system: "mob", ...(owner_id ? { owner_id } : {}) })
-    }
+    onCreate={() => {
+      if (!socket.isOpen() || !socket.send("character.create", { name: "Новый моб", system: "mob" })) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+      }
+    }}
+    onCreateWith={({ name, role, owner_id }) => {
+      if (!socket.isOpen()) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+        return false;
+      }
+      const sent = socket.send("character.create", {
+        name,
+        system: "mob",
+        ...(role ? { role } : {}),
+        ...(owner_id ? { owner_id } : {}),
+      });
+      if (!sent) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+        return false;
+      }
+      return true;
+    }}
     onFromSrd={template_id => socket.send("character.from_srd", {template_id})}
     loadBestiary={fetchBestiary}
     resetKey={resetKey}

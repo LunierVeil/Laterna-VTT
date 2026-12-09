@@ -1,7 +1,7 @@
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { Character } from "../../../shared/api/protocol";
 import { uploadImage } from "../../../shared/api/upload";
-import { useUi, uiActions, selectIsGm, selectAccounts, selectSelected } from "../../../state/public";
+import { useUi, uiActions, selectIsGm, selectAccounts, selectSelected, selectConnected } from "../../../state/public";
 import type { SheetBindings } from "../../../entities/character/ui/sheet-port";
 import { createSheetActions } from "../model/sheet-actions";
 
@@ -10,7 +10,8 @@ export function CharacterSheet({ character, socket, sheet }: { character: Charac
   const accounts = useUi(selectAccounts);
   const isGm = useUi(selectIsGm);
   const selected = useUi(selectSelected);
-  const actions = createSheetActions(character.id, (name, payload) => socket.send(name, payload),
+  const connected = useUi(selectConnected);
+  const actions = createSheetActions(character.id, (name, payload) => (socket.isOpen() ? socket.send(name, payload) : ""),
     () => useUi.getState().isGm && useUi.getState().hiddenRolls, {
       close: () => uiActions.openCharacter(null),
       error: uiActions.flashError,
@@ -21,6 +22,6 @@ export function CharacterSheet({ character, socket, sheet }: { character: Charac
     });
   const View = sheet.resolve(character.system) ?? sheet.unsupported;
   const activeToken = selected && selected.character_id === character.id ? selected : undefined;
-  return <View character={character} isGm={isGm} token={activeToken}
+  return <View character={character} isGm={isGm} connected={connected} token={activeToken}
     owner={accounts.find(a => a.id === character.owner_id)?.name} actions={actions} />;
 }

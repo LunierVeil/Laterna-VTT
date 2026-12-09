@@ -103,7 +103,7 @@ export function Cards({
 }: {
   block: CardsBlock;
   data: unknown;
-  set: (path: string, value: unknown) => void;
+  set: (path: string, value: unknown) => boolean | void;
   /** Поиск по листу: показать только подходящие, раскрытыми. */
   query?: string;
 }) {
@@ -166,7 +166,11 @@ export function Cards({
     }
     card.doc = doc.current ?? old?.doc ?? null;
     if (old?.source) card.source = old.source;
-    write(old ? cards.map((c) => (c.id === editingId ? card : c)) : [...cards, card]);
+    const ok = write(old ? cards.map((c) => (c.id === editingId ? card : c)) : [...cards, card]);
+    if (ok === false) {
+      setError("Нет связи с сервером — ввод сохранён, повторите после переподключения");
+      return;
+    }
     setEditingId(null);
   };
 

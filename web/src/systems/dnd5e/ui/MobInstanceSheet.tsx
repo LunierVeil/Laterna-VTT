@@ -14,7 +14,9 @@ import { MOB_SPELLBOOK_BLOCK } from "./MobTemplateExtras";
 import {
   advantageFromEvent,
   attackRollFormula,
+  buildInstanceRichResources,
   extractActionSummary,
+  readInstanceSlots,
   signedBonus,
 } from "../model/action-card";
 
@@ -69,21 +71,6 @@ function readTemplateResources(data: Record<string, unknown>): TemplateResource[
   return out;
 }
 
-function readTemplateSlots(data: Record<string, unknown>): { level: number; total: number }[] {
-  const raw = data.slots;
-  if (!raw || typeof raw !== "object") return [];
-  const out: { level: number; total: number }[] = [];
-  for (let level = 1; level <= 9; level++) {
-    const entry = (raw as Record<string, unknown>)[String(level)];
-    if (!entry || typeof entry !== "object") continue;
-    const total = (entry as Record<string, unknown>).total;
-    if (typeof total === "number" && Number.isInteger(total) && total > 0) {
-      out.push({ level, total });
-    }
-  }
-  return out;
-}
-
 /**
  * Instance Gameplay Sheet bound to a specific placed token + its canonical `Character(system="mob")` template.
  *
@@ -92,6 +79,8 @@ function readTemplateSlots(data: Record<string, unknown>): { level: number; tota
  */
 export function MobInstanceSheet({
   character,
+  isGm,
+  connected = true,
   token,
   actions,
   onOpenTemplate,
@@ -102,14 +91,17 @@ export function MobInstanceSheet({
   const data = character.data as Record<string, unknown>;
   const hpObj = data.hp && typeof data.hp === "object" ? (data.hp as Record<string, unknown>) : undefined;
   const maxHp = typeof hpObj?.max === "number" ? hpObj.max : undefined;
-  const curHp = token.hp ?? maxHp;
   const state = token.instance_state;
-  const tempHp = state ? state.temp_hp : 0;
-  const bar = computeHpBarLayout(curHp, maxHp, tempHp);
+  // UI ACL consistency: match B1 server ACL strictly. Never fabricate full/zero state when hidden.
+  const hasCombatAccess = isGm || (state != null && token.owner_id !== null && token.owner_id === character.owner_id);
+  const curHp = hasCombatAccess && typeof token.hp === "number" ? token.hp : undefined;
+  const tempHp = hasCombatAccess && state ? state.temp_hp : 0;
+  const bar = hasCombatAccess ? computeHpBarLayout(curHp, maxHp, tempHp) : { visible: false, mainRatio: 0, tempRatio: 0, healthRatio: 0, label: "" };
 
   const [tempInput, setTempInput] = useState("");
   const [pendingTemp, setPendingTemp] = useState<number | null>(null);
   const [clearTempOnLong, setClearTempOnLong] = useState(true);
+  const [uiError, setUiError] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -123,17 +115,31 @@ export function MobInstanceSheet({
     return () => window.removeEventListener("keydown", onKey);
   }, [actions]);
 
-  const sendState = (opPayload: Record<string, unknown>) => {
-    actions.tokenState?.({ id: token.id, ...opPayload });
+  const offlineError = "Нет связи с сервером — ввод сохранён, повторите после переподключения";
+
+  const sendState = (opPayload: Record<string, unknown>): boolean => {
+    if (!hasCombatAccess) return false;
+    if (!connected) {
+      setUiError(offlineError);
+      return false;
+    }
+    const ok = actions.tokenState?.({ id: token.id, ...opPayload }) !== false;
+    if (!ok) {
+      setUiError(offlineError);
+      return false;
+    }
+    setUiError(null);
+    return true;
   };
 
   const applyTempInput = () => {
     const val = Number(tempInput.trim());
     if (!Number.isInteger(val) || val < 0 || val > 99999) return;
-    setTempInput("");
     if (val === 0) {
-      setPendingTemp(null);
-      sendState({ op: "temp_hp", amount: 0, mode: "set" });
+      if (sendState({ op: "temp_hp", amount: 0, mode: "set" })) {
+        setTempInput("");
+        setPendingTemp(null);
+      }
       return;
     }
     if (tempHp > 0 && val !== tempHp) {
@@ -141,26 +147,29 @@ export function MobInstanceSheet({
       setPendingTemp(val);
       return;
     }
-    setPendingTemp(null);
-    sendState({ op: "temp_hp", amount: val, mode: "grant" });
+    if (sendState({ op: "temp_hp", amount: val, mode: "grant" })) {
+      setTempInput("");
+      setPendingTemp(null);
+    }
   };
 
   const resources = readTemplateResources(data);
-  const slotDefs = readTemplateSlots(data);
+  const slotDefs = readInstanceSlots(data, state?.slots, hasCombatAccess);
   const hasSpells = (Array.isArray(data.spells) && data.spells.length > 0) || slotDefs.length > 0;
   const portraitUrl =
     safeUpload(token.image_url) ?? safeUpload(data.token_image) ?? safeUpload(data.portrait);
   const hasArchive = data.srd_import !== undefined && data.srd_import !== null;
   const subtitle = [data.size, data.kind, data.cr ? `CR ${data.cr}` : null].filter(Boolean).join(" · ");
   const abilities = data.abilities && typeof data.abilities === "object" ? (data.abilities as Record<string, unknown>) : {};
-  const richResources: ResourceInfo[] = resources.map((r) => ({
-    id: r.id,
-    name: r.name,
-    current: state?.resources?.[r.id] ?? r.max,
-    max: r.max,
-  }));
+  // PB21-B2-F07: unified RichText read-model (live instance resources + template equipment) for cards AND SpellBook.
+  const richResources: ResourceInfo[] = buildInstanceRichResources(data, state?.resources, hasCombatAccess);
 
-  const ops: SheetOps = { list: actions.list, counter: actions.counter, roll: actions.roll };
+  // PB21-B2-F05: instance gameplay sheet NEVER mutates the shared Character template.
+  const ops: SheetOps = {
+    list: () => false,
+    counter: () => false,
+    roll: actions.roll,
+  };
 
   return (
     <SheetOpsContext.Provider value={ops}>
@@ -197,6 +206,13 @@ export function MobInstanceSheet({
           </header>
 
           <div className="sheet-body mob-instance-body">
+            {!connected && (
+              <p className="mob-reconnect-banner" role="status">
+                Переподключение к серверу — ввод сохранён, боевые действия доступны после восстановления связи.
+              </p>
+            )}
+            {uiError && <p className="sheet-hint">{uiError}</p>}
+
             {/* Combat HP & Temp HP */}
             <section className="sheet-block sheet-block-wide mob-combat-card">
               <div className="mob-combat-head">
@@ -204,10 +220,11 @@ export function MobInstanceSheet({
                   <h3>Здоровье экземпляра</h3>
                   <div className="mob-hp-readout">
                     <strong>
-                      {curHp !== undefined ? curHp : "—"}
-                      {maxHp !== undefined ? ` / ${maxHp}` : ""}
+                      {hasCombatAccess
+                        ? `${curHp !== undefined ? curHp : "—"}${maxHp !== undefined ? ` / ${maxHp}` : ""}`
+                        : "Скрыто"}
                     </strong>
-                    {tempHp > 0 && <span className="mob-temp-badge">+{tempHp} врем. HP</span>}
+                    {hasCombatAccess && tempHp > 0 && <span className="mob-temp-badge">+{tempHp} врем. HP</span>}
                     {typeof data.ac === "number" && (
                       <span className="muted">
                         {" "}
@@ -218,15 +235,23 @@ export function MobInstanceSheet({
                     {typeof data.speed === "string" && data.speed && <span className="muted"> · {data.speed}</span>}
                   </div>
                 </div>
-                <HpControls
-                  current={curHp}
-                  max={maxHp}
-                  onSet={() => {}}
-                  onDelta={(delta) =>
-                    sendState(delta < 0 ? { op: "damage", amount: -delta } : { op: "heal", amount: delta })
-                  }
-                />
+                {hasCombatAccess && (
+                  <HpControls
+                    current={curHp}
+                    max={maxHp}
+                    onSet={() => {}}
+                    onDelta={(delta) =>
+                      sendState(delta < 0 ? { op: "damage", amount: -delta } : { op: "heal", amount: delta })
+                    }
+                  />
+                )}
               </div>
+
+              {!hasCombatAccess && (
+                <p className="mob-acl-notice" role="status">
+                  Боевое состояние этого экземпляра недоступно (нет прав на токен).
+                </p>
+              )}
 
               {bar.visible && (
                 <div className="mob-hp-bar" aria-label={`Полоска здоровья: ${bar.label}`}>
@@ -244,89 +269,98 @@ export function MobInstanceSheet({
                 </div>
               )}
 
-              <div className="mob-temp-row">
-                <input
-                  className="mob-temp-input"
-                  aria-label="Временные хиты"
-                  inputMode="numeric"
-                  placeholder="Врем. HP"
-                  value={tempInput}
-                  onChange={(e) => setTempInput(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && applyTempInput()}
-                />
-                <button className="tool" onClick={applyTempInput}>
-                  Выдать врем. HP
-                </button>
-                {tempHp > 0 && (
-                  <button
-                    className="tool"
-                    onClick={() => {
-                      setPendingTemp(null);
-                      sendState({ op: "temp_hp", amount: 0, mode: "set" });
-                    }}
-                  >
-                    Снять врем. HP
-                  </button>
-                )}
-              </div>
+              {hasCombatAccess && (
+                <>
+                  <div className="mob-temp-row">
+                    <input
+                      className="mob-temp-input"
+                      aria-label="Временные хиты"
+                      inputMode="numeric"
+                      placeholder="Врем. HP"
+                      value={tempInput}
+                      onChange={(e) => setTempInput(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && applyTempInput()}
+                    />
+                    <button className="tool" onClick={applyTempInput}>
+                      Выдать врем. HP
+                    </button>
+                    {tempHp > 0 && (
+                      <button
+                        className="tool"
+                        onClick={() => {
+                          if (sendState({ op: "temp_hp", amount: 0, mode: "set" })) {
+                            setPendingTemp(null);
+                          }
+                        }}
+                      >
+                        Снять врем. HP
+                      </button>
+                    )}
+                  </div>
 
-              {pendingTemp !== null && (
-                <div className="mob-temp-choice" role="region" aria-label="Выбор временных хитов">
-                  <span>
-                    Временные HP не суммируются: сейчас <strong>{tempHp}</strong>, новое значение{" "}
-                    <strong>{pendingTemp}</strong>.
-                  </span>
-                  <span className="mob-res-actions">
-                    <button
-                      className="tool tool-active"
-                      onClick={() => {
-                        sendState({ op: "temp_hp", amount: pendingTemp, mode: "grant" });
-                        setPendingTemp(null);
-                      }}
-                    >
-                      Большее ({Math.max(tempHp, pendingTemp)})
+                  {pendingTemp !== null && (
+                    <div className="mob-temp-choice" role="region" aria-label="Выбор временных хитов">
+                      <span>
+                        Временные HP не суммируются: сейчас <strong>{tempHp}</strong>, новое значение{" "}
+                        <strong>{pendingTemp}</strong>.
+                      </span>
+                      <span className="mob-res-actions">
+                        <button
+                          className="tool tool-active"
+                          onClick={() => {
+                            if (sendState({ op: "temp_hp", amount: pendingTemp, mode: "grant" })) {
+                              setPendingTemp(null);
+                              setTempInput("");
+                            }
+                          }}
+                        >
+                          Большее ({Math.max(tempHp, pendingTemp)})
+                        </button>
+                        <button
+                          className="tool"
+                          onClick={() => {
+                            if (sendState({ op: "temp_hp", amount: pendingTemp, mode: "set" })) {
+                              setPendingTemp(null);
+                              setTempInput("");
+                            }
+                          }}
+                        >
+                          Заменить на {pendingTemp}
+                        </button>
+                        <button className="tool" onClick={() => setPendingTemp(null)}>
+                          Оставить {tempHp}
+                        </button>
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Silent NPC rest controls — never post to public chat */}
+                  <div className="mob-rest-bar">
+                    <button className="tool" onClick={() => sendState({ op: "rest", rest_kinds: ["turn"] })}>
+                      Начало хода
+                    </button>
+                    <button className="tool" onClick={() => sendState({ op: "rest", rest_kinds: ["short"] })}>
+                      Короткий отдых
                     </button>
                     <button
                       className="tool"
-                      onClick={() => {
-                        sendState({ op: "temp_hp", amount: pendingTemp, mode: "set" });
-                        setPendingTemp(null);
-                      }}
+                      onClick={() =>
+                        sendState({ op: "rest", rest_kinds: ["long"], clear_temp_hp: clearTempOnLong })
+                      }
                     >
-                      Заменить на {pendingTemp}
+                      Длительный отдых
                     </button>
-                    <button className="tool" onClick={() => setPendingTemp(null)}>
-                      Оставить {tempHp}
-                    </button>
-                  </span>
-                </div>
+                    <label className="side-check mob-rest-check">
+                      <input
+                        type="checkbox"
+                        checked={clearTempOnLong}
+                        onChange={(e) => setClearTempOnLong(e.target.checked)}
+                      />
+                      Снять врем. HP при длит. отдыхе
+                    </label>
+                  </div>
+                </>
               )}
-
-              {/* Silent NPC rest controls — never post to public chat */}
-              <div className="mob-rest-bar">
-                <button className="tool" onClick={() => sendState({ op: "rest", rest_kinds: ["turn"] })}>
-                  Начало хода
-                </button>
-                <button className="tool" onClick={() => sendState({ op: "rest", rest_kinds: ["short"] })}>
-                  Короткий отдых
-                </button>
-                <button
-                  className="tool"
-                  onClick={() =>
-                    sendState({ op: "rest", rest_kinds: ["long"], clear_temp_hp: clearTempOnLong })
-                  }
-                >
-                  Длительный отдых
-                </button>
-                <label className="side-check mob-rest-check">
-                  <input
-                    type="checkbox"
-                    checked={clearTempOnLong}
-                    onChange={(e) => setClearTempOnLong(e.target.checked)}
-                  />
-                  Снять врем. HP при длит. отдыхе
-                </label>
-              </div>
             </section>
 
             {/* Instance Resources */}
@@ -335,7 +369,7 @@ export function MobInstanceSheet({
                 <h3>Ресурсы экземпляра</h3>
                 <ul className="mob-res-list">
                   {resources.map((res) => {
-                    const remaining = state?.resources?.[res.id] ?? res.max;
+                    const remaining = hasCombatAccess ? (state?.resources?.[res.id] ?? res.max) : undefined;
                     return (
                       <li key={res.id} className="mob-res-row" data-resource-id={res.id}>
                         <span>
@@ -347,24 +381,30 @@ export function MobInstanceSheet({
                           )}
                         </span>
                         <span className="mob-res-actions">
-                          <button
-                            className="tool"
-                            aria-label={`Потратить ${res.name}`}
-                            onClick={() => sendState({ op: "resource", resource_id: res.id, delta: -1 })}
-                          >
-                            −
-                          </button>
+                          {hasCombatAccess && (
+                            <button
+                              className="tool"
+                              aria-label={`Потратить ${res.name}`}
+                              disabled={(remaining ?? 0) <= 0}
+                              onClick={() => sendState({ op: "resource", resource_id: res.id, delta: -1 })}
+                            >
+                              −
+                            </button>
+                          )}
                           <strong className="mob-counter-val">
-                            {remaining}/{res.max}
+                            {remaining !== undefined ? remaining : "—"}/{res.max}
                           </strong>
-                          <button
-                            className="tool"
-                            aria-label={`Восстановить ${res.name}`}
-                            onClick={() => sendState({ op: "resource", resource_id: res.id, delta: 1 })}
-                          >
-                            +
-                          </button>
-                          {res.rest === "recharge" && remaining < res.max && (
+                          {hasCombatAccess && (
+                            <button
+                              className="tool"
+                              aria-label={`Восстановить ${res.name}`}
+                              disabled={(remaining ?? 0) >= res.max}
+                              onClick={() => sendState({ op: "resource", resource_id: res.id, delta: 1 })}
+                            >
+                              +
+                            </button>
+                          )}
+                          {hasCombatAccess && res.rest === "recharge" && (remaining ?? 0) < res.max && (
                             <button
                               className="tool tool-active"
                               onClick={() => sendState({ op: "resource", resource_id: res.id, value: res.max })}
@@ -385,31 +425,34 @@ export function MobInstanceSheet({
               <section className="sheet-block sheet-block-wide">
                 <h3>Ячейки заклинаний экземпляра</h3>
                 <div className="mob-slots-row">
-                  {slotDefs.map(({ level, total }) => {
-                    const remaining = state?.slots?.[String(level)] ?? total;
-                    return (
-                      <div key={level} className="mob-slot-pill" data-slot-level={level}>
-                        <span className="muted">{level} кр.</span>
+                  {slotDefs.map(({ level, total, remaining }) => (
+                    <div key={level} className="mob-slot-pill" data-slot-level={level}>
+                      <span className="muted">{level} кр.</span>
+                      {hasCombatAccess && (
                         <button
                           className="tool"
                           aria-label={`Потратить ячейку ${level} круга`}
+                          disabled={(remaining ?? 0) <= 0}
                           onClick={() => sendState({ op: "slot", level, delta: -1 })}
                         >
                           −
                         </button>
-                        <strong>
-                          {remaining}/{total}
-                        </strong>
+                      )}
+                      <strong>
+                        {remaining !== undefined ? remaining : "—"}/{total}
+                      </strong>
+                      {hasCombatAccess && (
                         <button
                           className="tool"
                           aria-label={`Восстановить ячейку ${level} круга`}
+                          disabled={(remaining ?? 0) >= total}
                           onClick={() => sendState({ op: "slot", level, delta: 1 })}
                         >
                           +
                         </button>
-                      </div>
-                    );
-                  })}
+                      )}
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
@@ -584,9 +627,10 @@ export function MobInstanceSheet({
                             {summary.saveLabel && <span className="card-badge">{summary.saveLabel}</span>}
                             {summary.recharge && <span className="card-badge">Перезарядка {summary.recharge}</span>}
                             {summary.usageLimit && <span className="card-badge">{summary.usageLimit}</span>}
-                            {linked && (
+                            {linked && hasCombatAccess && (
                               <button
                                 className="tool"
+                                disabled={(state?.resources?.[linked.id] ?? linked.max) <= 0}
                                 onClick={() => sendState({ op: "resource", resource_id: linked.id, delta: -1 })}
                               >
                                 −1 {linked.name} ({state?.resources?.[linked.id] ?? linked.max}/{linked.max})
@@ -602,13 +646,16 @@ export function MobInstanceSheet({
               );
             })}
 
-            {/* Instance SpellBook */}
+            {/* Instance SpellBook (PB21-B2-F05/F06/F07: read-only template, atomic instance slots, unified RichText refs) */}
             {hasSpells && (
               <SpellBook
-                block={MOB_SPELLBOOK_BLOCK}
+                block={{ ...MOB_SPELLBOOK_BLOCK, title: "Заклинания экземпляра" }}
                 data={data}
-                set={actions.set}
+                set={() => false}
                 mobTemplate={true}
+                instanceReadOnly={true}
+                canMutateSlots={hasCombatAccess}
+                resourcesOverride={richResources}
                 instanceSlots={state?.slots}
                 onSlotDelta={(level, delta) => sendState({ op: "slot", level, delta })}
               />

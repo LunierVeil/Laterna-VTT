@@ -869,3 +869,312 @@ def test_pb21_b2_token_image_refreshes_tokens(client, gm, two_players, scene_id)
             g.send_text(json.dumps({"name": "character.delete", "payload": {"id": char["id"]}}))
             recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == char["id"])
             recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+
+
+def test_pb21_b2_f01_companion_copy_and_mob_creation_gm_only(client, gm, two_players, scene_id):
+    """PB21-B2-F01: copying any mob template (including player-owned companion) is GM-only,
+    while PC copy and companion instance placement remain intact."""
+    alice, bob = two_players
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+
+        created_chars = []
+        created_tokens = []
+        try:
+            # GM creates a player-owned companion for Alice and a GM-owned monster
+            g.send_text(json.dumps({
+                "id": "f01-comp",
+                "name": "character.create",
+                "payload": {"name": "Волк Алисы", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+            }))
+            comp = recv_until(g, lambda m: m.get("cmd_id") == "f01-comp")["payload"]["character"]
+            created_chars.append(comp["id"])
+            recv_until(a, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"])
+
+            g.send_text(json.dumps({
+                "id": "f01-gm-mob",
+                "name": "character.create",
+                "payload": {"name": "Гоблин", "system": "mob"},
+            }))
+            gm_mob = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-mob")["payload"]["character"]
+            created_chars.append(gm_mob["id"])
+
+            # Alice creates her own PC
+            a.send_text(json.dumps({
+                "id": "f01-pc",
+                "name": "character.create",
+                "payload": {"name": "Герой Алисы"},
+            }))
+            pc = recv_until(a, lambda m: m.get("cmd_id") == "f01-pc")["payload"]["character"]
+            created_chars.append(pc["id"])
+
+            before_count = len(client.get("/api/characters", headers=gm).json())
+
+            # NEGATIVE: owner of assigned companion CANNOT copy mob template via WS
+            a.send_text(json.dumps({"id": "f01-alice-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            err_alice = recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-copy-comp")
+            assert err_alice["type"] == "error"
+
+            # NEGATIVE: unrelated player Bob CANNOT copy companion or GM mob
+            b.send_text(json.dumps({"id": "f01-bob-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            assert recv_until(b, lambda m: m.get("cmd_id") == "f01-bob-copy-comp")["type"] == "error"
+            b.send_text(json.dumps({"id": "f01-bob-copy-mob", "name": "character.copy", "payload": {"id": gm_mob["id"]}}))
+            assert recv_until(b, lambda m: m.get("cmd_id") == "f01-bob-copy-mob")["type"] == "error"
+
+            # NEGATIVE: non-GM cannot mint mob via character.create or character.from_srd
+            a.send_text(json.dumps({"id": "f01-alice-create-mob", "name": "character.create", "payload": {"name": "Хак", "system": "mob"}}))
+            assert recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-create-mob")["type"] == "error"
+            a.send_text(json.dumps({"id": "f01-alice-srd", "name": "character.from_srd", "payload": {"template_id": "srd-5.1-goblin"}}))
+            assert recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-srd")["type"] == "error"
+
+            assert len(client.get("/api/characters", headers=gm).json()) == before_count
+
+            # POSITIVE: Alice CAN still copy her own PC (dnd5e)
+            a.send_text(json.dumps({"id": "f01-alice-copy-pc", "name": "character.copy", "payload": {"id": pc["id"]}}))
+            pc_copy = recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-copy-pc")
+            assert pc_copy["type"] == "reply" and pc_copy["name"] == "character.created"
+            created_chars.append(pc_copy["payload"]["character"]["id"])
+
+            # POSITIVE: Alice CAN still place an instance of her assigned companion (instance != template)
+            tok_ev = run(a, "f01-alice-place", "token.add", {"x": 245, "y": 245, "character_id": comp["id"]})
+            assert tok_ev["type"] == "event" and tok_ev["payload"]["token"]["character_id"] == comp["id"]
+            created_tokens.append(tok_ev["payload"]["token"]["id"])
+
+            # POSITIVE: GM CAN copy both GM mob and player-owned companion
+            g.send_text(json.dumps({"id": "f01-gm-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            comp_copy = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-copy-comp")
+            assert comp_copy["type"] == "reply" and comp_copy["name"] == "character.created"
+            assert comp_copy["payload"]["character"]["owner_id"] == alice["id"]
+            assert comp_copy["payload"]["character"]["data"].get("role") == "companion"
+            created_chars.append(comp_copy["payload"]["character"]["id"])
+
+            g.send_text(json.dumps({"id": "f01-gm-copy-mob", "name": "character.copy", "payload": {"id": gm_mob["id"]}}))
+            mob_copy = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-copy-mob")
+            assert mob_copy["type"] == "reply" and mob_copy["name"] == "character.created"
+            created_chars.append(mob_copy["payload"]["character"]["id"])
+        finally:
+            for tid in created_tokens:
+                run(g, f"f01-rm-tok-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in created_chars:
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)
+
+
+def test_pb21_b2_f02_atomic_role_initialization(tmp_path):
+    """PB21-B2-F02: role is initialized atomically on character.create, validated server-side,
+    and preserves backward compatibility when omitted."""
+    db_file = tmp_path / "f02_role.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            Session = async_sessionmaker(engine, expire_on_commit=False)
+            async with Session() as db:
+                c1 = Campaign(id="c1", name="RoleTest")
+                gm_user = User(id="gm1", campaign_id="c1", name="GM", password_hash="x", is_gm=True)
+                p1 = User(id="p1", campaign_id="c1", name="Alice", password_hash="x", is_gm=False)
+                db.add_all([c1, gm_user, p1])
+                await db.flush()
+                gm_actor = Actor(id="gm1", name="GM", is_gm=True, session="s1")
+                p_actor = Actor(id="p1", name="Alice", is_gm=False, session="s2")
+
+                _, npc = await handlers.character_create(db, c1, gm_actor, {"name": "Трактирщик", "system": "mob", "role": "npc"})
+                assert npc["character"]["data"] == {"role": "npc"}
+
+                _, comp = await handlers.character_create(db, c1, gm_actor, {
+                    "name": "Ворон", "system": "mob", "role": "companion", "owner_id": "p1",
+                })
+                assert comp["character"]["data"] == {"role": "companion"}
+                assert comp["character"]["owner_id"] == "p1"
+
+                # Default / monster / legacy client omitting role
+                for payload in (
+                    {"name": "Огр", "system": "mob"},
+                    {"name": "Гоблин", "system": "mob", "role": ""},
+                    {"name": "Тролль", "system": "mob", "role": "monster"},
+                    {"name": "Скелет", "system": "mob", "role": None},
+                ):
+                    _, res = await handlers.character_create(db, c1, gm_actor, payload)
+                    assert res["character"]["data"] == {}
+
+                # Invalid roles rejected on create AND update
+                for bad in ("boss", "pc", 123, ["npc"], {}):
+                    with pytest.raises(CommandError):
+                        await handlers.character_create(db, c1, gm_actor, {"name": "X", "system": "mob", "role": bad})
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, gm_actor, {"id": npc["character"]["id"], "set": {"role": bad}})
+
+                # Non-GM still cannot create mob with role
+                with pytest.raises(CommandError):
+                    await handlers.character_create(db, c1, p_actor, {"name": "NPC", "system": "mob", "role": "npc"})
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("exp_vis", [False, True])
+def test_pb21_b2_f03_media_acl_token_image_and_visibility(client, gm, two_players, scene_id, monkeypatch, exp_vis):
+    """PB21-B2-F03: Media ACL grants visible linked-token access to the exact projected portrait
+    (token_image with fallback to portrait), never exposes overridden portrait or arbitrary Character.data
+    attachments, respects GM layer, fog, LOS, own tokens, image swaps and cross-campaign isolation."""
+    from uuid import uuid4
+    from app import config, media_access
+    from app.config import UPLOAD_DIR
+    from .conftest import grant_uploaded
+
+    monkeypatch.setattr(config, "EXPERIMENTAL_VISIBILITY", exp_vis)
+    alice, bob = two_players
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    def make_upload(tag: bytes) -> tuple[str, str]:
+        fname = uuid4().hex + ".png"
+        (UPLOAD_DIR / fname).write_bytes(tag)
+        grant_uploaded(client, gm, fname)
+        return fname, f"/uploads/{fname}"
+
+    portrait_name, portrait_url = make_upload(b"book-portrait")
+    tok1_name, tok1_url = make_upload(b"token-img-1")
+    tok2_name, tok2_url = make_upload(b"token-img-2")
+    priv_name, priv_url = make_upload(b"private-note-img")
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+        run(g, "f03-clear-fog", "fog.clear", {})
+        recv_until(a, lambda m: m.get("cmd_id") == "f03-clear-fog")
+        recv_until(b, lambda m: m.get("cmd_id") == "f03-clear-fog")
+
+        # Create Bob's dnd5e PC observer token (for LOS in exp_vis=True) and GM mob with portrait + token_image + private attachment
+        b.send_text(json.dumps({"id": "f03-bob-pc", "name": "character.create", "payload": {"name": "Следопыт Боба"}}))
+        bob_pc = recv_until(b, lambda m: m.get("cmd_id") == "f03-bob-pc")["payload"]["character"]
+        bob_obs_ev = run(g, "f03-bob-obs", "token.add", {"x": 105, "y": 175, "character_id": bob_pc["id"], "owner_id": bob["id"]})
+        bob_obs_id = bob_obs_ev["payload"]["token"]["id"]
+
+        g.send_text(json.dumps({"id": "f03-char", "name": "character.create", "payload": {"name": "Дракон", "system": "mob"}}))
+        mob = recv_until(g, lambda m: m.get("cmd_id") == "f03-char")["payload"]["character"]
+        g.send_text(json.dumps({
+            "name": "character.update",
+            "payload": {"id": mob["id"], "set": {"portrait": portrait_url, "token_image": tok1_url, "notes": priv_url}},
+        }))
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"] and m["character"]["data"].get("token_image") == tok1_url)
+        recv_until(b, lambda m: m.get("type") == "tokens_refresh")
+
+        # Also create Alice-owned companion with its own token_image to verify own token under fog
+        own_img_name, own_img_url = make_upload(b"own-companion-img")
+        g.send_text(json.dumps({
+            "id": "f03-pet", "name": "character.create",
+            "payload": {"name": "Сова Алисы", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+        }))
+        pet = recv_until(g, lambda m: m.get("cmd_id") == "f03-pet")["payload"]["character"]
+        g.send_text(json.dumps({"name": "character.update", "payload": {"id": pet["id"], "set": {"token_image": own_img_url}}}))
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"] and m["character"]["data"].get("token_image") == own_img_url)
+
+        mob_tok_id = None
+        pet_tok_id = None
+        wall_id = None
+        try:
+            mob_tok_id = run(g, "f03-mob-tok", "token.add", {"x": 455, "y": 105, "character_id": mob["id"]})["payload"]["token"]["id"]
+            pet_tok_id = run(g, "f03-pet-tok", "token.add", {"x": 455, "y": 245, "character_id": pet["id"]})["payload"]["token"]["id"]
+            # Clear pending upload grants so ONLY referenced ACL counts
+            media_access._pending.clear()
+
+            # 1. Separate token_image: visible foreign token grants token_image (200), NOT overridden portrait (404) or private note (404)
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 404
+            assert client.get(priv_url, headers=bob["headers"]).status_code == 404
+            # GM always sees all campaign images
+            assert client.get(tok1_url, headers=gm).status_code == 200
+            assert client.get(portrait_url, headers=gm).status_code == 200
+            assert client.get(priv_url, headers=gm).status_code == 200
+
+            # 2. Swap token_image -> new image allowed (200), old image denied (404)
+            grant_uploaded(client, gm, tok2_name)
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": tok2_url}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == tok2_url)
+            media_access._pending.clear()
+            assert client.get(tok2_url, headers=bob["headers"]).status_code == 200
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 404
+
+            # 3. Fallback to portrait when token_image cleared -> portrait becomes 200, old token_image 404, private still 404
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": None}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") is None)
+            media_access._pending.clear()
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 200
+            assert client.get(tok2_url, headers=bob["headers"]).status_code == 404
+            assert client.get(priv_url, headers=bob["headers"]).status_code == 404
+
+            # Restore token_image for visibility tests
+            grant_uploaded(client, gm, tok1_name)
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": tok1_url}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == tok1_url)
+            media_access._pending.clear()
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 4. GM layer hides token_image (404), returning to tokens reveals it (200)
+            run(g, "f03-gm-hide", "token.update", {"id": mob_tok_id, "layer": "gm"})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            run(g, "f03-gm-show", "token.update", {"id": mob_tok_id, "layer": "tokens"})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 5. Fog of War hides foreign token_image (404), while Alice still sees her own companion's token_image (200)
+            run(g, "f03-fog-on", "fog.cover", {"x": 380, "y": 40, "w": 200, "h": 300})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            assert client.get(own_img_url, headers=bob["headers"]).status_code == 404
+            assert client.get(own_img_url, headers=alice["headers"]).status_code == 200
+            run(g, "f03-fog-off", "fog.clear", {})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 6. LOS obstruction when EXPERIMENTAL_VISIBILITY=True
+            if exp_vis:
+                wall_ev = run(g, "f03-wall", "wall.add", {"x1": 280, "y1": 0, "x2": 280, "y2": 600, "kind": "wall"})
+                wall_id = wall_ev["payload"]["wall"]["id"]
+                assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+                run(g, "f03-wall-rm", "wall.remove", {"id": wall_id})
+                wall_id = None
+                assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 7. Cross-campaign isolation: GM session in a different campaign cannot read campaign A's token_image
+            from sqlalchemy import delete
+            from app import auth
+            from app.db import SessionLocal
+            from app.models import AuthSession
+
+            async def make_foreign_gm():
+                async with SessionLocal() as db:
+                    other_c = Campaign(id="other-camp-f03", name="Other")
+                    db.add(other_c)
+                    await db.flush()
+                    other_u = await auth.create_user(db, other_c, "OtherGM", "synthetic-pw", is_gm=True)
+                    raw_tok = await auth.create_session(db, other_u)
+                    await db.commit()
+                    return other_c.id, other_u.id, raw_tok
+
+            fcid, fuid, fraw = client.portal.call(make_foreign_gm)
+            try:
+                foreign_headers = {"cookie": f"{auth.SESSION_COOKIE}={fraw}"}
+                assert client.get(tok1_url, headers=foreign_headers).status_code == 404
+            finally:
+                async def clean_foreign():
+                    async with SessionLocal() as db:
+                        await db.execute(delete(AuthSession).where(AuthSession.user_id == fuid))
+                        await db.execute(delete(User).where(User.id == fuid))
+                        await db.execute(delete(Campaign).where(Campaign.id == fcid))
+                        await db.commit()
+                client.portal.call(clean_foreign)
+        finally:
+            if wall_id:
+                run(g, "f03-clean-wall", "wall.remove", {"id": wall_id})
+            run(g, "f03-clean-fog", "fog.clear", {})
+            for tid in (mob_tok_id, pet_tok_id, bob_obs_id):
+                if tid:
+                    run(g, f"f03-rm-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in (mob["id"], pet["id"], bob_pc["id"]):
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)

@@ -14,15 +14,22 @@ export function PlayerSheets({ list, accounts, isGm, renderRow, onCreate, onImpo
     <>
       {list.length === 0 && <p className="muted side-note">Пока ни одного листа.</p>}
       <ul className="sheet-list">
-        {list.map((c) => (
-          renderRow({ character: c, extra: <button className="tool" onClick={() => onPlace(c)}>На карту</button>, children: (
-            isGm && (
-              <span className="muted sheet-row-sub">
-                {accounts.find((a) => a.id === c.owner_id)?.name ?? "без владельца"}
-              </span>
-            )
-          ) })
-        ))}
+        {list.map((c) => {
+          const role = c.system === "mob" ? at(c.data, "role") : undefined;
+          const roleBadge = role === "companion" ? "Спутник" : role === "npc" ? "NPC" : c.system === "mob" ? "Существо" : null;
+          return renderRow({
+            character: c,
+            extra: <button className="tool" onClick={() => onPlace(c)}>На карту</button>,
+            children: (
+              (isGm || roleBadge) && (
+                <span className="muted sheet-row-sub">
+                  {roleBadge ? `${roleBadge}${isGm ? " · " : ""}` : ""}
+                  {isGm ? (accounts.find((a) => a.id === c.owner_id)?.name ?? "без владельца") : ""}
+                </span>
+              )
+            ),
+          });
+        })}
       </ul>
       <button className="tool" onClick={onCreate}>
         Новый персонаж
@@ -107,14 +114,14 @@ export function MobSheets({ list, accounts = [], placeHidden, renderRow, onCreat
         </button>
         {onCreateWith && (
           <>
-            <button className="tool" onClick={() => onCreateWith({ name: "Новый NPC" })}>
+            <button className="tool" onClick={() => onCreateWith({ name: "Новый NPC", role: "npc" })}>
               + NPC
             </button>
             <button
               className="tool"
               aria-expanded={companionOpen}
               onClick={() => {
-                if (!players.length) onCreateWith({ name: "Новый спутник" });
+                if (!players.length) onCreateWith({ name: "Новый спутник", role: "companion" });
                 else setCompanionOpen((v) => !v);
               }}
             >
@@ -140,9 +147,15 @@ export function MobSheets({ list, accounts = [], placeHidden, renderRow, onCreat
             <button
               className="tool tool-active"
               onClick={() => {
-                onCreateWith({ name: "Новый спутник", ...(companionOwner ? { owner_id: companionOwner } : {}) });
-                setCompanionOpen(false);
-                setCompanionOwner("");
+                const ok = onCreateWith({
+                  name: "Новый спутник",
+                  role: "companion",
+                  ...(companionOwner ? { owner_id: companionOwner } : {}),
+                });
+                if (ok !== false) {
+                  setCompanionOpen(false);
+                  setCompanionOwner("");
+                }
               }}
             >
               Создать спутника

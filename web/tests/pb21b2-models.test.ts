@@ -4,8 +4,10 @@ import { computeHpBarLayout } from "../src/entities/token/model/hp-bar.ts";
 import { formatSpeeds, parseSpeeds } from "../src/systems/dnd5e/model/speed.ts";
 import {
   attackRollFormula,
+  buildInstanceRichResources,
   extractActionSummary,
   normalizeCompoundDamageFormula,
+  readInstanceSlots,
   signedBonus,
 } from "../src/systems/dnd5e/model/action-card.ts";
 
@@ -111,4 +113,55 @@ test("structured action card helpers build Shift/Alt attack rolls and compound d
     usageLimit: "1/ход",
     resourceId: "i-abc123",
   });
+});
+
+test("PB21-B2-F06: readInstanceSlots keeps zero-max circles with remaining > 0 and respects ACL", () => {
+  // Template max lowered 4 -> 0 while instance still has 3 remaining
+  assert.deepEqual(
+    readInstanceSlots({ slots: { "1": { total: 0 }, "2": { total: 2 } } }, { "1": 3, "2": 1 }, true),
+    [
+      { level: 1, total: 0, remaining: 3 },
+      { level: 2, total: 2, remaining: 1 },
+    ],
+  );
+  // When remaining is spent down to 0 and total is 0, circle disappears
+  assert.deepEqual(
+    readInstanceSlots({ slots: { "1": { total: 0 } } }, { "1": 0 }, true),
+    [],
+  );
+  // Missing slots object in template still preserves instance remaining > 0
+  assert.deepEqual(readInstanceSlots({}, { "3": 2 }, true), [{ level: 3, total: 0, remaining: 2 }]);
+  // ACL-hidden state never fabricates remaining counts
+  assert.deepEqual(
+    readInstanceSlots({ slots: { "1": { total: 4 } } }, null, false),
+    [{ level: 1, total: 4, remaining: undefined }],
+  );
+});
+
+test("PB21-B2-F07: buildInstanceRichResources projects live token resources and equipment without ACL fabrication", () => {
+  const data = {
+    resources: [
+      { id: "i-res1", name: "Легендарные", max: 3, rest: "turn" },
+      { id: "i-res2", name: "Дыхание", max: 1, rest: "recharge" },
+    ],
+    equipment: [
+      { id: "c-eq1", name: "Посох огня", qty: 2 },
+    ],
+  };
+  assert.deepEqual(buildInstanceRichResources(data, { "i-res1": 1 }, true), [
+    { id: "i-res1", name: "Легендарные", current: 1, max: 3 },
+    { id: "i-res2", name: "Дыхание", current: 1, max: 1 },
+    { id: "c-eq1", name: "Посох огня", qty: 2 },
+  ]);
+  assert.deepEqual(buildInstanceRichResources(data, { "i-res1": 3, "i-res2": 0 }, true), [
+    { id: "i-res1", name: "Легендарные", current: 3, max: 3 },
+    { id: "i-res2", name: "Дыхание", current: 0, max: 1 },
+    { id: "c-eq1", name: "Посох огня", qty: 2 },
+  ]);
+  // ACL-hidden: current stays undefined, never fabricated as full/zero
+  assert.deepEqual(buildInstanceRichResources(data, null, false), [
+    { id: "i-res1", name: "Легендарные", current: undefined, max: 3 },
+    { id: "i-res2", name: "Дыхание", current: undefined, max: 1 },
+    { id: "c-eq1", name: "Посох огня", qty: 2 },
+  ]);
 });

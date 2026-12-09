@@ -70,7 +70,7 @@ class RequiredGateTests(unittest.TestCase):
         self.assertEqual(gate.validate(self.needs, self.records, '123', '2', SHA), SHA)
 
     def test_groups_require_the_full_catalog_and_sheet_lifecycle_counts(self):
-        for group, expected, invalid in [('sheets', 8, (7, 9)), ('interaction', 5, (4, 6))]:
+        for group, expected, invalid in [('sheets', 9, (8, 10)), ('interaction', 5, (4, 6))]:
             self.assertEqual(gate.GROUP_COUNTS[group], expected)
             for count in invalid:
                 records = copy.deepcopy(self.records)

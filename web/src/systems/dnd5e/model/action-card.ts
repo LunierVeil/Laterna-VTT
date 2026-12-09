@@ -108,3 +108,85 @@ export function extractActionSummary(card: Record<string, unknown>): ActionRollS
   }
   return summary;
 }
+
+export interface InstanceSlotView {
+  level: number;
+  total: number;
+  remaining?: number;
+}
+
+/**
+ * PB21-B2-F06: Compute visible spell slot circles for an instance.
+ * Preserves circles where template `total` was lowered to 0 while `remaining > 0`,
+ * and never fabricates remaining counts when combat state is ACL-hidden (`hasCombatAccess === false`).
+ */
+export function readInstanceSlots(
+  data: Record<string, unknown>,
+  instanceSlots: Record<string, number> | null | undefined,
+  hasCombatAccess = true,
+): InstanceSlotView[] {
+  const raw = data.slots;
+  const slotsObj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const out: InstanceSlotView[] = [];
+  for (let level = 1; level <= 9; level++) {
+    const entry = slotsObj[String(level)];
+    const rawTotal = entry && typeof entry === "object" ? (entry as Record<string, unknown>).total : undefined;
+    const total = typeof rawTotal === "number" && Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 0;
+    const instRaw = hasCombatAccess && instanceSlots ? instanceSlots[String(level)] : undefined;
+    const remaining = hasCombatAccess
+      ? (typeof instRaw === "number" && Number.isInteger(instRaw) && instRaw >= 0 ? instRaw : total)
+      : undefined;
+    if (total > 0 || (remaining !== undefined && remaining > 0)) {
+      out.push({ level, total, remaining });
+    }
+  }
+  return out;
+}
+
+export interface InstanceRichResource {
+  id?: unknown;
+  name?: unknown;
+  current?: unknown;
+  max?: unknown;
+  qty?: unknown;
+}
+
+/**
+ * PB21-B2-F07: Unified read-model for RichText resource chips in Instance Gameplay Sheet
+ * (shared across action cards AND SpellBook).
+ * Combines live per-token resource remaining counts (when authorized) with template equipment items
+ * while preserving stable IDs and never fabricating counts when combat state is ACL-hidden.
+ */
+export function buildInstanceRichResources(
+  data: Record<string, unknown>,
+  instanceResources: Record<string, number> | null | undefined,
+  hasCombatAccess = true,
+): InstanceRichResource[] {
+  const out: InstanceRichResource[] = [];
+  if (Array.isArray(data.resources)) {
+    for (const entry of data.resources) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === "string" ? item.id : undefined;
+      const max = typeof item.max === "number" && Number.isInteger(item.max) && item.max >= 0 ? item.max : undefined;
+      const instVal =
+        hasCombatAccess && id && instanceResources && typeof instanceResources[id] === "number"
+          ? instanceResources[id]
+          : undefined;
+      out.push({
+        id: item.id,
+        name: item.name,
+        current: hasCombatAccess ? (instVal ?? max) : undefined,
+        max,
+      });
+    }
+  }
+  if (Array.isArray(data.equipment)) {
+    for (const eq of data.equipment) {
+      if (!eq || typeof eq !== "object") continue;
+      const item = eq as { id?: unknown; name?: unknown; qty?: unknown };
+      out.push({ id: item.id, name: item.name, qty: item.qty });
+    }
+  }
+  return out;
+}
