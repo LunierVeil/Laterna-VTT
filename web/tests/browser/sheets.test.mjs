@@ -420,8 +420,8 @@ test('PB21B2 review fixes: role creation, reconnect input safety, read-only inst
       'slots.1.total': 4,
       equipment: [{id: 'c-eq-staff', name: 'Посох огня', qty: 2}],
     }});
-    const withRes = (await command('character.list', {id: caster.id, path: 'resources', op: 'add', item: {name: 'Заряд посоха', max: 3, rest: 'short'}})).character;
-    const resId = withRes.data.resources[0].id;
+    await command('character.list', {id: caster.id, path: 'resources', op: 'add', item: {name: 'Заряд посоха', max: 3, rest: 'short'}});
+    const resId = await until(async () => (await (await gm.request.get(`${api}/api/characters`)).json()).find(c => c.id === caster.id)?.data?.resources?.[0]?.id, 'caster resource id persisted');
     const richDoc = {
       type: 'doc',
       content: [{
