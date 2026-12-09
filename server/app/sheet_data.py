@@ -76,6 +76,8 @@ def apply_set(data: dict, changes: object) -> dict:
         node = data
         for part in parts[:-1]:
             nxt = node.get(part)
+            if isinstance(nxt, list):
+                raise SheetError("нельзя обращаться по вложенному пути внутрь списка")
             if not isinstance(nxt, dict):
                 nxt = node[part] = {}
             node = nxt
@@ -89,6 +91,10 @@ def _at(data: dict, parts: list[str], create: bool = False):
     node = data
     for part in parts[:-1]:
         nxt = node.get(part)
+        if isinstance(nxt, list):
+            if not create:
+                return None, parts[-1]
+            raise SheetError("нельзя обращаться по вложенному пути внутрь списка")
         if not isinstance(nxt, dict):
             if not create:
                 return None, parts[-1]
@@ -119,7 +125,12 @@ def apply_list(data: dict, path: object, op: object, item: object = None, item_i
             raise SheetError("список слишком длинный")
         check_value(item)
         new = clean_docs({k: v for k, v in item.items() if k != "id"})
-        new["id"] = f"i-{secrets.token_hex(6)}"
+        existing_ids = {x.get("id") for x in current if isinstance(x, dict) and isinstance(x.get("id"), str)}
+        while True:
+            new_id = f"i-{secrets.token_hex(6)}"
+            if new_id not in existing_ids:
+                break
+        new["id"] = new_id
         parent[key] = [*current, new]
     elif op in ("update", "remove"):
         if not isinstance(item_id, str) or not _ID.fullmatch(item_id):

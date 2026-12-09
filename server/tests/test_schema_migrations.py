@@ -13,7 +13,9 @@ from sqlalchemy.pool import NullPool
 
 from app import models  # noqa: F401
 from app.db import Base
-from app.schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema
+from app.schema_catalog import (
+    CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema,
+)
 from app.schema_migrations import initialize_empty_database
 
 
@@ -31,7 +33,9 @@ def test_graph_has_one_initial_head():
     graph = ScriptDirectory(str(directory))
     assert graph.get_heads() == [CURRENT_REVISION]
     assert graph.get_bases() == [INITIAL_REVISION]
-    assert [revision.revision for revision in graph.walk_revisions()] == [CURRENT_REVISION, INITIAL_REVISION]
+    assert [revision.revision for revision in graph.walk_revisions()] == [
+        CURRENT_REVISION, CAMPAIGN_CONTEXT_REVISION, INITIAL_REVISION,
+    ]
 
 
 def test_confirmed_alpha_is_recognized_read_only_and_never_stamped(tmp_path):

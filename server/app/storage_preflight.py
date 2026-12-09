@@ -111,14 +111,18 @@ def open_quiescent_sqlite(database: Path, *, require_rollback_journal: bool = Fa
         os.close(fd)
 
 
-def _check_sqlite(database: Path, schema: Mapping[str, Set[str]], *, require_supported_catalog: bool) -> None:
+def _check_sqlite(database: Path, schema: Mapping[str, Set[str]], *,
+                  require_supported_catalog: bool, require_current_revision: bool = False) -> None:
     try:
         with open_quiescent_sqlite(database) as conn:
             if require_supported_catalog:
                 state = inspect_schema(conn)
                 if state is SchemaState.INVALID:
                     raise StorageError(f"SQLite не читается или повреждена либо содержит нарушенные связи: {database}")
-                if state not in (SchemaState.ALPHA, SchemaState.CURRENT):
+                allowed = (SchemaState.CURRENT,) if require_current_revision else (
+                    SchemaState.ALPHA, SchemaState.LEGACY_REVISION, SchemaState.CURRENT,
+                )
+                if state not in allowed:
                     raise StorageError(f"Несовместимая схема SQLite ({state}): {database}. Сохраните исходную базу.")
             elif conn.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]:
                 raise StorageError(f"Проверка целостности SQLite не пройдена: {database}")
@@ -142,11 +146,13 @@ def check_storage(
     paths: StoragePaths, *, server_dir: Path, cwd: Path,
     env: Mapping[str, str], schema: Mapping[str, Set[str]],
     require_supported_catalog: bool = False,
+    require_current_revision: bool = False,
 ) -> StorageState:
     """Classify existing state. Failure leaves every persistent file untouched."""
     try:
         return _check_storage(paths, server_dir=server_dir, cwd=cwd, env=env, schema=schema,
-                              require_supported_catalog=require_supported_catalog)
+                              require_supported_catalog=require_supported_catalog,
+                              require_current_revision=require_current_revision)
     except (OSError, UnicodeError) as exc:
         raise StorageError(f"Не удалось прочитать или открыть хранилище Laterna: {exc}") from exc
 
@@ -155,6 +161,7 @@ def _check_storage(
     paths: StoragePaths, *, server_dir: Path, cwd: Path,
     env: Mapping[str, str], schema: Mapping[str, Set[str]],
     require_supported_catalog: bool,
+    require_current_revision: bool = False,
 ) -> StorageState:
     home = Path(paths.data_home) if paths.data_home is not None else None
     uploads, key = Path(paths.uploads), Path(paths.gm_key)
@@ -198,7 +205,8 @@ def _check_storage(
         if not uploads_exists or not (key_exists or env_key):
             raise StorageError(f"Неполное хранилище: для {database} отсутствует uploads или ключ ГМ.")
         _writable(database)
-        _check_sqlite(database, schema, require_supported_catalog=require_supported_catalog)
+        _check_sqlite(database, schema, require_supported_catalog=require_supported_catalog,
+                      require_current_revision=require_current_revision)
         return "existing"
 
     # Explicitly isolated per-file fixtures may live alongside a checkout

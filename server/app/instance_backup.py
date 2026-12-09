@@ -149,7 +149,7 @@ def _inspect(database: Path, schema: dict[str, set[str]], deadline: float) -> tu
             raise BackupError("SQLite foreign_key_check обнаружил нарушение. Исходная БД сохранена.")
 
         state = identify_schema(conn)
-        if state not in (SchemaState.ALPHA, SchemaState.CURRENT):
+        if state not in (SchemaState.ALPHA, SchemaState.LEGACY_REVISION, SchemaState.CURRENT):
             raise BackupError(f"Несовместимая схема SQLite ({state}).")
         if not has_active_campaign_scene(conn):
             raise BackupError("SQLite не содержит кампании с активной сценой.")

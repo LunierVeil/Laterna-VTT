@@ -4,7 +4,7 @@ import type { CombatEntry } from "../../../shared/api/protocol";
 import { dnd5e } from "./dnd5e";
 import { mob } from "./mob";
 import { at, characterStatsFor } from "./tokenStats";
-import { hpChanges } from "./bonus";
+import { hpChanges, nextHp } from "./bonus";
 
 function definition(schema: SheetSchema, instanceHealth: boolean): CharacterDefinition {
   return {
@@ -24,6 +24,18 @@ function definition(schema: SheetSchema, instanceHealth: boolean): CharacterDefi
     healthChange: (character, _token, next) => instanceHealth
       ? {target: "token", hp: next}
       : {target: "character", set: hpChanges(schema, character.data, next)},
+    healthDelta: (character, _token, delta) => {
+      if (!Number.isInteger(delta) || delta === 0) return undefined;
+      if (instanceHealth) {
+        return {target: "token_state", op: delta < 0 ? "damage" : "heal", amount: Math.abs(delta)};
+      }
+      const hp = schema.summary.hp;
+      const curRaw = hp ? at(character.data, hp.current) : undefined;
+      const maxRaw = hp ? at(character.data, hp.max) : undefined;
+      const current = typeof curRaw === "number" ? curRaw : undefined;
+      const max = typeof maxRaw === "number" ? maxRaw : undefined;
+      return {target: "character", set: hpChanges(schema, character.data, nextHp(current, max, delta))};
+    },
     initiativeBonus: character => {
       const path = schema.token?.initiative;
       if (!path) return 0;

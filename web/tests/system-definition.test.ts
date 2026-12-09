@@ -47,6 +47,13 @@ test("PC health intent preserves temporary HP while mob intent changes only inst
   assert.equal(view.tokenInspector(c, token())?.subtitle, "Воин 0");
   const mob = character("mob", {hp:{max:17}});
   assert.deepEqual(view.healthChange(mob, token(3), 2), {target:"token",hp:2});
+  assert.deepEqual(view.healthDelta?.(mob, token(17), -15), {target:"token_state",op:"damage",amount:15});
+  assert.deepEqual(view.healthDelta?.(mob, token(3), 5), {target:"token_state",op:"heal",amount:5});
+  assert.equal(view.healthDelta?.(mob, token(3), 0), undefined);
+  assert.equal(view.healthDelta?.(mob, token(3), 1.5), undefined);
+  assert.deepEqual(view.healthDelta?.(c, token(1), -4), {target:"character",set:{"vitals.hp.current":20,"vitals.hp.temp":6}});
+  assert.deepEqual(view.healthDelta?.(c, token(1), -14), {target:"character",set:{"vitals.hp.current":16,"vitals.hp.temp":0}});
+  assert.equal(view.healthDelta?.(character("unknown"), token(1), -5), undefined);
   assert.equal(JSON.stringify(c), before); assert.deepEqual(mob.data, {hp:{max:17}});
 });
 test("initiative projection preserves numeric paths and the existing server d20 presentation", () => {

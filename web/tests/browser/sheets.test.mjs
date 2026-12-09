@@ -48,7 +48,41 @@ test('B05: damage from sheet and token card consumes temporary hp and broadcasts
   await p.evaluate(id=>window.observedStage.select(id),tok.id);
   await p.locator('.token-card').waitFor();const damage=p.locator('.token-card').getByRole('textbox',{name:'изменить хиты на',exact:true});
   await damage.fill('-9');await damage.press('Enter');
-  await until(()=>p.evaluate(async id=>{const h=(await import('/src/state/store.ts')).useUi.getState().characters[id]?.data.vitals.hp;return h.current===17&&h.temp===0;},c.id),'token card damage');await p.close();
+  await until(()=>p.evaluate(async id=>{const h=(await import('/src/state/store.ts')).useUi.getState().characters[id]?.data.vitals.hp;return h.current===17&&h.temp===0;},c.id),'token card damage');
+
+  // PB21-B1-F03: Mob TokenCard damage routes through atomic token.state (temp_hp absorption, sibling isolation, concurrent safety)
+  const mob=(await command('character.create',{name:'Ogre warrior',system:'mob'})).payload.character;
+  await command('character.update',{id:mob.id,set:{'hp.max':40}});
+  const m1=(await command('token.add',{x:210,y:210,character_id:mob.id})).payload.token;
+  const m2=(await command('token.add',{x:290,y:210,character_id:mob.id})).payload.token;
+  await command('token.state',{id:m1.id,op:'temp_hp',amount:10});
+  await until(()=>p.evaluate(([a,b])=>window.observedStage.tokens.has(a)&&window.observedStage.tokens.has(b),[m1.id,m2.id]),'mob tokens rendered');
+  await p.evaluate(id=>window.observedStage.select(id),m1.id);
+  await p.locator('.token-card').waitFor();
+  const mobDmg=p.locator('.token-card').getByRole('textbox',{name:'изменить хиты на',exact:true});
+  await mobDmg.fill('-15');await mobDmg.press('Enter');
+  await until(async()=>{
+    const tokens=(await(await p.request.get(`${api}/api/scenes/${sceneId}`)).json()).tokens;
+    const t1=tokens.find(t=>t.id===m1.id), t2=tokens.find(t=>t.id===m2.id);
+    return t1?.hp===35&&t1?.instance_state?.temp_hp===0&&t2?.hp===40&&t2?.instance_state?.temp_hp===0;
+  },'mob token.state temp_hp absorbed and sibling untouched');
+
+  // Concurrent TokenCard damage from two GM clients must not lose updates
+  const p2=await pageFor(gm);
+  await until(()=>p2.evaluate(id=>window.observedStage.tokens.has(id),m1.id),'mob token rendered on second page');
+  await p2.evaluate(id=>window.observedStage.select(id),m1.id);
+  await p2.locator('.token-card').waitFor();
+  const mobDmg2=p2.locator('.token-card').getByRole('textbox',{name:'изменить хиты на',exact:true});
+  await mobDmg.fill('-5');
+  await mobDmg2.fill('-7');
+  await Promise.all([mobDmg.press('Enter'),mobDmg2.press('Enter')]);
+  await until(async()=>{
+    const tokens=(await(await p.request.get(`${api}/api/scenes/${sceneId}`)).json()).tokens;
+    const t1=tokens.find(t=>t.id===m1.id), t2=tokens.find(t=>t.id===m2.id);
+    return t1?.hp===23&&t1?.instance_state?.temp_hp===0&&t2?.hp===40;
+  },'concurrent mob TokenCard damage has zero lost updates');
+  await command('token.remove',{id:m1.id});await command('token.remove',{id:m2.id});
+  await p2.close();await p.close();
 });
 
 

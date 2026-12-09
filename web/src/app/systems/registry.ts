@@ -13,6 +13,7 @@ export const systemPresentation: CharacterPresentation = {
   tokenStats: character => resolveDefinition(character.system)?.tokenStats(character) ?? null,
   tokenInspector: (character, token) => resolveDefinition(character.system)?.tokenInspector(character, token) ?? null,
   healthChange: (character, token, next) => resolveDefinition(character.system)?.healthChange(character, token, next),
+  healthDelta: (character, token, delta) => resolveDefinition(character.system)?.healthDelta?.(character, token, delta),
   initiativeBonus: character => character ? resolveDefinition(character.system)?.initiativeBonus(character) ?? 0 : 0,
   initiativeTitle,
   initiativeResult,

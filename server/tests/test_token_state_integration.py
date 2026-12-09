@@ -1,0 +1,685 @@
+"""Integration tests for PB-21B1: lifecycle ACL (B1-G01), visibility/projections (B1-G02),
+canonical resources/modifiers (B1-G04), legacy compatibility (B1-G05), concurrency and isolation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import config, handlers
+from app.command_support import CommandError
+from app.db import Base
+from app.models import Campaign, Character, Scene, Token, User
+from app.roles import Actor
+from app.token_state import MAX_TOKEN_RESOURCES
+from .test_handlers import client, gm, recv_until, run, session_headers
+
+
+@pytest.fixture(scope="module")
+def scene_id(client, gm):
+    return client.get("/api/campaign", headers=gm).json()["active_scene_id"]
+
+
+@pytest.fixture(scope="module")
+def two_players(client, gm, scene_id):
+    users = []
+    for idx, name in enumerate(("PB21 Alice", "PB21 Bob")):
+        with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as ws:
+            ws.receive_json()
+            token = run(ws, f"pb21-inv-{idx}", "invite.create", {})["payload"]["token"]
+            recv_until(ws, lambda m: m.get("type") == "campaign")
+        resp = client.post("/api/invite/accept", json={"token": token, "name": name, "password": "playerpass1"})
+        assert resp.status_code == 200
+        users.append({"id": resp.json()["id"], "headers": session_headers(client, resp)})
+    return users[0], users[1]
+
+
+def _assert_no_transient_keys(obj: object) -> None:
+    if isinstance(obj, dict):
+        assert "__char_owner_id" not in obj, f"Transient metadata leaked into wire DTO: {obj}"
+        assert "__visibility" not in obj, f"Transient visibility metadata leaked: {obj}"
+        for value in obj.values():
+            _assert_no_transient_keys(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            _assert_no_transient_keys(item)
+
+
+def _sync_seq(ws, target_seq: int) -> list[dict]:
+    """Drain frames from a TestClient WS until target_seq is observed, checking every frame for leaks."""
+    frames: list[dict] = []
+    for _ in range(100):
+        msg = ws.receive_json()
+        _assert_no_transient_keys(msg)
+        frames.append(msg)
+        if msg.get("type") == "event" and msg.get("seq", 0) >= target_seq:
+            return frames
+        if msg.get("type") == "snapshot" and msg.get("seq", 0) >= target_seq:
+            return frames
+    raise AssertionError(f"не дождались seq={target_seq}; получено {len(frames)} кадров")
+
+
+def test_multi_instance_independence_and_template_edit_preserves_tokens(client, gm, scene_id):
+    """Multiple tokens from one mob template keep independent HP, temp_hp, resources and slots."""
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g:
+        g.receive_json()
+        _run_multi_instance_check(client, gm, g, scene_id)
+
+
+def _run_multi_instance_check(client, gm, g, scene_id):
+    created = run(g, "mi-create", "character.create", {"name": "Дракончик", "system": "mob"})
+    mob = created["payload"]["character"]
+    recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])
+    tokens = []
+    try:
+        # Setup template HP, resources and slots
+        g.send_json({"name": "character.update", "payload": {
+            "id": mob["id"],
+            "set": {"hp.max": 30, "slots": {"1": {"total": 3}, "2": {"total": 2}}},
+        }})
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])
+        g.send_json({"name": "character.list", "payload": {
+            "id": mob["id"], "path": "resources", "op": "add",
+            "item": {"name": "Легендарное", "max": 3, "rest": "turn"},
+        }})
+        ch = recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])["character"]
+        res_turn = ch["data"]["resources"][0]["id"]
+        g.send_json({"name": "character.list", "payload": {
+            "id": mob["id"], "path": "resources", "op": "add",
+            "item": {"name": "Дыхание", "max": 1, "rest": "recharge"},
+        }})
+        ch = recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])["character"]
+        res_recharge = ch["data"]["resources"][1]["id"]
+
+        # Place two instances
+        t1 = run(g, "mi-t1", "token.add", {"character_id": mob["id"], "x": 100, "y": 100})["payload"]["token"]
+        t2 = run(g, "mi-t2", "token.add", {"character_id": mob["id"], "x": 200, "y": 100})["payload"]["token"]
+        tokens = [t1["id"], t2["id"]]
+        _assert_no_transient_keys(t1)
+        assert t1["hp"] == 30 and t2["hp"] == 30
+        assert t1["instance_state"] == {
+            "v": 1, "temp_hp": 0, "resources": {res_turn: 3, res_recharge: 1}, "slots": {"1": 3, "2": 2},
+        }
+
+        # Mutate t1 only: grant temp_hp, damage, spend resource & slot
+        assert run(g, "mi-thp", "token.state", {"id": t1["id"], "op": "temp_hp", "amount": 8})["payload"]["token"]["instance_state"]["temp_hp"] == 8
+        ev = run(g, "mi-dmg", "token.state", {"id": t1["id"], "op": "damage", "amount": 13})
+        assert ev["payload"]["token"]["hp"] == 25 and ev["payload"]["token"]["instance_state"]["temp_hp"] == 0
+        assert run(g, "mi-res", "token.state", {"id": t1["id"], "op": "resource", "resource_id": res_turn, "delta": -2})["payload"]["token"]["instance_state"]["resources"][res_turn] == 1
+        assert run(g, "mi-rch", "token.state", {"id": t1["id"], "op": "resource", "resource_id": res_recharge, "delta": -1})["payload"]["token"]["instance_state"]["resources"][res_recharge] == 0
+        assert run(g, "mi-slot", "token.state", {"id": t1["id"], "op": "slot", "level": 1, "delta": -1})["payload"]["token"]["instance_state"]["slots"]["1"] == 2
+
+        # Lower template hp.max to 15 and edit name -> t1 & t2 must NOT reset!
+        g.send_json({"name": "character.update", "payload": {"id": mob["id"], "set": {"hp.max": 15}}})
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])
+
+        snap = client.get(f"/api/scenes/{scene_id}", headers=gm).json()
+        _assert_no_transient_keys(snap)
+        by_id = {t["id"]: t for t in snap["tokens"]}
+        assert by_id[t1["id"]]["hp"] == 25
+        assert by_id[t2["id"]]["hp"] == 30
+        assert by_id[t2["id"]]["instance_state"]["resources"][res_turn] == 3
+        assert by_id[t2["id"]]["instance_state"]["slots"]["1"] == 3
+
+        # Healing t1 (25 > reduced max 15) is a no-op; damage 1 drops 25 -> 24 (NOT 15)
+        assert run(g, "mi-heal-noop", "token.state", {"id": t1["id"], "op": "heal", "amount": 5})["payload"]["token"]["hp"] == 25
+        assert run(g, "mi-dmg-over", "token.state", {"id": t1["id"], "op": "damage", "amount": 1})["payload"]["token"]["hp"] == 24
+
+        # Long rest restores turn resource & slots, preserves recharge=0 and preserves hp=24 (> max 15)
+        rested = run(g, "mi-rest", "token.state", {"id": t1["id"], "op": "rest", "rest_kinds": ["long"]})["payload"]["token"]
+        assert rested["hp"] == 24
+        assert rested["instance_state"]["resources"][res_turn] == 3
+        assert rested["instance_state"]["resources"][res_recharge] == 0
+        assert rested["instance_state"]["slots"]["1"] == 3
+    finally:
+        for i, tid in enumerate(tokens):
+            run(g, f"mi-rm-{i}", "token.remove", {"id": tid})
+        g.send_json({"name": "character.delete", "payload": {"id": mob["id"]}})
+        recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == mob["id"])
+
+
+@pytest.mark.parametrize("experimental_visibility", [False, True])
+def test_b1_g01_lifecycle_acl_and_b1_g02_visibility_and_projections(
+    client, gm, two_players, scene_id, monkeypatch, experimental_visibility,
+):
+    """B1-G01 & B1-G02: strict combat ACL (including shared/mismatched/unlink/rebind/combined/remove),
+    visibility enforcement under both EXPERIMENTAL_VISIBILITY=False and True, own token in fog,
+    hp=None + instance_state redaction, and zero __char_owner_id leak across all wire paths."""
+    monkeypatch.setattr(config, "EXPERIMENTAL_VISIBILITY", experimental_visibility)
+    alice, bob = two_players
+
+    with (
+        client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g,
+        client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a,
+        client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b,
+    ):
+        for ws in (g, a, b):
+            _assert_no_transient_keys(ws.receive_json())
+
+        created_chars = []
+        created_tokens = []
+        fog_cleared = False
+        try:
+            # 1. GM-owned mob, Alice-owned companion mob, Alice-owned PC
+            gm_mob = run(g, "acl-gm-mob", "character.create", {"name": "Орк ГМ", "system": "mob"})["payload"]["character"]
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == gm_mob["id"])
+            created_chars.append(gm_mob["id"])
+            g.send_json({"name": "character.update", "payload": {"id": gm_mob["id"], "set": {"hp.max": 15}}})
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == gm_mob["id"])
+
+            alice_pet = run(g, "acl-pet", "character.create", {
+                "name": "Волк Алисы", "system": "mob", "owner_id": alice["id"],
+            })["payload"]["character"]
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pet["id"])
+            recv_until(a, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pet["id"])
+            created_chars.append(alice_pet["id"])
+            g.send_json({"name": "character.update", "payload": {"id": alice_pet["id"], "set": {"hp.max": 11}}})
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pet["id"])
+            recv_until(a, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pet["id"])
+
+            alice_pc = run(a, "acl-pc", "character.create", {"name": "Алиса Герой", "system": "dnd5e"})["payload"]["character"]
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pc["id"])
+            recv_until(a, lambda m: m.get("type") == "character" and m["character"]["id"] == alice_pc["id"])
+            created_chars.append(alice_pc["id"])
+
+            # Give Bob an active PC observer token so exact LOS can see open tokens when EXPERIMENTAL_VISIBILITY=True
+            bob_pc = run(b, "acl-bob-pc", "character.create", {"name": "Боб Герой", "system": "dnd5e"})["payload"]["character"]
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == bob_pc["id"])
+            recv_until(b, lambda m: m.get("type") == "character" and m["character"]["id"] == bob_pc["id"])
+            created_chars.append(bob_pc["id"])
+            ev_obs = run(g, "acl-bob-obs", "token.add", {
+                "character_id": bob_pc["id"], "x": 280, "y": 210,
+            })
+            bob_obs = ev_obs["payload"]["token"]
+            created_tokens.append(bob_obs["id"])
+            _sync_seq(a, ev_obs["seq"])
+            _sync_seq(b, ev_obs["seq"])
+
+            # 2. Shared mob token (owner_id=None, GM mob) -> Alice MUST NOT mutate hp, state, unlink, rebind, or delete
+            ev_shared = run(g, "acl-shared-mob", "token.add", {
+                "character_id": gm_mob["id"], "owner_id": None, "x": 140, "y": 140,
+            })
+            shared_mob_tok = ev_shared["payload"]["token"]
+            created_tokens.append(shared_mob_tok["id"])
+            _sync_seq(a, ev_shared["seq"])
+            _sync_seq(b, ev_shared["seq"])
+            assert shared_mob_tok["owner_id"] is None and shared_mob_tok["hp"] == 15
+
+            for idx, (cmd, payload) in enumerate([
+                ("token.state", {"id": shared_mob_tok["id"], "op": "damage", "amount": 5}),
+                ("token.update", {"id": shared_mob_tok["id"], "hp": 1}),
+                ("token.update", {"id": shared_mob_tok["id"], "character_id": None}),
+                ("token.update", {"id": shared_mob_tok["id"], "character_id": alice_pc["id"]}),
+                ("token.update", {"id": shared_mob_tok["id"], "name": "Hijack", "character_id": None}),
+                ("token.update", {"id": shared_mob_tok["id"], "owner_id": alice["id"], "hp": 1}),
+                ("token.remove", {"id": shared_mob_tok["id"]}),
+            ]):
+                assert run(a, f"acl-sh-deny-{idx}", cmd, payload)["type"] == "error", f"Shared mob attack must fail: {cmd} {payload}"
+
+            # 3. Owner-mismatched mob token (token.owner_id=Alice, mob.owner_id=GM) -> Alice MUST NOT read or mutate state/link
+            ev_mm = run(g, "acl-mismatch", "token.add", {
+                "character_id": gm_mob["id"], "owner_id": alice["id"], "x": 210, "y": 140,
+            })
+            mismatch_tok = ev_mm["payload"]["token"]
+            created_tokens.append(mismatch_tok["id"])
+            _sync_seq(a, ev_mm["seq"])
+            _sync_seq(b, ev_mm["seq"])
+            # Set hp=None + temp_hp=9 to specifically verify hp=None does NOT short-circuit redaction!
+            ev_mm1 = run(g, "acl-mm-thp", "token.state", {"id": mismatch_tok["id"], "op": "temp_hp", "amount": 9})
+            _sync_seq(a, ev_mm1["seq"])
+            _sync_seq(b, ev_mm1["seq"])
+            ev_mm2 = run(g, "acl-mm-nohp", "token.update", {"id": mismatch_tok["id"], "hp": None})
+            _sync_seq(a, ev_mm2["seq"])
+            _sync_seq(b, ev_mm2["seq"])
+
+            alice_rest = client.get(f"/api/scenes/{scene_id}", headers=alice["headers"]).json()
+            _assert_no_transient_keys(alice_rest)
+            mm_view = next(t for t in alice_rest["tokens"] if t["id"] == mismatch_tok["id"])
+            assert mm_view["hp"] is None and mm_view["instance_state"] is None
+
+            for idx, (cmd, payload) in enumerate([
+                ("token.state", {"id": mismatch_tok["id"], "op": "damage", "amount": 2}),
+                ("token.update", {"id": mismatch_tok["id"], "hp": 5}),
+                ("token.update", {"id": mismatch_tok["id"], "character_id": None}),
+                ("token.remove", {"id": mismatch_tok["id"]}),
+            ]):
+                assert run(a, f"acl-mm-deny-{idx}", cmd, payload)["type"] == "error"
+
+            # 4. Companion token placed by GM WITHOUT explicit owner_id inherits Alice as owner!
+            ev_pet = run(g, "acl-pet-tok", "token.add", {
+                "character_id": alice_pet["id"], "x": 280, "y": 140,
+            })
+            pet_tok = ev_pet["payload"]["token"]
+            created_tokens.append(pet_tok["id"])
+            _sync_seq(a, ev_pet["seq"])
+            _sync_seq(b, ev_pet["seq"])
+            assert pet_tok["owner_id"] == alice["id"] and pet_tok["hp"] == 11
+
+            # Alice CAN mutate her visible companion; Bob CANNOT and sees redacted hp & instance_state
+            ev = run(a, "acl-pet-dmg", "token.state", {"id": pet_tok["id"], "op": "damage", "amount": 3})
+            assert ev["type"] == "event" and ev["payload"]["token"]["hp"] == 8
+            _assert_no_transient_keys(ev)
+            _sync_seq(g, ev["seq"])
+            _sync_seq(b, ev["seq"])
+            assert run(b, "acl-bob-deny", "token.state", {"id": pet_tok["id"], "op": "damage", "amount": 2})["type"] == "error"
+            bob_rest = client.get(f"/api/scenes/{scene_id}", headers=bob["headers"]).json()
+            _assert_no_transient_keys(bob_rest)
+            bob_pet = next(t for t in bob_rest["tokens"] if t["id"] == pet_tok["id"])
+            assert bob_pet["hp"] is None and bob_pet["instance_state"] is None
+
+            # 5. B1-G02: GM moves Alice's companion to GM layer -> Alice DENIED even when EXPERIMENTAL_VISIBILITY=False!
+            ev_hide = run(g, "acl-hide-pet", "token.update", {"id": pet_tok["id"], "layer": "gm"})
+            _sync_seq(a, ev_hide["seq"])
+            _sync_seq(b, ev_hide["seq"])
+            hidden_own_err = run(a, "acl-gm-layer-state", "token.state", {"id": pet_tok["id"], "op": "heal", "amount": 2})
+            assert hidden_own_err["type"] == "error"
+            assert run(a, "acl-gm-layer-hp", "token.update", {"id": pet_tok["id"], "hp": 11})["type"] == "error"
+            assert run(a, "acl-gm-layer-unlink", "token.update", {"id": pet_tok["id"], "character_id": None})["type"] == "error"
+
+            # F4: Zero existence/type oracle for hidden/missing tokens in token.state
+            missing_err = run(b, "acl-oracle-missing", "token.state", {"id": "00000000-0000-4000-8000-000000000000", "op": "damage", "amount": 1})
+            hidden_mob_err = run(b, "acl-oracle-mob", "token.state", {"id": pet_tok["id"], "op": "damage", "amount": 1})
+            assert missing_err["type"] == "error" and hidden_mob_err["type"] == "error"
+            assert missing_err["message"] == hidden_mob_err["message"] == hidden_own_err["message"] == "объект недоступен"
+
+            # Reveal back to tokens layer -> Alice sees hp/instance_state again, Bob STILL gets None, zero __char_owner_id!
+            ev_show = run(g, "acl-show-pet", "token.update", {"id": pet_tok["id"], "layer": "tokens"})
+            _sync_seq(a, ev_show["seq"])
+            frames_b = _sync_seq(b, ev_show["seq"])
+            revealed_b = next(m for m in frames_b if m.get("name") == "token.added" and m["payload"]["token"]["id"] == pet_tok["id"])
+            assert revealed_b["payload"]["token"]["hp"] is None
+            assert revealed_b["payload"]["token"]["instance_state"] is None
+
+            # 6. B1-G02: Cover Alice's companion with manual FoW -> own token stays visible under fog!
+            ev_fog = run(g, "acl-fog", "fog.cover", {"x": 240, "y": 100, "w": 100, "h": 100})
+            fog_cleared = True
+            _sync_seq(a, ev_fog["seq"])
+            _sync_seq(b, ev_fog["seq"])
+            # Fogged enemy token produces the same uniform error as missing/GM-layer tokens
+            fogged_mob_err = run(b, "acl-oracle-fog", "token.state", {"id": pet_tok["id"], "op": "damage", "amount": 1})
+            assert fogged_mob_err["type"] == "error" and fogged_mob_err["message"] == "объект недоступен"
+            healed = run(a, "acl-fog-heal", "token.state", {"id": pet_tok["id"], "op": "heal", "amount": 2})
+            assert healed["type"] == "event" and healed["payload"]["token"]["hp"] == 10
+            _assert_no_transient_keys(healed)
+            _sync_seq(g, healed["seq"])
+            _sync_seq(b, healed["seq"])
+
+            # Reveal fog -> fog.updated add_tokens explicitly contains pet_tok with redacted combat state
+            ev_unfog = run(g, "acl-unfog", "fog.clear", {})
+            fog_cleared = False
+            _sync_seq(a, ev_unfog["seq"])
+            unfog_frames = _sync_seq(b, ev_unfog["seq"])
+            unfog_b = next(m for m in unfog_frames if m.get("name") == "fog.updated")
+            added_tokens = unfog_b["payload"].get("add_tokens", [])
+            revealed_fog_pet = next((t for t in added_tokens if t["id"] == pet_tok["id"]), None)
+            assert revealed_fog_pet is not None, f"pet_tok must appear in fog.updated add_tokens: {unfog_b}"
+            assert revealed_fog_pet["hp"] is None and revealed_fog_pet["instance_state"] is None
+
+            # 7. Shared unlinked token: Alice cannot bind her mob onto a shared (owner_id=None) token,
+            #    and token.state on PC/unlinked token is rejected.
+            ev_plain = run(g, "acl-plain", "token.add", {"owner_id": None, "x": 350, "y": 140})
+            shared_plain = ev_plain["payload"]["token"]
+            created_tokens.append(shared_plain["id"])
+            _sync_seq(a, ev_plain["seq"])
+            _sync_seq(b, ev_plain["seq"])
+            assert run(a, "acl-bind-mob-shared", "token.update", {"id": shared_plain["id"], "character_id": alice_pet["id"]})["type"] == "error"
+            assert run(g, "acl-state-unlinked", "token.state", {"id": shared_plain["id"], "op": "damage", "amount": 1})["type"] == "error"
+
+            # 8. Reconnect snapshot preserves exact privacy and never leaks transient keys
+            with client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b2:
+                snap = b2.receive_json()
+                _assert_no_transient_keys(snap)
+                for tok in snap["scene"]["tokens"]:
+                    if tok["id"] in (shared_mob_tok["id"], mismatch_tok["id"], pet_tok["id"]):
+                        assert tok["hp"] is None and tok["instance_state"] is None
+        finally:
+            if fog_cleared:
+                run(g, "acl-clean-fog", "fog.clear", {})
+            for i, tid in enumerate(created_tokens):
+                run(g, f"acl-clean-tok-{i}", "token.remove", {"id": tid})
+            for cid in created_chars:
+                g.send_json({"name": "character.delete", "payload": {"id": cid}})
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)
+
+
+def test_concurrent_token_state_mutations_serialize_without_lost_updates(client, gm, scene_id):
+    """Two concurrent WS clients applying token.state on the same mob serialize cleanly."""
+    with (
+        client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g1,
+        client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g2,
+    ):
+        g1.receive_json()
+        g2.receive_json()
+        mob = run(g1, "cc-mob", "character.create", {"name": "Тролль", "system": "mob"})["payload"]["character"]
+        recv_until(g1, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])
+        tok = None
+        try:
+            g1.send_json({"name": "character.update", "payload": {"id": mob["id"], "set": {"hp.max": 50}}})
+            recv_until(g1, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])
+            g1.send_json({"name": "character.list", "payload": {
+                "id": mob["id"], "path": "resources", "op": "add",
+                "item": {"name": "Заряды", "max": 10, "rest": "long"},
+            }})
+            ch = recv_until(g1, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"])["character"]
+            rid = ch["data"]["resources"][0]["id"]
+            tok = run(g1, "cc-tok", "token.add", {"character_id": mob["id"], "x": 140, "y": 210})["payload"]["token"]
+
+            errors = []
+
+            def worker(ws, prefix, op_payload):
+                try:
+                    for i in range(5):
+                        res = run(ws, f"{prefix}-{i}", "token.state", {"id": tok["id"], **op_payload})
+                        assert res["type"] == "event", res
+                except Exception as exc:
+                    errors.append(exc)
+
+            t_a = threading.Thread(target=worker, args=(g1, "cc-dmg", {"op": "damage", "amount": 2}))
+            t_b = threading.Thread(target=worker, args=(g2, "cc-res", {"op": "resource", "resource_id": rid, "delta": -1}))
+            t_a.start()
+            t_b.start()
+            t_a.join(timeout=15)
+            t_b.join(timeout=15)
+            assert not errors, errors
+
+            snap = client.get(f"/api/scenes/{scene_id}", headers=gm).json()
+            final = next(t for t in snap["tokens"] if t["id"] == tok["id"])
+            assert final["hp"] == 40
+            assert final["instance_state"]["resources"][rid] == 5
+        finally:
+            if tok:
+                run(g1, "cc-rm", "token.remove", {"id": tok["id"]})
+            g1.send_json({"name": "character.delete", "payload": {"id": mob["id"]}})
+            recv_until(g1, lambda m: m.get("type") == "character_deleted" and m["id"] == mob["id"])
+
+
+def test_b1_g04_canonical_resources_derived_modifier_and_b1_g05_legacy_compatibility(tmp_path):
+    """B1-G04 & B1-G05 + cross-campaign isolation on isolated SQLite."""
+    db_file = tmp_path / "b1_g04_g05.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c1, c2 = Campaign(id="c1", name="C1"), Campaign(id="c2", name="C2")
+                s1, s2 = Scene(id="s1", campaign_id="c1"), Scene(id="s2", campaign_id="c2")
+                gm1 = User(id="gm1", campaign_id="c1", name="GM1", is_gm=True, password_hash="x")
+                gm2 = User(id="gm2", campaign_id="c2", name="GM2", is_gm=True, password_hash="x")
+                db.add_all([c1, c2, s1, s2, gm1, gm2])
+                await db.flush()
+                actor1 = Actor("gm1", "GM1", True, campaign_id="c1")
+                actor2 = Actor("gm2", "GM2", True, campaign_id="c2")
+
+                # 1. Fresh mob: server-side canonical resource validation (B1-G04)
+                _, created = await handlers.character_create(db, c1, actor1, {"name": "Моб", "system": "mob"})
+                mob_id = created["character"]["id"]
+
+                # Dict substitution on empty mob or nested path -> REJECTED
+                for bad_set in (
+                    {"resources": {"ki": 3}},
+                    {"resources.ki.max": 3},
+                    {"resources": "bad"},
+                    {"resources": [{"name": "NoID", "max": 2}]},
+                    {"resources": [{"id": "bad id!", "name": "Bad", "max": 2}]},
+                    {"resources": [{"id": "r1", "name": "A", "max": 2}, {"id": "r1", "name": "B", "max": 3}]},
+                    {"resources": [{"id": "r1", "name": "Neg", "max": -1}]},
+                    {"resources": [{"id": "r1", "name": "Bool", "max": True}]},
+                    {"resources": [{"id": "r1", "name": "Big", "max": 10_000}]},
+                    {"resources": [{"id": "r1", "name": "BadRest", "max": 1, "rest": "forever"}]},
+                    {"resources": [{"id": f"r-{i}", "name": "X", "max": 1} for i in range(MAX_TOKEN_RESOURCES + 1)]},
+                ):
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, actor1, {"id": mob_id, "set": bad_set})
+
+                # character.counter on mob resources -> REJECTED
+                with pytest.raises(CommandError):
+                    await handlers.character_counter(db, c1, actor1, {"id": mob_id, "path": "resources.ki.current", "delta": -1})
+
+                # character.list add assigns stable server ID; invalid max/rest rejected
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor1, {"id": mob_id, "path": "resources", "op": "add", "item": {"name": "NoMax"}})
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor1, {"id": mob_id, "path": "resources", "op": "add", "item": {"name": "Bad", "max": -2}})
+                _, added = await handlers.character_list(db, c1, actor1, {
+                    "id": mob_id, "path": "resources", "op": "add", "item": {"name": "Заряд", "max": 3, "rest": "short"},
+                })
+                rid = added["character"]["data"]["resources"][0]["id"]
+                assert rid.startswith("i-")
+
+                # Mutating stable ID via character.list or character.update -> REJECTED
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor1, {
+                        "id": mob_id, "path": "resources", "op": "update", "item_id": rid, "changes": {"id": "hijack"},
+                    })
+                with pytest.raises(CommandError):
+                    await handlers.character_update(db, c1, actor1, {
+                        "id": mob_id, "set": {"resources": [{"id": "renamed-id", "name": "Заряд", "max": 3}]},
+                    })
+                # Updating max with same stable ID -> ALLOWED
+                _, updated = await handlers.character_update(db, c1, actor1, {
+                    "id": mob_id, "set": {"resources": [{"id": rid, "name": "Заряд", "max": 5, "rest": "short"}]},
+                })
+                assert updated["character"]["data"]["resources"][0]["max"] == 5
+
+                # Derived modifier & canonical abilities enforcement (F04 / F3 / B1-G04)
+                for bad_ab in (
+                    {"abilities.str.modifier": 9},
+                    {"abilities.dex": {"score": 14, "modifier": 2}},
+                    {"abilities": {"str": {"score": 18, "modifier": 4}}},
+                    {"abilities.str.score": True},
+                    {"abilities.str.score": -1},
+                    {"abilities.str.score.nested": 10},
+                ):
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, actor1, {"id": mob_id, "set": bad_ab})
+                for bad_counter in ("abilities", "abilities.str", "abilities.str.modifier", "abilities.str.score.nested"):
+                    with pytest.raises(CommandError):
+                        await handlers.character_counter(db, c1, actor1, {"id": mob_id, "path": bad_counter, "delta": 1})
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor1, {"id": mob_id, "path": "abilities", "op": "add", "item": {"score": 10}})
+
+                # 2. Legacy compatibility (B1-G05): ID-less resource, stale stored modifier, unknown keys, RichText resource link
+                richtext_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [
+                    {"type": "text", "text": "Тратит "},
+                    {"type": "resource", "attrs": {"id": "res-known"}},
+                ]}]}
+                legacy_data = {
+                    "hp": {"max": 12},
+                    "abilities": {"str": {"score": 16, "modifier": 99, "legacy_flag": True}},
+                    "resources": [
+                        {"name": "Старый ресурс без id", "max": 2, "custom": "keep"},
+                        {"id": "res-known", "name": "Известный", "max": 3, "rest": "short"},
+                    ],
+                    "traits": [{"id": "tr-1", "title": "Удар", "doc": richtext_doc}],
+                    "unknown_legacy": {"nested": [1, 2, 3]},
+                }
+                legacy_mob = Character(
+                    id="legacy-mob", campaign_id="c1", owner_id="gm1", name="Старый моб",
+                    system="mob", data_json=json.dumps(legacy_data),
+                )
+                db.add(legacy_mob)
+                await db.flush()
+
+                # Unrelated edit keeps legacy ID-less row, unknown keys and RichText resource link intact
+                _, saved_legacy = await handlers.character_update(db, c1, actor1, {
+                    "id": "legacy-mob", "set": {"abilities.str.score": 18},
+                })
+                ldata = saved_legacy["character"]["data"]
+                assert ldata["abilities"]["str"] == {"score": 18, "legacy_flag": True}  # stale modifier stripped, legacy key kept
+                assert ldata["resources"][0] == {"name": "Старый ресурс без id", "max": 2, "custom": "keep"}
+                assert ldata["traits"][0]["doc"] == richtext_doc
+                assert ldata["unknown_legacy"] == {"nested": [1, 2, 3]}
+
+                # Placing a token for legacy mob skips ID-less row safely and tracks valid ID resource
+                _, placed = await handlers.token_add(db, s1, actor1, {"character_id": "legacy-mob", "x": 50, "y": 50})
+                ltok = placed["token"]
+                assert ltok["instance_state"]["resources"] == {"res-known": 3}
+
+                # Cross-campaign isolation: actor in Campaign 2 cannot call token.state on Campaign 1's scene/token
+                with pytest.raises(CommandError):
+                    await handlers.token_state(db, s2, actor2, {"id": ltok["id"], "op": "damage", "amount": 2})
+
+                # character.copy strips stale modifier while preserving legacy ID-less resources and RichText
+                _, copied = await handlers.character_copy(db, c1, actor1, {"id": "legacy-mob"})
+                assert "modifier" not in copied["character"]["data"]["abilities"]["str"]
+                assert copied["character"]["data"]["resources"][0] == {"name": "Старый ресурс без id", "max": 2, "custom": "keep"}
+                assert copied["character"]["data"]["traits"][0]["doc"] == richtext_doc
+
+                # 3. PC (dnd5e) legacy resources are NOT destructively migrated or restricted
+                pc = Character(
+                    id="pc-legacy", campaign_id="c1", owner_id="gm1", name="Герой",
+                    system="dnd5e", data_json=json.dumps({"resources": {"ki": 4}}),
+                )
+                db.add(pc)
+                await db.flush()
+                _, saved_pc = await handlers.character_update(db, c1, actor1, {
+                    "id": "pc-legacy", "set": {"resources.ki": 3, "abilities.str.modifier": 5},
+                })
+                assert saved_pc["character"]["data"]["resources"] == {"ki": 3}
+                assert saved_pc["character"]["data"]["abilities"]["str"]["modifier"] == 5
+
+                # 4. character.delete clears token.state_json as well as character_id and hp
+                await handlers.character_delete(db, c1, actor1, {"id": "legacy-mob"})
+                await db.commit()
+                refreshed = await db.get(Token, ltok["id"])
+                assert refreshed is not None
+                assert refreshed.character_id is None
+                assert refreshed.hp is None
+                assert refreshed.state_json is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
+
+
+def test_pb21_b1_f01_resource_identity_reuse_and_legacy_normalization(tmp_path):
+    """PB21-B1-F01: character.update cannot mint arbitrary or previously deleted resource IDs,
+    while preserving safe editing of existing IDs, legacy ID-less rows, unknown fields and RichText."""
+    db_file = tmp_path / "f01_resource_reuse.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c1 = Campaign(id="c1", name="C1", active_scene_id="s1")
+                s1 = Scene(id="s1", campaign_id="c1", name="S1")
+                gm1 = User(id="gm1", campaign_id="c1", name="GM1", password_hash="x", is_gm=True)
+                db.add_all([c1, s1, gm1])
+                await db.flush()
+                actor = Actor("gm1", "GM1", True, campaign_id="c1")
+
+                _, created = await handlers.character_create(db, c1, actor, {"name": "Дракон", "system": "mob"})
+                mob_id = created["character"]["id"]
+                await handlers.character_update(db, c1, actor, {"id": mob_id, "set": {"hp.max": 60}})
+
+                # Client cannot mint a new resource ID via character.update
+                with pytest.raises(CommandError):
+                    await handlers.character_update(db, c1, actor, {
+                        "id": mob_id,
+                        "set": {"resources": [{"id": "client-custom-id", "name": "Дыхание", "max": 3}]},
+                    })
+
+                # Server issues the resource ID via character.list(op="add"), ignoring any client id
+                _, added = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"id": "ignored-client-id", "name": "Дыхание", "max": 3, "rest": "short", "meta": "keep"},
+                })
+                rid = added["character"]["data"]["resources"][0]["id"]
+                assert rid.startswith("i-") and rid != "ignored-client-id"
+                assert added["character"]["data"]["resources"][0]["meta"] == "keep"
+
+                # Place token and spend resource 3 -> 1
+                _, placed = await handlers.token_add(db, s1, actor, {"character_id": mob_id, "x": 100, "y": 100})
+                tid = placed["token"]["id"]
+                _, spent = await handlers.token_state(db, s1, actor, {
+                    "id": tid, "op": "resource", "resource_id": rid, "delta": -2,
+                })
+                assert spent["token"]["instance_state"]["resources"][rid] == 1
+
+                # Remove resource via character.list(op="remove") BEFORE any further token mutation
+                await handlers.character_list(db, c1, actor, {
+                    "id": mob_id, "path": "resources", "op": "remove", "item_id": rid,
+                })
+
+                # Attempting to recreate/reuse deleted rid via character.update MUST be rejected
+                with pytest.raises(CommandError):
+                    await handlers.character_update(db, c1, actor, {
+                        "id": mob_id,
+                        "set": {"resources": [{"id": rid, "name": "Подмена", "max": 5}]},
+                    })
+
+                # Adding a replacement via character.list(op="add") even with deleted rid mints a brand-new server ID
+                _, readded = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"id": rid, "name": "Новое дыхание", "max": 5, "rest": "long"},
+                })
+                new_rid = readded["character"]["data"]["resources"][0]["id"]
+                assert new_rid.startswith("i-") and new_rid != rid
+
+                # Next token.state starts fresh from new_rid max (5 -> 4), NOT stale count 1, and prunes rid
+                _, after = await handlers.token_state(db, s1, actor, {
+                    "id": tid, "op": "resource", "resource_id": new_rid, "delta": -1,
+                })
+                assert after["token"]["instance_state"]["resources"] == {new_rid: 4}
+                assert rid not in after["token"]["instance_state"]["resources"]
+
+                # Safe editing of existing server-issued resource + legacy ID-less normalization + RichText preservation
+                richtext_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [
+                    {"type": "resource", "attrs": {"id": new_rid}},
+                ]}]}
+                legacy_row = {"name": "Старый заряд", "max": 2, "unknown_flag": "keep", "note": richtext_doc}
+                raw_mob = await db.get(Character, mob_id)
+                assert raw_mob is not None
+                raw_data = json.loads(raw_mob.data_json)
+                raw_data["resources"].insert(0, legacy_row)
+                raw_data["traits"] = [{"id": "tr-1", "title": "Способность", "doc": richtext_doc}]
+                raw_mob.data_json = json.dumps(raw_data)
+                await db.flush()
+
+                # Round-trip edit of existing ID-bearing resource preserves legacy ID-less row, unknown fields and RichText
+                _, edited = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id,
+                    "set": {
+                        "resources": [
+                            legacy_row,
+                            {"id": new_rid, "name": "Обновлённое дыхание", "max": 6, "rest": "long", "extra": 7},
+                        ]
+                    },
+                })
+                assert edited["character"]["data"]["resources"][0] == legacy_row
+                assert edited["character"]["data"]["resources"][1]["id"] == new_rid
+                assert edited["character"]["data"]["resources"][1]["extra"] == 7
+                assert edited["character"]["data"]["traits"][0]["doc"] == richtext_doc
+
+                # Safe normalization of legacy ID-less row: add tracked server-ID entry via character.list, then drop ID-less row
+                _, normalized_add = await handlers.character_list(db, c1, actor, {
+                    "id": mob_id,
+                    "path": "resources",
+                    "op": "add",
+                    "item": {"name": legacy_row["name"], "max": legacy_row["max"], "unknown_flag": "keep", "note": richtext_doc},
+                })
+                tracked_rows = [r for r in normalized_add["character"]["data"]["resources"] if "id" in r]
+                assert len(tracked_rows) == 2
+                _, cleaned = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id, "set": {"resources": tracked_rows},
+                })
+                assert len(cleaned["character"]["data"]["resources"]) == 2
+                assert all(r["id"].startswith("i-") for r in cleaned["character"]["data"]["resources"])
+                assert cleaned["character"]["data"]["resources"][1]["unknown_flag"] == "keep"
+                assert cleaned["character"]["data"]["resources"][1]["note"] == richtext_doc
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())

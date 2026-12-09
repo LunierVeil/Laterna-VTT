@@ -9,17 +9,22 @@ export interface TokenInspectorView {
   badgeLabel: string;
   health?: {current?: number; max?: number};
 }
-export type HealthChange = {target: "character"; set: Record<string, unknown>} | {target: "token"; hp: number};
+export type HealthChange =
+  | {target: "character"; set: Record<string, unknown>}
+  | {target: "token"; hp: number}
+  | {target: "token_state"; op: "damage" | "heal"; amount: number};
 export interface CharacterDefinition {
   tokenStats: (character: Character) => CharacterStats | null;
   tokenInspector: (character: Character, token: SelectedToken) => TokenInspectorView | null;
   healthChange: (character: Character, token: SelectedToken, next: number) => HealthChange | undefined;
+  healthDelta?: (character: Character, token: SelectedToken, delta: number) => HealthChange | undefined;
   initiativeBonus: (character: Character) => number;
 }
 export interface CharacterPresentation {
   tokenStats: CharacterDefinition["tokenStats"];
   tokenInspector: CharacterDefinition["tokenInspector"];
   healthChange: CharacterDefinition["healthChange"];
+  healthDelta?: NonNullable<CharacterDefinition["healthDelta"]>;
   initiativeBonus: (character: Character | undefined) => number;
   initiativeTitle: (bonus: number) => string;
   initiativeResult: (roll: NonNullable<CombatEntry["roll"]>) => string;

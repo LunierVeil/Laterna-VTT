@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import fog
 from .config import UPLOAD_DIR
 from .models import Campaign, Character, Scene, Token, User, Wall
+from .recipient_projection import scene_token_visible
 from .roles import Actor
 
 
@@ -103,6 +104,29 @@ def _require_owner(obj: Token | Wall, actor: Actor, message: str) -> None:
         raise CommandError(message)
 
 
+async def _require_token_state_access(
+    db: AsyncSession, scene: Scene, actor: Actor, token: Token, linked: Character | None,
+) -> Character:
+    """Строгий ACL боевого состояния моба/NPC (B1-G01 / B1-G02).
+
+    В отличие от _require_owner, общие токены (owner_id=None) и токены с
+    несовпадающим владельцем листа не открывают боевое состояние игрокам.
+    Видимость проверяется ДО инспекции linked/owner_id, чтобы исключить
+    оракул существования и типа скрытого токена при EXPERIMENTAL_VISIBILITY=False.
+    """
+    if not actor.is_gm and not await scene_token_visible(db, actor, token, _scene_fog(scene)):
+        raise CommandError("объект недоступен")
+    if linked is None or linked.campaign_id != scene.campaign_id or linked.system != MOB:
+        raise CommandError("хиты этого токена - в листе персонажа")
+    if actor.is_gm:
+        return linked
+    if token.owner_id is None or token.owner_id != actor.id:
+        raise CommandError("нельзя менять боевое состояние чужого или общего токена")
+    if linked.owner_id is None or linked.owner_id != actor.id:
+        raise CommandError("нельзя менять боевое состояние этого токена")
+    return linked
+
+
 async def _campaign_user(db: AsyncSession, campaign_id: str, user_id: object) -> str | None:
     """id существующего пользователя этой кампании или None (общий)."""
     if user_id is None:
@@ -146,7 +170,9 @@ def _mob_data(character: Character) -> dict:
 def _mob_max_hp(character: Character) -> int | None:
     hp = _mob_data(character).get("hp")
     value = hp.get("max") if isinstance(hp, dict) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(_clamp(value, -HP_LIMIT, HP_LIMIT))
+    return None
 
 
 def _mob_portrait(character: Character) -> str | None:
@@ -164,10 +190,15 @@ async def _mob_instance_name(db: AsyncSession, scene_id: str, character: Charact
         .scalars()
         .all()
     )
+    base = (character.name or "Токен").strip() or "Токен"
     n = 1
-    while f"{character.name} {n}"[:200] in names:
+    while True:
+        suffix = f" {n}"
+        prefix = base[: 200 - len(suffix)].rstrip()
+        candidate = f"{prefix}{suffix}" if prefix else str(n)
+        if candidate not in names:
+            return candidate
         n += 1
-    return f"{character.name} {n}"[:200]
 
 
 def _hp_value(value: object) -> int | None:

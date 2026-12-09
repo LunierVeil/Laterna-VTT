@@ -45,6 +45,16 @@ class Docs(unittest.TestCase):
         with self.assertRaises(sheet_data.SheetError):
             sheet_data.apply_set({}, {"a..b": 1})
 
+    def test_nested_path_cannot_overwrite_existing_list(self):
+        existing = {"resources": [{"id": "r1", "name": "Ki", "max": 3}]}
+        with self.assertRaises(sheet_data.SheetError):
+            sheet_data.apply_set(existing, {"resources.ki.max": 5})
+        with self.assertRaises(sheet_data.SheetError):
+            sheet_data.apply_counter(existing, "resources.ki.current", -1)
+        with self.assertRaises(sheet_data.SheetError):
+            sheet_data.apply_list(existing, "resources.nested", "add", item={"name": "x"})
+        self.assertEqual(existing["resources"], [{"id": "r1", "name": "Ki", "max": 3}])
+
 
 if __name__ == "__main__":
     unittest.main()

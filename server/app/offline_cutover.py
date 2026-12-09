@@ -27,8 +27,10 @@ from .pre_upgrade import (
     _require_known_schema, _require_owned_directory, _sync_directory, _sync_file,
     _write_exclusive, assert_no_pending_upgrade,
 )
-from .schema_catalog import CURRENT_REVISION, SchemaState, inspect_schema
-from .schema_migrations import INITIAL_REVISION
+from .schema_catalog import (
+    CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION,
+    SchemaState, inspect_schema, schema_revision,
+)
 from .storage_lock import own_storage
 from .storage_preflight import _SQLITE_SIDECARS, _entry, check_storage, open_quiescent_sqlite
 
@@ -181,10 +183,14 @@ def _home(value: str) -> Path:
     return path
 
 
-def _request(root: Path) -> dict:
-    request = _read(root / "operation.json")
+def _validate_operation(request: dict, root: Path, *, depth: int = 0) -> None:
+    if depth > 8:
+        raise UpgradeBlocked("История принятого перехода повреждена. HOLD.")
     base = {"id", "legacy", "source", "target", "cancelled", "sealed"}
-    beta = request.get("source_revision") == INITIAL_REVISION
+    source_rev = request.get("source_revision")
+    beta = source_rev in HISTORICAL_REVISIONS
+    if source_rev is not None and not beta:
+        raise UpgradeBlocked("Некорректная регистрация обновления. HOLD.")
     fields = base | {"source_revision", "parent", "active_campaign_id"} if beta else base
     if (set(request) != fields
             or not isinstance(request["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", request["id"])
@@ -193,12 +199,15 @@ def _request(root: Path) -> dict:
             or not isinstance(request["sealed"], bool)):
         raise UpgradeBlocked("Некорректная регистрация обновления. HOLD.")
     if beta:
-        if not isinstance(request["active_campaign_id"], str) or not request["active_campaign_id"]:
-            raise UpgradeBlocked("Не указан явный выбор кампании. HOLD.")
+        if source_rev == INITIAL_REVISION:
+            if not isinstance(request["active_campaign_id"], str) or not request["active_campaign_id"]:
+                raise UpgradeBlocked("Не указан явный выбор кампании. HOLD.")
+        elif request["active_campaign_id"] is not None:
+            raise UpgradeBlocked("Некорректная регистрация обновления. HOLD.")
         parent = request["parent"]
         if parent is not None:
             if (not isinstance(parent, dict) or set(parent) != {"operation", "activation"}
-                    or not isinstance(parent["operation"], dict) or set(parent["operation"]) != base
+                    or not isinstance(parent["operation"], dict)
                     or not isinstance(parent["activation"], dict)
                     or set(parent["activation"]) != {"id", "target", "directory", "database", "marker"}
                     or parent["operation"].get("id") != parent["activation"].get("id")
@@ -207,20 +216,28 @@ def _request(root: Path) -> dict:
                     or request["source"] != parent["activation"].get("target")
                     or request["legacy"] != parent["operation"].get("legacy")):
                 raise UpgradeBlocked("История принятого перехода повреждена. HOLD.")
+            _validate_operation(parent["operation"], root, depth=depth + 1)
     for key in ("legacy", "source", "target"):
         _home(request[key])
-    _same_volume(root, Path(request["legacy"]), Path(request["source"]))
+    if depth == 0:
+        _same_volume(root, Path(request["legacy"]), Path(request["source"]))
+
+
+def _request(root: Path) -> dict:
+    request = _read(root / "operation.json")
+    _validate_operation(request, root)
     return request
 
 
 def _retire_request(root: Path, request: dict, *, prepare: bool = False) -> None:
     # Beta already owns the installation/runtime lease. Keep the original
-    # Alpha retirement proof when a registered 0001 instance is upgraded.
-    if request.get("source_revision") == INITIAL_REVISION:
-        if request["parent"] is None:
+    # Alpha retirement proof when a registered Beta instance is upgraded.
+    current = request
+    while current.get("source_revision") in HISTORICAL_REVISIONS:
+        if current["parent"] is None:
             return
-        request = request["parent"]["operation"]
-    _retire(root, Path(request["legacy"]), prepare=prepare)
+        current = current["parent"]["operation"]
+    _retire(root, Path(current["legacy"]), prepare=prepare)
 
 
 def _same_volume(root: Path, *paths: Path) -> None:
@@ -300,7 +317,23 @@ def _retire(root: Path, legacy: Path, *, prepare: bool = False) -> None:
         _check_code(archived / "config.py" if directory else archived, expected)
 
 
-def _prepared(request: dict, target: Path | None = None) -> tuple[dict, Path, dict]:
+_VALID_TARGETS = {
+    SOURCE_REVISION: frozenset({INITIAL_REVISION}),
+    INITIAL_REVISION: frozenset({CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION}),
+    CAMPAIGN_CONTEXT_REVISION: frozenset({CURRENT_REVISION}),
+}
+
+
+def _expected_target_revision(request: dict, marker: dict) -> str:
+    source_rev = request.get("source_revision", SOURCE_REVISION)
+    target_rev = marker.get("target_revision")
+    allowed = _VALID_TARGETS.get(source_rev)
+    if allowed is None or not isinstance(target_rev, str) or target_rev not in allowed:
+        raise UpgradeBlocked("Целевая ревизия не соответствует переходу. HOLD.")
+    return target_rev
+
+
+def _prepared(request: dict, target: Path | None = None, *, allow_historical_target: bool = False) -> tuple[dict, Path, dict]:
     source = Path(request["source"])
     marker = _read(source / FENCE)
     attempt_id = marker.get("attempt_id")
@@ -310,10 +343,14 @@ def _prepared(request: dict, target: Path | None = None) -> tuple[dict, Path, di
     attempt = source.parent / f".laterna-pre-upgrade-{root_hash}" / attempt_id
     snapshot = attempt / "snapshot"
     source_revision = request.get("source_revision", SOURCE_REVISION)
-    beta = source_revision == INITIAL_REVISION
+    beta = source_revision in HISTORICAL_REVISIONS
+    allowed_targets = _VALID_TARGETS[source_revision] if allow_historical_target else {
+        CURRENT_REVISION if beta else INITIAL_REVISION,
+    }
+    target_revision = marker.get("target_revision")
     if (_read(attempt / "receipt.json") != marker
             or marker.get("source_revision") != source_revision
-            or marker.get("target_revision") != (CURRENT_REVISION if beta else INITIAL_REVISION)):
+            or target_revision not in allowed_targets):
         raise UpgradeBlocked("Receipt и source fence не подтверждают попытку.")
     schema = (_require_known_schema(snapshot / "lanterna.db", source_revision=source_revision)
               if beta else _require_known_schema(snapshot / "lanterna.db"))
@@ -329,7 +366,8 @@ def _prepared(request: dict, target: Path | None = None) -> tuple[dict, Path, di
             raise UpgradeBlocked("Target fence не соответствует снимку.")
         if beta:
             _validate_equivalence(snapshot, target, schema, manifest, monotonic() + 120,
-                                  source_revision=source_revision, active_campaign_id=request["active_campaign_id"])
+                                  source_revision=source_revision, target_revision=target_revision,
+                                  active_campaign_id=request["active_campaign_id"])
         else:
             _validate_equivalence(snapshot, target, schema, manifest, monotonic() + 120)
     deadline = monotonic() + 120
@@ -435,19 +473,32 @@ def prepare_beta(server: Path, source: Path, target: Path, *, active_campaign_id
         raise UpgradeBlocked("Для новой копии требуется отсутствующая цель в существующем каталоге.")
     if "LANTERNA_GM_KEY" in os.environ:
         raise UpgradeBlocked("Для переноса требуется файловый ключ ГМ.")
-    with _operation(root, create=True) as lease:
-        _same_volume(root, server, source, source.parent, target.parent)
-        previous = _request(root) if _present(root / "operation.json") else None
+    if sys.platform != "linux" and not (sys.platform == "win32" and windows_upgrade_allowed()):
+        raise UpgradeBlocked("Windows Alpha upgrade закрыт до проверки долговечности публикации.")
+    with _installation_lease(root, shared=False) as lease:
+        # Fail-before-write (PB-08): validate registration and source BEFORE creating root.
+        registered = _present(root)
+        if registered:
+            _private(root)
+            _mount_id(root)
+            _same_volume(root, server, source, source.parent, target.parent)
+        else:
+            if os.fstat(lease).st_size or _present(_enrollment(server)) or _present(source / FENCE):
+                raise UpgradeBlocked("Нет подтверждения исходной регистрации. HOLD.")
+            _require_owned_directory(root.parent)
+            _mount_id(root.parent)
+            _same_volume(root.parent, server, source, source.parent, target.parent)
+        previous = _request(root) if (registered and _present(root / "operation.json")) else None
         parent = None
         expected_fence = None
-        if previous is not None and previous.get("source_revision") == INITIAL_REVISION:
-            if previous["sealed"] or not previous["cancelled"] or previous["source"] != str(source) or previous["target"] == str(target):
+        if previous is not None and previous.get("source_revision") in HISTORICAL_REVISIONS and not previous["sealed"]:
+            if not previous["cancelled"] or previous["source"] != str(source) or previous["target"] == str(target):
                 raise UpgradeBlocked("Нужна проверенная отмена предыдущей попытки и новая цель. HOLD.")
             parent = previous["parent"]
             if _present(source / FENCE):
                 expected_fence = _read(source / FENCE)
                 if parent is None or expected_fence != parent["activation"]["marker"]:
-                    _prepared(previous)
+                    _prepared(previous, allow_historical_target=True)
         elif previous is not None:
             if not previous["sealed"] or previous["cancelled"] or _present(root / "recovery.json"):
                 raise UpgradeBlocked("Сначала завершите текущий переход или recovery. HOLD.")
@@ -456,27 +507,39 @@ def prepare_beta(server: Path, source: Path, target: Path, *, active_campaign_id
                 raise UpgradeBlocked("Источник не является активированным DataHome. HOLD.")
             parent = {"operation": previous, "activation": old}
             expected_fence = old["marker"]
-        elif (os.fstat(lease).st_size or _present(_enrollment(server)) or _present(source / FENCE)):
+        elif registered and (os.fstat(lease).st_size or _present(_enrollment(server)) or _present(source / FENCE)):
             raise UpgradeBlocked("Нет подтверждения исходной регистрации. HOLD.")
         if parent is not None:
             if not _present(root / "activation.json") or _read(root / "activation.json") != parent["activation"]:
                 raise UpgradeBlocked("Предыдущая активация изменилась. HOLD.")
-        elif _present(root / "activation.json"):
+        elif registered and _present(root / "activation.json"):
             raise UpgradeBlocked("Неизвестная активация. HOLD.")
         with own_storage(paths_for(source, server)):
-            _require_known_schema(source / "lanterna.db", source_revision=INITIAL_REVISION)
-            with open_quiescent_sqlite(source / "lanterna.db") as db:
-                catalog = db.execute("SELECT id,name FROM campaigns ORDER BY id").fetchall()
-                ids = [row[0] for row in catalog]
-                selected = active_campaign_id if active_campaign_id is not None else ids[0] if len(ids) == 1 else None
-                if selected is None or selected not in ids:
-                    # Local CLI only: the owner must see the exact UUID to
-                    # make the required explicit choice, without game access.
-                    raise UpgradeBlocked("Несколько старых кампаний требуют явного offline выбора UUID. "
-                                         + json.dumps(catalog, ensure_ascii=True))
+            with open_quiescent_sqlite(source / "lanterna.db", require_rollback_journal=True) as db:
+                state = inspect_schema(db)
+                detected = schema_revision(db)
+                if state is not SchemaState.LEGACY_REVISION or detected not in HISTORICAL_REVISIONS:
+                    raise UpgradeBlocked("Исходная версия или схема SQLite неизвестна этому gate.")
+                if detected == INITIAL_REVISION:
+                    catalog = db.execute("SELECT id,name FROM campaigns ORDER BY id").fetchall()
+                    ids = [row[0] for row in catalog]
+                    selected = active_campaign_id if active_campaign_id is not None else ids[0] if len(ids) == 1 else None
+                    if selected is None or selected not in ids:
+                        # Local CLI only: the owner must see the exact UUID to
+                        # make the required explicit choice, without game access.
+                        raise UpgradeBlocked("Несколько старых кампаний требуют явного offline выбора UUID. "
+                                             + json.dumps(catalog, ensure_ascii=True))
+                else:
+                    if active_campaign_id is not None:
+                        raise UpgradeBlocked("Для перехода с 0002 параметр --campaign не используется: активная кампания уже зафиксирована.")
+                    selected = None
+            _require_known_schema(source / "lanterna.db", source_revision=detected)
+        if not registered:
+            _private(root, create=True)
+            _mount_id(root)
         request = {"id": uuid4().hex, "legacy": parent["operation"]["legacy"] if parent else str(source),
                    "source": str(source), "target": str(target), "cancelled": False, "sealed": False,
-                   "source_revision": INITIAL_REVISION, "parent": parent, "active_campaign_id": selected}
+                   "source_revision": detected, "parent": parent, "active_campaign_id": selected}
         _record_enrollment(root, lease)
         _write(root / "operation.json", request, replace=previous is not None)
         binding = _enrollment(server)
@@ -486,7 +549,8 @@ def prepare_beta(server: Path, source: Path, target: Path, *, active_campaign_id
             raise UpgradeBlocked("Привязка установки повреждена. HOLD.")
         _retire_request(root, request)
         return prepare_beta_upgrade(paths_for(source, server), target, server_dir=server, cwd=server,
-                                    env=os.environ, active_campaign_id=selected, expected_fence=expected_fence)
+                                    env=os.environ, source_revision=detected,
+                                    active_campaign_id=selected, expected_fence=expected_fence)
 
 
 def _activation_record(root: Path, request: dict) -> dict:
@@ -578,7 +642,7 @@ def cancel(server: Path) -> None:
                             or _identity(source / "lanterna.db") != prior["database"] or _present(target)):
                         raise UpgradeBlocked("Не подтверждён исход подготовки. HOLD.")
                 else:
-                    _prepared(request, target if _present(target) else None)
+                    _prepared(request, target if _present(target) else None, allow_historical_target=True)
             elif _present(target):
                 raise UpgradeBlocked("Цель существует без подтверждённого source fence. HOLD.")
             _write(root / "operation.json", {**request, "cancelled": True}, replace=True)
@@ -592,10 +656,14 @@ def status(server: Path) -> str:
         return "UNREGISTERED"
     _private(root)
     request = _request(root)
+    parent = request.get("parent")
+    prior = parent["activation"] if parent else None
     if _present(root / "activation.json"):
-        _retire_request(root, request)
-        _decision(root, request)
-        return "HOLD" if _present(root / "recovery.json") else "ACTIVATED"
+        existing = _read(root / "activation.json")
+        if not (prior is not None and existing == prior):
+            _retire_request(root, request)
+            _decision(root, request)
+            return "HOLD" if _present(root / "recovery.json") else "ACTIVATED"
     if request["sealed"]:
         return "HOLD"
     if request["cancelled"]:
@@ -645,11 +713,13 @@ def check_admission(paths: StoragePaths, server: Path) -> bool:
     return True
 
 
-def _digest_db(database: Path, deadline: float) -> str:
+def _digest_db(database: Path, deadline: float, *, expected_revision: str = CURRENT_REVISION) -> str:
     """Replay a complete SQLite file set through SQLite and fingerprint its logical state."""
+    expected_state = SchemaState.CURRENT if expected_revision == CURRENT_REVISION else SchemaState.LEGACY_REVISION
     with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
         db.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
-        if (inspect_schema(db) is not SchemaState.CURRENT
+        if (inspect_schema(db) is not expected_state
+                or schema_revision(db) != expected_revision
                 or db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
                 or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
             raise UpgradeBlocked("SQLite recovery не подтвердил каталог или целостность. HOLD.")
@@ -685,7 +755,9 @@ def recover(server: Path) -> Path:
     pending = root / "recovery.json"
     with _operation(root):
         request = _request(root)
-        target = Path(_activation_record(root, request)["target"])
+        record = _activation_record(root, request)
+        expected_revision = _expected_target_revision(request, record["marker"])
+        target = Path(record["target"])
         paths = paths_for(target, server)
         with own_storage(paths):
             _retire_request(root, request)
@@ -703,13 +775,15 @@ def recover(server: Path) -> Path:
                         or not re.fullmatch(r"sqlite-[a-z0-9_]+", checkpoint["bundle"])
                         or not _entry(root / checkpoint["bundle"] / database.name, directory=False)):
                     raise UpgradeBlocked("Не подтверждена запись восстановления. HOLD.")
-                if _probe_bundle(root, root / checkpoint["bundle"], database.name, deadline) != checkpoint["digest"]:
+                if _probe_bundle(root, root / checkpoint["bundle"], database.name, deadline,
+                                 expected_revision=expected_revision) != checkpoint["digest"]:
                     raise UpgradeBlocked("Сохранённый комплект SQLite изменился. HOLD.")
             else:
                 bundle = Path(mkdtemp(prefix="sqlite-", dir=root))
                 _same_volume(root, target, bundle)
                 _capture_database(database, bundle, deadline)
-                expected = _probe_bundle(root, bundle, database.name, deadline)
+                expected = _probe_bundle(root, bundle, database.name, deadline,
+                                         expected_revision=expected_revision)
                 _sync_directory(root, _directory_id(root))
                 checkpoint = {"id": request["id"], "digest": expected, "bundle": bundle.name}
                 _write(pending, checkpoint)
@@ -717,7 +791,7 @@ def recover(server: Path) -> Path:
             # be durable before the live SQLite set is opened for recovery.
             _sync_file(pending)
             _sync_directory(root, _directory_id(root))
-            if _digest_db(database, deadline) != checkpoint["digest"]:
+            if _digest_db(database, deadline, expected_revision=expected_revision) != checkpoint["digest"]:
                 raise UpgradeBlocked("SQLite не соответствует проверенной рабочей копии. HOLD.")
             with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
                 if db.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
@@ -729,13 +803,14 @@ def recover(server: Path) -> Path:
                     db.execute("BEGIN IMMEDIATE")
                     db.execute(f"PRAGMA user_version={version:d}")
                     db.commit()
-            if _digest_db(database, deadline) != checkpoint["digest"]:
+            if _digest_db(database, deadline, expected_revision=expected_revision) != checkpoint["digest"]:
                 raise UpgradeBlocked("Данные изменились при завершении SQLite recovery. HOLD.")
             _decision(root, request)
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                 schema = _schema(db)
             if check_storage(paths, server_dir=server, cwd=server, env={}, schema=schema,
-                             require_supported_catalog=True) != "existing":
+                             require_supported_catalog=True,
+                             require_current_revision=expected_revision == CURRENT_REVISION) != "existing":
                 raise UpgradeBlocked("Восстановленный стол неполон. HOLD.")
             _inspect(database, schema, deadline)
             backup = root / f"verified-recovery-{uuid4().hex}"
@@ -756,11 +831,12 @@ def recover(server: Path) -> Path:
             return backup
 
 
-def _probe_bundle(root: Path, bundle: Path, name: str, deadline: float) -> str:
+def _probe_bundle(root: Path, bundle: Path, name: str, deadline: float, *,
+                  expected_revision: str = CURRENT_REVISION) -> str:
     with TemporaryDirectory(prefix="replay-", dir=root) as temporary:
         scratch = Path(temporary)
         _capture_database(bundle / name, scratch, deadline)
-        return _digest_db(scratch / name, deadline)
+        return _digest_db(scratch / name, deadline, expected_revision=expected_revision)
 
 
 
@@ -792,8 +868,10 @@ def rebind(server: Path, destination: Path) -> None:
         backup = root / proof["backup"]
         if _file_sha256(backup / "manifest.json") != proof["manifest"]:
             raise UpgradeBlocked("Резервная копия изменилась. HOLD.")
+        expected_revision = _expected_target_revision(request, old["marker"])
+        expected_state = SchemaState.CURRENT if expected_revision == CURRENT_REVISION else SchemaState.LEGACY_REVISION
         with open_quiescent_sqlite(backup / "lanterna.db") as db:
-            if inspect_schema(db) is not SchemaState.CURRENT:
+            if inspect_schema(db) is not expected_state or schema_revision(db) != expected_revision:
                 raise UpgradeBlocked("Резервная копия имеет несовместимую ревизию. HOLD.")
             schema = _schema(db)
         deadline = monotonic() + 120

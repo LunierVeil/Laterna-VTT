@@ -136,3 +136,61 @@ test("isSrdArchive rejects malformed or partial payloads and accepts valid archi
     assert.equal(isSrdArchive(archive), true, `${tpl.id} passes isSrdArchive`);
   }
 });
+
+test("F06: isSrdArchive and isSrdCatalog enforce supported catalog_schema_version === 1", async () => {
+  const { isSrdArchive, isSrdCatalog, SUPPORTED_CATALOG_SCHEMA_VERSION } = await import("../src/systems/dnd5e/model/bestiary.ts");
+  assert.equal(SUPPORTED_CATALOG_SCHEMA_VERSION, 1);
+  const baseStatblock = {
+    name: "Goblin", size: "Small", creature_type: "humanoid", alignment: "neutral evil",
+    armor_class: 15, armor_class_details: null, hit_points: 7, hit_dice: "2d6", movement: "30 ft.",
+    abilities: {
+      str: { score: 8, modifier: -1 }, dex: { score: 14, modifier: 2 }, con: { score: 10, modifier: 0 },
+      int: { score: 10, modifier: 0 }, wis: { score: 8, modifier: -1 }, cha: { score: 8, modifier: -1 },
+    },
+    saving_throws: [], skills: [], senses: "darkvision 60 ft.", languages: "Common",
+    challenge_rating: "1/4", xp: 50,
+    traits: [], actions: [], bonus_actions: [], reactions: [], legendary_actions: [],
+  };
+  const makeManifest = (version: unknown) => ({
+    catalog_schema_version: version,
+    title: "SRD 5.1", document_url: "https://example.test/srd.pdf", document_sha256: "a".repeat(64),
+    attribution: "CC BY 4.0", license: "CC-BY-4.0", license_url: "https://creativecommons.org/licenses/by/4.0/", changes: "none",
+  });
+  const makeArchive = (archiveVersion: unknown, manifestVersion: unknown) => ({
+    catalog_schema_version: archiveVersion,
+    manifest: makeManifest(manifestVersion),
+    snapshot: {
+      id: "snap-1",
+      origin: { template_id: "srd51:goblin", provenance: { first_page: 1, last_page: 1, last_line: "end" } },
+      statblock: baseStatblock,
+    },
+  });
+
+  assert.equal(isSrdArchive(makeArchive(1, 1)), true);
+  assert.equal(isSrdCatalog({ manifest: makeManifest(1), templates: [] }), true);
+
+  for (const badVersion of [0, 2, -1, 1.5, "1", Number.NaN, Number.POSITIVE_INFINITY, null, undefined]) {
+    assert.equal(isSrdArchive(makeArchive(badVersion, badVersion)), false, `archive rejects version ${String(badVersion)}`);
+    assert.equal(isSrdCatalog({ manifest: makeManifest(badVersion), templates: [] }), false, `catalog rejects version ${String(badVersion)}`);
+  }
+  assert.equal(isSrdArchive(makeArchive(1, 2)), false, "rejects archive/manifest version mismatch");
+  assert.equal(isSrdArchive(makeArchive(2, 1)), false, "rejects archive v2 with manifest v1");
+});
+
+test("F07 & B1-G06: selectMobSchema retains extended fields on broken archive and omits sheet-level consumable tables", async () => {
+  const { selectMobSchema, srdMob } = await import("../src/systems/dnd5e/model/mob.ts");
+  assert.equal(selectMobSchema({}), mob);
+  assert.equal(selectMobSchema({ hp: { max: 7 }, defenses: "Яд" }), mob);
+  assert.equal(selectMobSchema({ srd_import: { broken: true } }), srdMob);
+  assert.equal(selectMobSchema({ srd_import: { catalog_schema_version: 2 } }), srdMob);
+  assert.equal(selectMobSchema({ actions: [{ id: "c-1", title: "Удар" }] }), srdMob);
+  assert.equal(selectMobSchema({ legendaryActions: [{ id: "c-2", title: "Рык" }] }), srdMob);
+  assert.equal(selectMobSchema({ savingThrows: [{ ability: "dex", bonus: 4 }] }), srdMob);
+
+  // B1-G06: neither mob nor srdMob exposes sheet-level consumable resources table or spellbook in B1.
+  for (const schema of [mob, srdMob]) {
+    const allBlocks = schema.tabs.flatMap((t) => t.blocks);
+    assert.equal(allBlocks.some((b) => b.kind === "spellbook"), false, `${schema.id} must not expose sheet-level spellbook in B1`);
+    assert.equal(allBlocks.some((b) => b.kind === "table" && b.path === "resources"), false, `${schema.id} must not expose sheet-level resources table in B1`);
+  }
+});

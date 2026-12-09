@@ -11,7 +11,19 @@ from . import fog
 from .config import MAX_SCENE_SIDE
 from .geometry import path_blocked
 from .models import Character, Scene, Token, Wall
+from .recipient_projection import scene_token_visible
 from .roles import Actor
+from .token_state import (
+    apply_damage,
+    apply_heal,
+    apply_resource,
+    apply_rest,
+    apply_slot,
+    apply_temp_hp,
+    dump_token_state,
+    initial_token_state,
+    load_token_state,
+)
 from .command_support import (
     CommandError,
     MOB,
@@ -23,11 +35,13 @@ from .command_support import (
     _linked_character,
     _mark_token,
     _mark_wall,
+    _mob_data,
     _mob_instance_name,
     _mob_max_hp,
     _num,
     _require_gm,
     _require_owner,
+    _require_token_state_access,
     _scene_fog,
     _upload_url,
     _wall_fogged,
@@ -38,16 +52,22 @@ async def token_add(db: AsyncSession, scene: Scene, actor: Actor, payload: dict)
     # Владельцем другого может поставить только ГМ: иначе игрок создавал
     # бы токены от чужого имени. Остальным - всегда они сами.
     owner_id = actor.id
-    if actor.is_gm and "owner_id" in payload:
+    explicit_owner = actor.is_gm and "owner_id" in payload
+    if explicit_owner:
         owner_id = await _campaign_user(db, scene.campaign_id, payload["owner_id"])
     character = await _linked_character(db, scene.campaign_id, actor, payload.get("character_id"))
     name = str(payload.get("name") or "Токен")[:200]
     image_url = _upload_url(payload.get("image_url"), "картинка токена")
     hp = None
+    state_json = None
     if character is not None and character.system == MOB:
-        # Экземпляр моба: свой номер, полные хиты, портрет из листа.
+        # Экземпляр моба: свой номер, полные хиты, начальное состояние, портрет из листа.
+        # Для player-owned mob наследуем владельца, если ГМ не указал owner_id явно.
+        if not explicit_owner and character.owner_id is not None:
+            owner_id = character.owner_id
         name = await _mob_instance_name(db, scene.id, character)
         hp = _mob_max_hp(character)
+        state_json = dump_token_state(initial_token_state(_mob_data(character)))
     elif character is not None:
         owner_id = character.owner_id
         name = str(payload.get("name") or character.name)[:200]
@@ -61,6 +81,7 @@ async def token_add(db: AsyncSession, scene: Scene, actor: Actor, payload: dict)
         image_url=image_url,
         character_id=character.id if character else None,
         hp=hp,
+        state_json=state_json,
         # Скрытый от игроков токен ставит только ГМ: иначе игрок прятал бы
         # свои токены от остальных.
         layer="gm" if payload.get("layer") == "gm" and actor.is_gm else "tokens",
@@ -107,6 +128,17 @@ async def token_update(db: AsyncSession, scene: Scene, actor: Actor, payload: di
     _require_owner(token, actor, "нельзя менять чужой токен")
     fog_rects = _scene_fog(scene)
     fog_before = fog.contains_point(fog_rects, token.x, token.y)
+    # GM-only поля проверяем до любых мутаций в комбинированном payload (B1-G01).
+    if "owner_id" in payload:
+        # Отдать токен другому - решение мастера. Иначе игрок "подарил" бы
+        # свой токен кому-то или сделал его общим (owner_id = null), и его
+        # смог бы двигать и удалять любой.
+        _require_gm(actor, "менять владельца может только ГМ")
+    if "layer" in payload:
+        # Показать токен игрокам или спрятать - решение мастера.
+        _require_gm(actor, "скрывать и показывать токены может только ГМ")
+
+    existing_linked = await db.get(Character, token.character_id) if token.character_id else None
     if "name" in payload:
         name = str(payload["name"] or "").strip()
         if not name:
@@ -120,22 +152,36 @@ async def token_update(db: AsyncSession, scene: Scene, actor: Actor, payload: di
     if "image_url" in payload:
         token.image_url = _upload_url(payload["image_url"], "картинка токена")
     if "owner_id" in payload:
-        # Отдать токен другому - решение мастера. Иначе игрок "подарил" бы
-        # свой токен кому-то или сделал его общим (owner_id = null), и его
-        # смог бы двигать и удалять любой.
-        _require_gm(actor, "менять владельца может только ГМ")
         token.owner_id = await _campaign_user(db, scene.campaign_id, payload["owner_id"])
     if "character_id" in payload:
         character = await _linked_character(db, scene.campaign_id, actor, payload["character_id"])
-        if character is None or character.system != MOB:
-            token.hp = None  # хиты персонажа - в его листе
-        elif token.character_id != character.id:
-            token.hp = _mob_max_hp(character)
-        token.character_id = character.id if character else None
+        target_id = character.id if character else None
+        changing_link = target_id != token.character_id
+        if changing_link and not actor.is_gm:
+            # B1-G01: отвязка/перепривязка моба не позволяет сбросить приватное
+            # боевое состояние общего или чужого токена.
+            if existing_linked is not None and existing_linked.system == MOB:
+                await _require_token_state_access(db, scene, actor, token, existing_linked)
+            elif token.hp is not None or token.state_json is not None:
+                if (token.owner_id is None or token.owner_id != actor.id
+                        or not await scene_token_visible(db, actor, token, fog_rects)):
+                    raise CommandError("нельзя менять привязку токена с боевым состоянием")
+            if character is not None and character.system == MOB:
+                if (token.owner_id is None or token.owner_id != actor.id
+                        or character.owner_id != actor.id
+                        or not await scene_token_visible(db, actor, token, fog_rects)):
+                    raise CommandError("нельзя привязать шаблон моба к этому токену")
+        if changing_link:
+            if character is None or character.system != MOB:
+                token.hp = None  # хиты персонажа - в его листе
+                token.state_json = None
+            else:
+                token.hp = _mob_max_hp(character)
+                token.state_json = dump_token_state(initial_token_state(_mob_data(character)))
+            token.character_id = target_id
     if "hp" in payload:
         linked = await db.get(Character, token.character_id) if token.character_id else None
-        if linked is None or linked.system != MOB:
-            raise CommandError("хиты этого токена - в листе персонажа")
+        await _require_token_state_access(db, scene, actor, token, linked)
         token.hp = _hp_value(payload["hp"])
     if "size" in payload:
         size = _clamp(_num(payload, "size"), 0.25, 10)
@@ -147,8 +193,6 @@ async def token_update(db: AsyncSession, scene: Scene, actor: Actor, payload: di
         token.size = size
     was_hidden = token.layer == "gm"
     if "layer" in payload:
-        # Показать токен игрокам или спрятать - решение мастера.
-        _require_gm(actor, "скрывать и показывать токены может только ГМ")
         token.layer = "gm" if payload["layer"] == "gm" else "tokens"
     await db.flush()
     fog_after = fog.contains_point(fog_rects, token.x, token.y)
@@ -157,11 +201,68 @@ async def token_update(db: AsyncSession, scene: Scene, actor: Actor, payload: di
     )
 
 
+async def token_state(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    """Атомарное изменение боевого состояния экземпляра моба/NPC.
+
+    Операции: damage, heal, temp_hp, resource, slot, rest.
+    """
+    token_id = payload.get("id")
+    token = await db.get(Token, token_id) if isinstance(token_id, str) and token_id else None
+    if token is None or token.scene_id != scene.id:
+        raise CommandError("токен не найден" if actor.is_gm else "объект недоступен")
+    linked = await db.get(Character, token.character_id) if token.character_id else None
+    linked = await _require_token_state_access(db, scene, actor, token, linked)
+    op = payload.get("op")
+    data = _mob_data(linked)
+    state = load_token_state(token.state_json, data)
+    if op == "damage":
+        new_hp, new_state = apply_damage(token.hp, state, data, payload.get("amount"))
+    elif op == "heal":
+        new_hp, new_state = apply_heal(token.hp, state, data, payload.get("amount"))
+    elif op == "temp_hp":
+        new_hp, new_state = apply_temp_hp(
+            token.hp, state, data, payload.get("amount"), mode=payload.get("mode", "grant"),
+        )
+    elif op == "resource":
+        new_hp, new_state = apply_resource(
+            token.hp, state, data, payload.get("resource_id"),
+            delta=payload.get("delta"), value=payload.get("value"),
+        )
+    elif op == "slot":
+        new_hp, new_state = apply_slot(
+            token.hp, state, data, payload.get("level"),
+            delta=payload.get("delta"), value=payload.get("value"),
+        )
+    elif op == "rest":
+        new_hp, new_state = apply_rest(
+            token.hp, state, data, payload.get("rest_kinds"),
+            clear_temp_hp=payload.get("clear_temp_hp"),
+        )
+    else:
+        raise CommandError("неизвестная операция состояния токена")
+    token.hp = new_hp
+    token.state_json = dump_token_state(new_state)
+    await db.flush()
+    hidden = token.layer == "gm"
+    fogged = fog.contains_point(_scene_fog(scene), token.x, token.y)
+    return "token.updated", _mark_token(
+        {"token": token.to_dict()}, token, (hidden, hidden), (fogged, fogged)
+    )
+
+
 async def token_remove(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
     token = await db.get(Token, payload.get("id"))
     if token is None or token.scene_id != scene.id:
         raise CommandError("токен не найден")
     _require_owner(token, actor, "нельзя удалить чужой токен")
+    if not actor.is_gm:
+        existing_linked = await db.get(Character, token.character_id) if token.character_id else None
+        if existing_linked is not None and existing_linked.system == MOB:
+            await _require_token_state_access(db, scene, actor, token, existing_linked)
+        elif token.hp is not None or token.state_json is not None:
+            if (token.owner_id is None or token.owner_id != actor.id
+                    or not await scene_token_visible(db, actor, token, _scene_fog(scene))):
+                raise CommandError("нельзя удалить токен с боевым состоянием")
     hidden = token.layer == "gm"
     fogged = fog.contains_point(_scene_fog(scene), token.x, token.y)
     marked = _mark_token({"id": payload["id"]}, token, (hidden, hidden), (fogged, fogged))

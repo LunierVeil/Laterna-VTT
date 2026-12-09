@@ -20,7 +20,9 @@ from .pre_upgrade import (
     FENCE, SOURCE_REVISION, UpgradeBlocked, UpgradeSnapshot, _directory_id, _mount_id,
     _require_known_schema, _require_owned_directory, _sync_directory, _sync_file, _write_exclusive, run_pre_upgrade,
 )
-from .schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema
+from .schema_catalog import (
+    CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION, SchemaState, inspect_schema, schema_revision,
+)
 from .schema_migrations import stamp_alpha_staging, upgrade_beta_staging
 from .storage_lock import own_storage
 from .storage_preflight import UPGRADE_STAGING_PREFIX, _entry, open_quiescent_sqlite
@@ -34,25 +36,32 @@ def _quote(identifier: str) -> str:
 
 def _validate_equivalence(snapshot: Path, staging: Path, schema: dict[str, set[str]],
                           manifest: dict, deadline: float, *, source_revision: str = SOURCE_REVISION,
+                          target_revision: str | None = None,
                           active_campaign_id: str | None = None) -> None:
     with (open_quiescent_sqlite(snapshot / "lanterna.db") as source,
           open_quiescent_sqlite(staging / "lanterna.db") as target):
         for database in (source, target):
             database.set_progress_handler(lambda: monotonic() >= deadline, 1000)
-        beta = source_revision == INITIAL_REVISION
-        if ((inspect_schema(source) is not (SchemaState.CURRENT if beta else SchemaState.ALPHA))
-                or inspect_schema(target) is not SchemaState.CURRENT):
+        beta = source_revision in HISTORICAL_REVISIONS
+        expected_revision = target_revision or (CURRENT_REVISION if beta else INITIAL_REVISION)
+        expected_source_state = SchemaState.LEGACY_REVISION if beta else SchemaState.ALPHA
+        expected_target_state = SchemaState.CURRENT if expected_revision == CURRENT_REVISION else SchemaState.LEGACY_REVISION
+        if (inspect_schema(source) is not expected_source_state
+                or inspect_schema(target) is not expected_target_state):
             raise UpgradeBlocked("Каталог или ревизия копии не прошли верификацию.")
-        expected_revision = CURRENT_REVISION if beta else INITIAL_REVISION
-        if target.execute("SELECT version_num FROM alembic_version").fetchall() != [(expected_revision,)]:
+        if schema_revision(target) != expected_revision:
             raise UpgradeBlocked("Целевая ревизия не соответствует переходу.")
         if beta:
-            if source.execute("SELECT version_num FROM alembic_version").fetchall() != [(INITIAL_REVISION,)]:
+            if schema_revision(source) != source_revision:
                 raise UpgradeBlocked("Исходная ревизия не соответствует переходу.")
-            if target.execute("SELECT id,active_campaign_id,generation FROM instance_state").fetchall() != [(1, active_campaign_id, 0)]:
-                raise UpgradeBlocked("Не подтверждён явный выбор активной кампании.")
-            if target.execute("SELECT 1 FROM owner_sessions LIMIT 1").fetchone() is not None:
-                raise UpgradeBlocked("Новая owner-сессия не должна появиться при миграции.")
+            if expected_revision == CURRENT_REVISION:
+                if target.execute("SELECT 1 FROM tokens WHERE state_json IS NOT NULL LIMIT 1").fetchone() is not None:
+                    raise UpgradeBlocked("Поле состояния токенов должно оставаться пустым при миграции.")
+            if source_revision == INITIAL_REVISION:
+                if target.execute("SELECT id,active_campaign_id,generation FROM instance_state").fetchall() != [(1, active_campaign_id, 0)]:
+                    raise UpgradeBlocked("Не подтверждён явный выбор активной кампании.")
+                if target.execute("SELECT 1 FROM owner_sessions LIMIT 1").fetchone() is not None:
+                    raise UpgradeBlocked("Новая owner-сессия не должна появиться при миграции.")
         for table in sorted(schema):
             if beta and table == "alembic_version":
                 continue
@@ -86,10 +95,12 @@ def prepare_alpha_upgrade(paths: StoragePaths, destination: Path, *, server_dir:
 
 
 def prepare_beta_upgrade(paths: StoragePaths, destination: Path, *, server_dir: Path,
-                         cwd: Path, env: Mapping[str, str], active_campaign_id: str,
+                         cwd: Path, env: Mapping[str, str],
+                         source_revision: str = INITIAL_REVISION,
+                         active_campaign_id: str | None = None,
                          expected_fence: dict | None = None) -> UpgradeSnapshot:
     return _prepare_copy(paths, destination, server_dir=server_dir, cwd=cwd, env=env,
-                         source_revision=INITIAL_REVISION, active_campaign_id=active_campaign_id,
+                         source_revision=source_revision, active_campaign_id=active_campaign_id,
                          expected_fence=expected_fence)
 
 
@@ -127,7 +138,7 @@ def _prepare_copy(paths: StoragePaths, destination: Path, *, server_dir: Path,
 
     def copy_and_stamp(attempt: UpgradeSnapshot):
         check_parent()
-        beta = source_revision == INITIAL_REVISION
+        beta = source_revision in HISTORICAL_REVISIONS
         schema = (_require_known_schema(attempt.snapshot / "lanterna.db", source_revision=source_revision)
                   if beta else _require_known_schema(attempt.snapshot / "lanterna.db"))
         deadline = monotonic() + 120
@@ -184,5 +195,5 @@ def _prepare_copy(paths: StoragePaths, destination: Path, *, server_dir: Path,
     with lock_restore_destination(destination) as restore_parent:
         check_parent()
         return run_pre_upgrade(paths, server_dir=server_dir, cwd=cwd, env=env,
-                               target_revision=CURRENT_REVISION if source_revision == INITIAL_REVISION else INITIAL_REVISION,
+                               target_revision=CURRENT_REVISION if source_revision in HISTORICAL_REVISIONS else INITIAL_REVISION,
                                source_revision=source_revision, expected_fence=expected_fence, apply=copy_and_stamp)

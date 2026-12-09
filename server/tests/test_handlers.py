@@ -211,11 +211,37 @@ def test_mob_hp_visibility(sockets, player):
         seen = recv_until(p, lambda m: m.get("name") == "token.added")
         assert seen["payload"]["token"]["hp"] is None, "игроку хиты моба не уходят"
 
-        # Отдали токен игроку - теперь он владелец и видит число.
+        # Передача одного только токена без владения листом моба (owner mismatch):
+        # строгий ACL PB-21B1 скрывает боевое состояние (hp и instance_state) от игрока.
         ev = run(g, "m4", "token.update", {"id": tok["id"], "owner_id": player["id"]})
         assert ev["payload"]["token"]["hp"] == 7
         seen = recv_until(p, lambda m: m.get("name") == "token.updated")
-        assert seen["payload"]["token"]["hp"] == 7, "владелец токена видит хиты"
+        assert seen["payload"]["token"]["hp"] is None
+        assert seen["payload"]["token"]["instance_state"] is None
+
+        # Спутник, созданный мастером с владельцем-игроком: токен наследует владельца,
+        # и игрок видит хиты и instance_state своего спутника.
+        g.send_text(json.dumps({"type": "cmd", "id": "m4a", "name": "character.create",
+                                "payload": {"name": "Волк", "system": "mob", "owner_id": player["id"]}}))
+        pet = recv_until(g, lambda m: m.get("cmd_id") == "m4a")["payload"]["character"]
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"])
+        recv_until(p, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"])
+        g.send_text(json.dumps({"type": "cmd", "id": "m4b", "name": "character.update",
+                                "payload": {"id": pet["id"], "set": {"hp.max": 11}}}))
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"])
+        recv_until(p, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"])
+        pet_tok = run(g, "m4c", "token.add", {"x": 490, "y": 175, "character_id": pet["id"]})["payload"]["token"]
+        try:
+            assert pet_tok["owner_id"] == player["id"]
+            assert pet_tok["hp"] == 11
+            pet_seen = recv_until(p, lambda m: m.get("name") == "token.added" and m["payload"]["token"]["id"] == pet_tok["id"])
+            assert pet_seen["payload"]["token"]["hp"] == 11, "владелец спутника видит хиты"
+            assert pet_seen["payload"]["token"]["instance_state"] == {"v": 1, "temp_hp": 0, "resources": {}, "slots": {}}
+        finally:
+            run(g, "m4d", "token.remove", {"id": pet_tok["id"]})
+            g.send_text(json.dumps({"type": "cmd", "id": "m4e", "name": "character.delete", "payload": {"id": pet["id"]}}))
+            recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == pet["id"])
+            recv_until(p, lambda m: m.get("type") == "character_deleted" and m["id"] == pet["id"])
     finally:
         run(g, "m5", "token.remove", {"id": tok["id"]})
         g.send_text(json.dumps({"type": "cmd", "id": "m6", "name": "character.delete", "payload": {"id": mob["id"]}}))
@@ -257,7 +283,11 @@ def test_mob_sheet_edits_preserve_three_instances_hp_and_legacy_gear(client, gm,
         })["data"]["equipment"][0]
         assert gear["doc"] == doc
         traits = [{"id": "trait-a", "title": "Засада", "doc": doc}]
-        resources = [{"id": "resource-a", "name": "Заряды", "current": 1, "max": 2}]
+        added_resource = update("character.list", {
+            "path": "resources", "op": "add", "item": {"name": "Заряды", "current": 1, "max": 2},
+        })["data"]["resources"][0]
+        assert added_resource["id"].startswith("i-")
+        resources = [{**added_resource, "name": "Заряды (обновлено)", "max": 3}]
         saved = update("character.update", {"name": "Переименованный гоблин", "set": {
             "traits": traits, "resources": resources,
         }})

@@ -1,3 +1,10 @@
+export interface TokenInstanceState {
+  v: 1;
+  temp_hp: number;
+  resources: Record<string, number>;
+  slots: Record<string, number>;
+}
+
 export interface Token {
   id: string;
   name: string;
@@ -14,6 +21,8 @@ export interface Token {
   character_id: string | null;
   /** Свои хиты экземпляра моба. null - хиты из листа; игрокам приходит null. */
   hp: number | null;
+  /** Боевое состояние экземпляра моба (temp_hp, ресурсы, ячейки). Игрокам приходит null. */
+  instance_state?: TokenInstanceState | null;
   vision_range: number;
   emits_light: number;
 }

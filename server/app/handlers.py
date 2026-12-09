@@ -44,6 +44,7 @@ from .models import (
 )
 from .roles import Actor
 from .bestiary.campaign_npc import mob_from_srd
+from .token_state import MAX_RESOURCE_VALUE, MAX_TOKEN_RESOURCES, VALID_RESOURCE_RESTS
 
 # Compatibility imports and the command registries remain at this entry point.
 from .command_support import (
@@ -77,6 +78,7 @@ from .scene_objects import (
     token_add,
     token_move,
     token_update,
+    token_state,
     token_remove,
     WALL_KINDS,
     DOOR_STATES,
@@ -328,9 +330,148 @@ def _copy_character_name(source_name: str, existing_names: set[str]) -> str:
         n += 1
 
 
+_ABILITY_KEYS = frozenset({"str", "dex", "con", "int", "wis", "cha"})
+_RESOURCE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _is_plain_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _editable_character_path(path: object) -> None:
     if str(path).split('.')[0] == 'srd_import':
         raise CommandError('исходник SRD неизменяем; редактируйте поля листа')
+
+
+def _check_mob_path(character: Character, path: object, *, allow_root_list: bool = False) -> None:
+    _editable_character_path(path)
+    if character.system != MOB:
+        return
+    parts = str(path).split(".")
+    if parts[0] == "resources":
+        if len(parts) > 1 or not allow_root_list:
+            raise CommandError("ресурсы шаблона хранятся списком; используйте character.list или массив resources")
+    if parts[0] == "abilities" and len(parts) >= 3 and parts[1] in _ABILITY_KEYS and parts[2] == "modifier":
+        raise CommandError("модификатор характеристики вычисляется из score")
+
+
+def _validate_mob_ability_score(value: object) -> None:
+    if value is None:
+        return
+    if not _is_plain_int(value) or not 0 <= value <= 99:
+        raise CommandError("значение характеристики score должно быть целым от 0 до 99")
+
+
+def _validate_mob_ability_entry(entry: object) -> None:
+    if not isinstance(entry, dict):
+        raise CommandError("характеристика должна быть объектом с полем score")
+    if "modifier" in entry:
+        raise CommandError("модификатор характеристики вычисляется из score")
+    if "score" in entry:
+        _validate_mob_ability_score(entry["score"])
+
+
+def _strip_mob_derived_modifiers(data: dict) -> None:
+    abilities = data.get("abilities")
+    if not isinstance(abilities, dict):
+        return
+    for key in _ABILITY_KEYS:
+        entry = abilities.get(key)
+        if isinstance(entry, dict) and "modifier" in entry:
+            entry.pop("modifier", None)
+
+
+def _validate_mob_resource_fields(item: dict, *, require_max: bool) -> None:
+    if "max" in item:
+        max_val = item["max"]
+        if not _is_plain_int(max_val) or not 0 <= max_val <= MAX_RESOURCE_VALUE:
+            raise CommandError(f"max ресурса должен быть целым от 0 до {MAX_RESOURCE_VALUE}")
+    elif require_max:
+        raise CommandError("ресурсу требуется целое поле max")
+    if "rest" in item and item["rest"] is not None:
+        if not isinstance(item["rest"], str) or item["rest"] not in VALID_RESOURCE_RESTS:
+            raise CommandError("недопустимый режим восстановления ресурса")
+
+
+def _validate_mob_resources_list(new_resources: object, old_resources: object) -> None:
+    if not isinstance(new_resources, list):
+        raise CommandError("resources моба должен быть списком")
+    if len(new_resources) > MAX_TOKEN_RESOURCES:
+        raise CommandError(f"слишком много ресурсов (максимум {MAX_TOKEN_RESOURCES})")
+    old_list = old_resources if isinstance(old_resources, list) else []
+    old_by_id: dict[str, dict] = {}
+    remaining_legacy: list[dict] = []
+    for item in old_list:
+        if not isinstance(item, dict):
+            continue
+        rid = item.get("id")
+        if isinstance(rid, str) and _RESOURCE_ID_RE.fullmatch(rid) and rid not in old_by_id:
+            old_by_id[rid] = item
+        else:
+            remaining_legacy.append(item)
+    old_ids = set(old_by_id)
+    seen_ids: set[str] = set()
+    for item in new_resources:
+        if not isinstance(item, dict):
+            raise CommandError("элемент resources должен быть объектом")
+        if "id" not in item:
+            # B1-G05: сохраняем нетронутые legacy-строки без id, но не даём создавать новые без id.
+            match_idx = next((i for i, legacy in enumerate(remaining_legacy) if legacy == item), None)
+            if match_idx is None:
+                raise CommandError("новые ресурсы создаются через character.list с серверным id")
+            remaining_legacy.pop(match_idx)
+            continue
+        rid = item["id"]
+        if not isinstance(rid, str) or not _RESOURCE_ID_RE.fullmatch(rid):
+            match_idx = next((i for i, legacy in enumerate(remaining_legacy) if legacy == item), None)
+            if match_idx is not None:
+                remaining_legacy.pop(match_idx)
+                continue
+            raise CommandError("некорректный id ресурса")
+        if rid not in old_ids:
+            # PB21-B1-F01: новые id выдаёт только сервер через character.list(op="add");
+            # произвольные или ранее удалённые id через character.update запрещены.
+            raise CommandError("новые ресурсы создаются через character.list с серверным id")
+        if rid in seen_ids:
+            raise CommandError("повторяющийся id ресурса")
+        seen_ids.add(rid)
+        if item == old_by_id[rid] and "max" not in item:
+            continue
+        _validate_mob_resource_fields(item, require_max=True)
+    if old_ids - seen_ids:
+        raise CommandError("нельзя изменять или удалять стабильный id ресурса через character.update")
+
+
+def _validate_mob_set_changes(old_data: dict, changes: dict) -> bool:
+    """Validate mob-specific canonical constraints before applying character.update.set.
+
+    Returns True if any abilities path was touched (so stale legacy modifiers are stripped).
+    """
+    touched_abilities = False
+    for path, value in changes.items():
+        parts = str(path).split(".")
+        if parts[0] == "resources":
+            if len(parts) > 1:
+                raise CommandError("resources моба должен быть списком")
+            _validate_mob_resources_list(value, old_data.get("resources"))
+        elif parts[0] == "abilities":
+            touched_abilities = True
+            if len(parts) == 1:
+                if not isinstance(value, dict):
+                    raise CommandError("abilities должен быть объектом")
+                for key, entry in value.items():
+                    if key in _ABILITY_KEYS:
+                        _validate_mob_ability_entry(entry)
+            elif len(parts) == 2 and parts[1] in _ABILITY_KEYS:
+                _validate_mob_ability_entry(value)
+            elif len(parts) >= 3 and parts[1] in _ABILITY_KEYS:
+                if parts[2] == "modifier":
+                    raise CommandError("модификатор характеристики вычисляется из score")
+                if parts[2] == "score":
+                    if len(parts) > 3:
+                        raise CommandError("значение характеристики score должно быть целым от 0 до 99")
+                    _validate_mob_ability_score(value)
+    return touched_abilities
 
 
 async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
@@ -387,12 +528,18 @@ async def character_update(db: AsyncSession, campaign: Campaign, actor: Actor, p
     changes = payload.get("set")
     if isinstance(changes, dict):
         for path in changes:
-            _editable_character_path(path)
+            _check_mob_path(character, path, allow_root_list=True)
     if "name" in payload:
         character.name = _character_name(payload["name"])
     if "set" in payload:
+        old_data = json.loads(character.data_json or "{}")
+        touched_abilities = False
+        if character.system == MOB and isinstance(changes, dict):
+            touched_abilities = _validate_mob_set_changes(old_data, changes)
         try:
-            data = sheet_data.apply_set(json.loads(character.data_json or "{}"), payload["set"])
+            data = sheet_data.apply_set(old_data, payload["set"])
+            if character.system == MOB and touched_abilities:
+                _strip_mob_derived_modifiers(data)
             character.data_json = sheet_data.dump(data)
         except sheet_data.SheetError as exc:
             raise CommandError(str(exc))
@@ -408,16 +555,33 @@ async def character_list(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     одновременных добавления не затирают друг друга. Что за элементы, сервер
     не знает - проверяет только форму (sheet_data)."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
-    _editable_character_path(payload.get("path"))
+    path = payload.get("path")
+    _check_mob_path(character, path, allow_root_list=True)
+    if character.system == MOB and str(path).split(".")[0] == "abilities":
+        raise CommandError("abilities моба является объектом, а не списком")
+    if character.system == MOB and str(path) == "resources":
+        op = payload.get("op")
+        if op == "add":
+            item = payload.get("item")
+            if not isinstance(item, dict):
+                raise CommandError("элемент - объект")
+            _validate_mob_resource_fields(item, require_max=True)
+        elif op == "update":
+            changes = payload.get("changes")
+            if isinstance(changes, dict):
+                _validate_mob_resource_fields(changes, require_max=False)
     try:
         data = sheet_data.apply_list(
             json.loads(character.data_json or "{}"),
-            payload.get("path"),
+            path,
             payload.get("op"),
             item=payload.get("item"),
             item_id=payload.get("item_id"),
             changes=payload.get("changes"),
         )
+        if character.system == MOB and str(path) == "resources":
+            if len(data.get("resources") or []) > MAX_TOKEN_RESOURCES:
+                raise CommandError(f"слишком много ресурсов (максимум {MAX_TOKEN_RESOURCES})")
         character.data_json = sheet_data.dump(data)
     except sheet_data.SheetError as exc:
         raise CommandError(str(exc))
@@ -431,14 +595,26 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
     заклинаний - delta -1 по "slots.N.left" с max_path "slots.N.total":
     сколько осталось, считает сервер, а не клиент."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
-    _editable_character_path(payload.get("path"))
+    path = payload.get("path")
+    _check_mob_path(character, path, allow_root_list=False)
+    if character.system == MOB and payload.get("max_path") is not None:
+        _check_mob_path(character, payload.get("max_path"), allow_root_list=False)
+    if character.system == MOB and str(path).split(".")[0] == "abilities":
+        parts = str(path).split(".")
+        if len(parts) != 3 or parts[1] not in _ABILITY_KEYS or parts[2] != "score":
+            raise CommandError("счётчик abilities моба допускается только для abilities.<key>.score")
     try:
         data = sheet_data.apply_counter(
             json.loads(character.data_json or "{}"),
-            payload.get("path"),
+            path,
             payload.get("delta"),
             payload.get("max_path"),
         )
+        if character.system == MOB and str(path).split(".")[0] == "abilities":
+            parts = str(path).split(".")
+            if len(parts) == 3 and parts[1] in _ABILITY_KEYS and parts[2] == "score":
+                _validate_mob_ability_score(data["abilities"][parts[1]]["score"])
+            _strip_mob_derived_modifiers(data)
         character.data_json = sheet_data.dump(data)
     except sheet_data.SheetError as exc:
         raise CommandError(str(exc))
@@ -460,6 +636,8 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     data = json.loads(source.data_json or "{}")
     if not isinstance(data, dict):
         raise CommandError("повреждённые данные листа")
+    if source.system == MOB:
+        _strip_mob_derived_modifiers(data)
     srd_import = data.get("srd_import")
     if srd_import is not None:
         if not isinstance(srd_import, dict) or not isinstance(srd_import.get("snapshot"), dict):
@@ -537,7 +715,7 @@ async def character_delete(db: AsyncSession, campaign: Campaign, actor: Actor, p
         raise CommandError("повреждена принадлежность токена")
     owner_id = character.owner_id
     # Токены остаются, просто без листа. FK в SQLite не включены - явно.
-    await db.execute(update(Token).where(Token.character_id == character.id, Token.scene_id.in_(select(Scene.id).where(Scene.campaign_id == campaign.id))).values(character_id=None, hp=None))
+    await db.execute(update(Token).where(Token.character_id == character.id, Token.scene_id.in_(select(Scene.id).where(Scene.campaign_id == campaign.id))).values(character_id=None, hp=None, state_json=None))
     await db.delete(character)
     await db.flush()
     return "character.deleted", {"id": character.id, "owner_id": owner_id}
@@ -574,6 +752,7 @@ HANDLERS = {
     "token.add": token_add,
     "token.move": token_move,
     "token.update": token_update,
+    "token.state": token_state,
     "token.remove": token_remove,
     "wall.add": wall_add,
     "wall.update": wall_update,

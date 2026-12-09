@@ -9,7 +9,10 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import Connection
 
-from .schema_catalog import CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema, has_active_campaign_scene
+from .schema_catalog import (
+    CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION,
+    REVISION_CATALOG_SHA256, SchemaState, has_active_campaign_scene, inspect_schema, schema_revision,
+)
 from .storage_preflight import UPGRADE_STAGING_PREFIX, _entry
 
 
@@ -26,7 +29,13 @@ def stamp_alpha_staging(connection: Connection) -> None:
 
 def upgrade_beta_staging(connection: Connection, *, active_campaign_id: str | None = None) -> None:
     """The existing offline protocol owns this stopped, fenced private copy."""
-    def select_active(conn: Connection) -> None:
+    def select_active(conn: Connection, source_revision: str) -> None:
+        if source_revision == CAMPAIGN_CONTEXT_REVISION:
+            if active_campaign_id is not None:
+                raise ValueError("Переход с 0002 сохраняет существующую активную кампанию.")
+            if not has_active_campaign_scene(conn.connection.driver_connection):
+                raise ValueError("The existing campaign has no valid active scene.")
+            return
         ids = conn.exec_driver_sql("SELECT id FROM campaigns ORDER BY id").scalars().all()
         selected = active_campaign_id if active_campaign_id is not None else ids[0] if len(ids) == 1 else None
         if selected is None or selected not in ids:
@@ -36,11 +45,13 @@ def upgrade_beta_staging(connection: Connection, *, active_campaign_id: str | No
         if not has_active_campaign_scene(conn.connection.driver_connection):
             raise ValueError("The selected campaign has no valid active scene.")
 
-    _write_revision(connection, source=SchemaState.CURRENT, seed=select_active, revision=CURRENT_REVISION)
+    _write_revision(connection, source=SchemaState.LEGACY_REVISION,
+                    upgrade_hook=select_active, revision=CURRENT_REVISION)
 
 
 def _write_revision(connection: Connection, *, source: SchemaState,
                     seed: Callable[[Connection], None] | None = None,
+                    upgrade_hook: Callable[[Connection, str], None] | None = None,
                     revision: str = CURRENT_REVISION) -> None:
     if connection.dialect.name != "sqlite" or connection.dialect.driver != "pysqlite":
         raise ValueError("The migration foundation requires synchronous SQLite.")
@@ -55,9 +66,9 @@ def _write_revision(connection: Connection, *, source: SchemaState,
         raise ValueError("The migration foundation requires only the main schema.")
     if not databases[0][2]:
         raise ValueError("The migration foundation requires a file-backed SQLite database.")
-    if revision not in (INITIAL_REVISION, CURRENT_REVISION):
+    if revision not in REVISION_CATALOG_SHA256:
         raise ValueError("Unsupported migration target.")
-    if source in (SchemaState.ALPHA, SchemaState.CURRENT):
+    if source in (SchemaState.ALPHA, SchemaState.LEGACY_REVISION):
         from .pre_upgrade import FENCE
 
         staging = Path(databases[0][2]).parent
@@ -79,15 +90,21 @@ def _write_revision(connection: Connection, *, source: SchemaState,
     with connection.begin():
         if inspect_schema(driver) is not source:
             raise ValueError(f"The initial revision requires an {source.value} SQLite database.")
-        if source is SchemaState.CURRENT and driver.execute("SELECT version_num FROM alembic_version").fetchall() != [(INITIAL_REVISION,)]:
-            raise ValueError("Only the explicit 0001 to PB-10 transition is supported.")
+        source_revision = None
+        if source is SchemaState.LEGACY_REVISION:
+            source_revision = schema_revision(driver)
+            if source_revision not in HISTORICAL_REVISIONS or revision != CURRENT_REVISION:
+                raise ValueError("Only supported historical to current transitions are allowed.")
         # Python sqlite3 legacy transaction mode doesn't BEGIN for DDL.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         if source is SchemaState.ALPHA:
             command.stamp(config, INITIAL_REVISION)
         else:
             command.upgrade(config, revision)
+        if upgrade_hook is not None and source_revision is not None:
+            upgrade_hook(connection, source_revision)
         if seed is not None:
             seed(connection)
-        if inspect_schema(driver) != SchemaState.CURRENT:
+        expected_state = SchemaState.CURRENT if revision == CURRENT_REVISION else SchemaState.LEGACY_REVISION
+        if inspect_schema(driver) is not expected_state or schema_revision(driver) != revision:
             raise ValueError("The initial SQLite revision failed validation.")

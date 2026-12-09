@@ -7,6 +7,7 @@ export interface HealthControlsProps {
   current?: number;
   max?: number;
   onSet: (value: number) => void;
+  onDelta?: (delta: number) => void;
 }
 export type HealthControlResolver = (key: string) => ComponentType<HealthControlsProps> | undefined;
 export interface SystemBindings {
