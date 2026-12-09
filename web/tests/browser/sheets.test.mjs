@@ -389,6 +389,21 @@ test('PB21B2 review fixes: role creation, reconnect input safety, read-only inst
     tokIds.push(ownCompTok.id);
     assert.equal(ownCompTok.hp, 24);
 
+    // Authorized player owning both companion template and token can control combat state in TokenCard & MobInstanceSheet
+    await clickToken(observer, ownCompTok.id);
+    const ownCard = observer.locator('.token-card');
+    await ownCard.waitFor();
+    assert.ok(await ownCard.locator('.hp-controls, .hp-step').count() > 0, 'F08: TokenCard shows HP controls for authorized player companion');
+    await ownCard.getByRole('button', {name:'Открыть лист', exact:true}).click();
+    const ownInst = observer.locator('.mob-instance-sheet');
+    await ownInst.waitFor();
+    assert.equal(await ownInst.locator('.mob-acl-notice').count(), 0, 'F08: authorized player has no ACL denial notice');
+    const ownHpInput = ownInst.locator('.hp-step input');
+    await ownHpInput.fill('4');
+    await ownInst.getByRole('button', {name:'урон', exact:true}).click();
+    await until(async () => (await scene(observer)).tokens.find(t => t.id === ownCompTok.id)?.hp === 20, 'F08: authorized player companion damage persisted');
+    await ownInst.getByRole('button', {name:'Закрыть', exact:true}).click();
+
     // === UI ACL consistency: player owns Character, GM places SHARED (owner_id=null) token linked to it ===
     const sharedCompTok = (await command('token.add', {x: 315, y: 245, character_id: compChar.id, owner_id: null})).payload.token;
     tokIds.push(sharedCompTok.id);

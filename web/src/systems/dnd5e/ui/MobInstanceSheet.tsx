@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { contextualUrl } from "../../../shared/api/campaign-context";
 import { safeUpload } from "../../../shared/api/upload";
 import type { CharacterSheetProps } from "../../../entities/character/ui/sheet-port";
-import type { SelectedToken } from "../../../entities/token/model/selection";
+import { canControlInstanceCombat, type SelectedToken } from "../../../entities/token/model/selection";
 import { computeHpBarLayout } from "../../../entities/token/model/hp-bar";
 import { HpControls } from "./HpControls";
 import { SrdArchiveButton } from "./SrdBestiary";
@@ -80,6 +80,7 @@ function readTemplateResources(data: Record<string, unknown>): TemplateResource[
 export function MobInstanceSheet({
   character,
   isGm,
+  meId,
   connected = true,
   token,
   actions,
@@ -92,8 +93,14 @@ export function MobInstanceSheet({
   const hpObj = data.hp && typeof data.hp === "object" ? (data.hp as Record<string, unknown>) : undefined;
   const maxHp = typeof hpObj?.max === "number" ? hpObj.max : undefined;
   const state = token.instance_state;
-  // UI ACL consistency: match B1 server ACL strictly. Never fabricate full/zero state when hidden.
-  const hasCombatAccess = isGm || (state != null && token.owner_id !== null && token.owner_id === character.owner_id);
+  // PB21-B2-F08: match B1 server ACL strictly, distinguishing missing initialization (legacy NULL state_json)
+  // from denied authorization (shared token / mismatched owners).
+  const hasCombatAccess = canControlInstanceCombat({
+    isGm,
+    meId,
+    tokenOwnerId: token.owner_id,
+    characterOwnerId: character.owner_id,
+  });
   const curHp = hasCombatAccess && typeof token.hp === "number" ? token.hp : undefined;
   const tempHp = hasCombatAccess && state ? state.temp_hp : 0;
   const bar = hasCombatAccess ? computeHpBarLayout(curHp, maxHp, tempHp) : { visible: false, mainRatio: 0, tempRatio: 0, healthRatio: 0, label: "" };

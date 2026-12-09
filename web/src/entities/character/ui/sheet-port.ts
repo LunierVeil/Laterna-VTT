@@ -24,6 +24,7 @@ export interface SheetActions extends SheetOps {
 export interface CharacterSheetProps {
   character: Character;
   isGm: boolean;
+  meId?: string;
   connected?: boolean;
   owner?: string;
   token?: SelectedToken;

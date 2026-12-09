@@ -1178,3 +1178,143 @@ def test_pb21_b2_f03_media_acl_token_image_and_visibility(client, gm, two_player
             for cid in (mob["id"], pet["id"], bob_pc["id"]):
                 g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
                 recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)
+
+
+@pytest.mark.parametrize("exp_vis", [False, True])
+def test_pb21_b2_f08_legacy_null_state_json_lazy_init_and_acl(client, gm, two_players, scene_id, monkeypatch, exp_vis):
+    """PB21-B2-F08: authorized player owning both mob template and legacy token (state_json=NULL)
+    keeps combat access, lazily initializes state without resetting HP, preserves initialized siblings,
+    rejects corrupted state_json, and blocks unauthorized/shared/mismatched tokens under both visibility modes."""
+    from sqlalchemy import update as sa_update
+    from app import config
+    from app.db import SessionLocal
+
+    monkeypatch.setattr(config, "EXPERIMENTAL_VISIBILITY", exp_vis)
+    alice, bob = two_players
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+        run(g, "f08-clear-fog", "fog.clear", {})
+        recv_until(a, lambda m: m.get("cmd_id") == "f08-clear-fog")
+        recv_until(b, lambda m: m.get("cmd_id") == "f08-clear-fog")
+
+        created_tokens = []
+        created_chars = []
+        try:
+            # Create dnd5e PC observers for Alice & Bob so LOS works under EXPERIMENTAL_VISIBILITY=True
+            a.send_text(json.dumps({"id": "f08-a-pc", "name": "character.create", "payload": {"name": "Алиса"}}))
+            a_pc = recv_until(a, lambda m: m.get("cmd_id") == "f08-a-pc")["payload"]["character"]
+            created_chars.append(a_pc["id"])
+            b.send_text(json.dumps({"id": "f08-b-pc", "name": "character.create", "payload": {"name": "Боб"}}))
+            b_pc = recv_until(b, lambda m: m.get("cmd_id") == "f08-b-pc")["payload"]["character"]
+            created_chars.append(b_pc["id"])
+
+            a_obs = run(g, "f08-a-obs", "token.add", {"x": 105, "y": 105, "character_id": a_pc["id"], "owner_id": alice["id"]})["payload"]["token"]
+            b_obs = run(g, "f08-b-obs", "token.add", {"x": 105, "y": 175, "character_id": b_pc["id"], "owner_id": bob["id"]})["payload"]["token"]
+            created_tokens.extend([a_obs["id"], b_obs["id"]])
+
+            # GM creates Alice-owned companion template with max HP 24, 1 resource (max 2), 1st-level slots (total 3)
+            g.send_text(json.dumps({
+                "id": "f08-comp",
+                "name": "character.create",
+                "payload": {"name": "Волк Legacy", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+            }))
+            comp = recv_until(g, lambda m: m.get("cmd_id") == "f08-comp")["payload"]["character"]
+            created_chars.append(comp["id"])
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": comp["id"], "set": {"hp.max": 24, "slots.1.total": 3}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"] and m["character"]["data"].get("hp", {}).get("max") == 24)
+            g.send_text(json.dumps({
+                "name": "character.list",
+                "payload": {"id": comp["id"], "path": "resources", "op": "add", "item": {"name": "Рывок", "max": 2, "rest": "short"}},
+            }))
+            comp_res = recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"] and len(m["character"]["data"].get("resources", [])) == 1)["character"]
+            res_id = comp_res["data"]["resources"][0]["id"]
+
+            # Place 5 tokens linked to Alice's companion:
+            # 1) legacy_tok: Alice-owned, hp=18, migrated state_json=NULL
+            # 2) init_tok: Alice-owned, already initialized (hp=20, temp_hp=5, resource=1)
+            # 3) shared_tok: owner_id=None, state_json=NULL
+            # 4) mismatch_tok: owner_id=bob, state_json=NULL
+            # 5) corrupt_tok: Alice-owned, corrupted state_json
+            legacy_tok = run(g, "f08-t-legacy", "token.add", {"x": 245, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            init_tok = run(g, "f08-t-init", "token.add", {"x": 315, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            shared_tok = run(g, "f08-t-shared", "token.add", {"x": 385, "y": 105, "character_id": comp["id"], "owner_id": None})["payload"]["token"]
+            mismatch_tok = run(g, "f08-t-mismatch", "token.add", {"x": 455, "y": 105, "character_id": comp["id"], "owner_id": bob["id"]})["payload"]["token"]
+            corrupt_tok = run(g, "f08-t-corrupt", "token.add", {"x": 525, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            created_tokens.extend([legacy_tok["id"], init_tok["id"], shared_tok["id"], mismatch_tok["id"], corrupt_tok["id"]])
+
+            # Initialize init_tok with real mutations (hp=20, temp_hp=5, resource=1)
+            run(a, "f08-init-dmg", "token.state", {"id": init_tok["id"], "op": "damage", "amount": 4})
+            run(a, "f08-init-tmp", "token.state", {"id": init_tok["id"], "op": "temp_hp", "amount": 5, "mode": "grant"})
+            run(a, "f08-init-res", "token.state", {"id": init_tok["id"], "op": "resource", "resource_id": res_id, "delta": -1})
+
+            # Simulate migrated legacy NULL state_json (preserving existing hp=18) and corrupted state_json
+            async def seed_legacy_rows():
+                async with SessionLocal() as db:
+                    await db.execute(sa_update(Token).where(Token.id == legacy_tok["id"]).values(hp=18, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == shared_tok["id"]).values(hp=19, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == mismatch_tok["id"]).values(hp=17, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == corrupt_tok["id"]).values(hp=21, state_json="{corrupted"))
+                    await db.commit()
+
+            client.portal.call(seed_legacy_rows)
+
+            # Verify REST projection (token_for) BEFORE first mutation
+            alice_tokens = {t["id"]: t for t in client.get(f"/api/scenes/{scene_id}", headers=alice["headers"]).json()["tokens"]}
+            bob_tokens = {t["id"]: t for t in client.get(f"/api/scenes/{scene_id}", headers=bob["headers"]).json()["tokens"]}
+
+            assert alice_tokens[legacy_tok["id"]]["hp"] == 18
+            assert alice_tokens[legacy_tok["id"]]["instance_state"] is None
+            assert alice_tokens[init_tok["id"]]["hp"] == 20
+            assert alice_tokens[init_tok["id"]]["instance_state"]["temp_hp"] == 5
+            assert alice_tokens[init_tok["id"]]["instance_state"]["resources"][res_id] == 1
+            assert alice_tokens[shared_tok["id"]]["hp"] is None and alice_tokens[shared_tok["id"]]["instance_state"] is None
+            assert alice_tokens[mismatch_tok["id"]]["hp"] is None and alice_tokens[mismatch_tok["id"]]["instance_state"] is None
+
+            for tid in (legacy_tok["id"], init_tok["id"], shared_tok["id"], mismatch_tok["id"], corrupt_tok["id"]):
+                assert bob_tokens[tid]["hp"] is None and bob_tokens[tid]["instance_state"] is None
+
+            # 1 & 2. Authorized player executes first combat mutation on legacy token (NULL state_json -> lazy init, hp 18 -> 13)
+            ev = run(a, "f08-legacy-dmg", "token.state", {"id": legacy_tok["id"], "op": "damage", "amount": 5})
+            assert ev["type"] == "event"
+            updated = ev["payload"]["token"]
+            assert updated["hp"] == 13
+            assert updated["instance_state"] == {"v": 1, "temp_hp": 0, "resources": {res_id: 2}, "slots": {"1": 3}}
+
+            # 3. Persisted state in SQLite matches & already-initialized sibling is untouched
+            async def read_persisted():
+                async with SessionLocal() as db:
+                    lt = await db.get(Token, legacy_tok["id"])
+                    it = await db.get(Token, init_tok["id"])
+                    return lt.hp, json.loads(lt.state_json), it.hp, json.loads(it.state_json)
+
+            l_hp, l_state, i_hp, i_state = client.portal.call(read_persisted)
+            assert l_hp == 13 and l_state == {"v": 1, "temp_hp": 0, "resources": {res_id: 2}, "slots": {"1": 3}}
+            assert i_hp == 20 and i_state["temp_hp"] == 5 and i_state["resources"][res_id] == 1
+
+            # 4, 5, 6. Negative ACL: unauthorized player (Bob), shared token (Alice), mismatched owners (Alice & Bob)
+            for ws, cid, tid in [
+                (b, "f08-bob-legacy", legacy_tok["id"]),
+                (b, "f08-bob-init", init_tok["id"]),
+                (b, "f08-bob-shared", shared_tok["id"]),
+                (b, "f08-bob-mismatch", mismatch_tok["id"]),
+                (a, "f08-alice-shared", shared_tok["id"]),
+                (a, "f08-alice-mismatch", mismatch_tok["id"]),
+            ]:
+                err = run(ws, cid, "token.state", {"id": tid, "op": "damage", "amount": 1})
+                assert err["type"] == "error", f"{cid} must be rejected"
+
+            # Corrupted state_json is NEVER treated as valid empty state
+            corrupt_err = run(a, "f08-alice-corrupt", "token.state", {"id": corrupt_tok["id"], "op": "damage", "amount": 1})
+            assert corrupt_err["type"] == "error" and "повреждённое состояние" in corrupt_err["message"]
+        finally:
+            for tid in created_tokens:
+                run(g, f"f08-rm-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in created_chars:
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)

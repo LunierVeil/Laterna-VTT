@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useUi, uiActions, selectSelected, selectMe, selectIsGm, selectAccounts, selectCharacters } from "../../../state/public";
-import type { SelectedToken } from "../../../entities/token/model/selection";
+import { canControlInstanceCombat, type SelectedToken } from "../../../entities/token/model/selection";
 import { uploadImage } from "../../../shared/api/upload";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { TokenAnchorPort } from "../../../entities/scene/model/scene-port";
@@ -96,16 +96,17 @@ export function TokenCard({
   );
 
   const isInstanceHealth = !!(character && presentation.healthDelta?.(character, selected, -1)?.target === "token_state");
-  // UI ACL consistency: never offer combat controls when B1 ACL withholds instance_state (e.g. mismatched owner/shared token).
+  // PB21-B2-F08: match B1 server ACL strictly without gating out legacy tokens with NULL state_json.
   const canControlHealth = Boolean(
     view?.health &&
       HealthControls &&
       (!isInstanceHealth ||
-        isGm ||
-        (selected.owner_id !== null &&
-          selected.owner_id === me?.id &&
-          character?.owner_id === me?.id &&
-          selected.instance_state != null)),
+        canControlInstanceCombat({
+          isGm,
+          meId: me?.id ?? null,
+          tokenOwnerId: selected.owner_id,
+          characterOwnerId: character?.owner_id,
+        })),
   );
 
   const dispatchHealth = (change: HealthChange | undefined) => {

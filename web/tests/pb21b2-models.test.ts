@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { computeHpBarLayout } from "../src/entities/token/model/hp-bar.ts";
+import { canControlInstanceCombat } from "../src/entities/token/model/selection.ts";
 import { formatSpeeds, parseSpeeds } from "../src/systems/dnd5e/model/speed.ts";
 import {
   attackRollFormula,
@@ -164,4 +165,27 @@ test("PB21-B2-F07: buildInstanceRichResources projects live token resources and 
     { id: "i-res2", name: "Дыхание", current: undefined, max: 1 },
     { id: "c-eq1", name: "Посох огня", qty: 2 },
   ]);
+});
+
+test("PB21-B2-F08: canControlInstanceCombat allows authorized legacy tokens without instance_state while blocking shared/foreign/mismatched tokens", () => {
+  // GM always authorized (including legacy NULL state_json, shared, foreign)
+  assert.equal(canControlInstanceCombat({ isGm: true, meId: "gm", tokenOwnerId: null, characterOwnerId: "gm" }), true);
+  assert.equal(canControlInstanceCombat({ isGm: true, meId: "gm", tokenOwnerId: "alice", characterOwnerId: "bob" }), true);
+
+  // Authorized player owning both token and mob template -> allowed (even when instance_state is null!)
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: "alice", characterOwnerId: "alice" }), true);
+  assert.equal(canControlInstanceCombat({ isGm: false, tokenOwnerId: "alice", characterOwnerId: "alice" }), true);
+
+  // Unauthorized player (different meId)
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "bob", tokenOwnerId: "alice", characterOwnerId: "alice" }), false);
+
+  // Shared token (tokenOwnerId=null) even when player owns the Character
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: null, characterOwnerId: "alice" }), false);
+
+  // Mismatched owners
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: "bob", characterOwnerId: "alice" }), false);
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "bob", tokenOwnerId: "bob", characterOwnerId: "alice" }), false);
+
+  // Unowned character
+  assert.equal(canControlInstanceCombat({ isGm: false, meId: "alice", tokenOwnerId: "alice", characterOwnerId: null }), false);
 });
