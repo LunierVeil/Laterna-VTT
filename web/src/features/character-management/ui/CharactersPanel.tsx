@@ -25,12 +25,34 @@ function PlayerSheets({ socket, stageRef, catalog, list }: HostProps & { list: C
 }
 
 function MobSheets({ socket, stageRef, catalog, list }: HostProps & { list: Character[] }) {
+  const accounts = useUi(selectAccounts);
   const placeHidden = useUi(selectPlaceHidden);
   const [resetKey, setResetKey] = useState(0);
   useEffect(() => onCampaignReset(() => setResetKey(n => n + 1)), []);
   const View = catalog.Mobs;
-  return <View list={list} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
-    onCreate={() => socket.send("character.create", { name: "Новый моб", system: "mob" })}
+  return <View list={list} accounts={accounts} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
+    onCreate={() => {
+      if (!socket.isOpen() || !socket.send("character.create", { name: "Новый моб", system: "mob" })) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+      }
+    }}
+    onCreateWith={({ name, role, owner_id }) => {
+      if (!socket.isOpen()) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+        return false;
+      }
+      const sent = socket.send("character.create", {
+        name,
+        system: "mob",
+        ...(role ? { role } : {}),
+        ...(owner_id ? { owner_id } : {}),
+      });
+      if (!sent) {
+        uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+        return false;
+      }
+      return true;
+    }}
     onFromSrd={template_id => socket.send("character.from_srd", {template_id})}
     loadBestiary={fetchBestiary}
     resetKey={resetKey}

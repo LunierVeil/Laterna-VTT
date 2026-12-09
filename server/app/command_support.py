@@ -175,12 +175,29 @@ def _mob_max_hp(character: Character) -> int | None:
     return None
 
 
-def _mob_portrait(character: Character) -> str | None:
-    # В листе - просто строка. На токен попадает только загруженная картинка.
-    try:
-        return _upload_url(_mob_data(character).get("portrait"), "портрет")
-    except CommandError:
+def projected_token_portrait(data: object) -> str | None:
+    """Единый источник истины для изображения, проецируемого на связанный токен.
+
+    Если задано валидное загруженное token_image, на токен идёт именно оно (а не
+    книжная иллюстрация portrait); иначе fallback на portrait. Используется и в
+    token_view, и в media_access ACL, чтобы права доступа точно совпадали с проекцией.
+    """
+    if not isinstance(data, dict):
         return None
+    for key in ("token_image", "portrait"):
+        try:
+            url = _upload_url(data.get(key), "портрет")
+        except CommandError:
+            url = None
+        if url:
+            return url
+    return None
+
+
+def _mob_portrait(character: Character) -> str | None:
+    # В листе - просто строка. На токен попадает только загруженная картинка:
+    # если задано отдельное token_image, используем его, иначе fallback на portrait.
+    return projected_token_portrait(_mob_data(character))
 
 
 async def _mob_instance_name(db: AsyncSession, scene_id: str, character: Character) -> str:

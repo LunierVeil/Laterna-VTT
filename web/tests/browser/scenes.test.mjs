@@ -99,7 +99,7 @@ test('Fog images: repeated reveal restores sprite pixels without rebuilding stag
  for(let cycle=0;cycle<4;cycle++){
   const start=observer.received.length;await command('fog.cover',region);
   await until(()=>observer.received.slice(start).some(m=>m.name==='fog.updated'&&tokens.every(t=>m.payload.remove_tokens.includes(t.id))),'cover delivered');
-  for(const t of tokens)assert.equal(await stageToken(observer,t.id),null);
+  for(const t of tokens)await until(async()=>(await stageToken(observer,t.id))===null,'covered token removed from stage');
   assert.deepEqual(await image(observer,owned.id),before.get(owned.id));
   const covered=observer.received.slice(start).find(m=>m.name==='fog.updated');assert.equal(covered.payload.add_tokens.length,0);
   for(const url of [portrait,custom,secretURL])assert.equal(JSON.stringify(covered).includes(url),false);

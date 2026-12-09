@@ -5,6 +5,7 @@
 export interface CharacterStats {
   hp?: number;
   max?: number;
+  tempHp?: number;
   badge?: string;
   /** Скорость в футах - подпись при перетаскивании: "25 / 30 фт". */
   speed?: number;

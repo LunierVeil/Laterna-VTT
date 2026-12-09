@@ -16,6 +16,8 @@
   --on-accent: #1a1408;
   --ok: #6cc070;
   --danger: #c75c5c;
+  --temp-hp: #5b8fd6;
+  --temp-hp-bg: rgba(91, 143, 214, 0.2);
   --sans: "IBM Plex Sans", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --serif: "Cormorant Garamond", Georgia, serif;

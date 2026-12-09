@@ -44,7 +44,7 @@ from .models import (
 )
 from .roles import Actor
 from .bestiary.campaign_npc import mob_from_srd
-from .token_state import MAX_RESOURCE_VALUE, MAX_TOKEN_RESOURCES, VALID_RESOURCE_RESTS
+from .token_state import MAX_RESOURCE_VALUE, MAX_SLOT_VALUE, MAX_TOKEN_RESOURCES, VALID_RESOURCE_RESTS
 
 # Compatibility imports and the command registries remain at this entry point.
 from .command_support import (
@@ -343,6 +343,9 @@ def _editable_character_path(path: object) -> None:
         raise CommandError('исходник SRD неизменяем; редактируйте поля листа')
 
 
+_SLOT_LEVELS = frozenset(str(level) for level in range(1, 10))
+
+
 def _check_mob_path(character: Character, path: object, *, allow_root_list: bool = False) -> None:
     _editable_character_path(path)
     if character.system != MOB:
@@ -353,6 +356,36 @@ def _check_mob_path(character: Character, path: object, *, allow_root_list: bool
             raise CommandError("ресурсы шаблона хранятся списком; используйте character.list или массив resources")
     if parts[0] == "abilities" and len(parts) >= 3 and parts[1] in _ABILITY_KEYS and parts[2] == "modifier":
         raise CommandError("модификатор характеристики вычисляется из score")
+    if parts[0] == "slots" and len(parts) >= 3 and parts[2] == "left":
+        raise CommandError("остаток ячеек экземпляра хранится в token.state, а не в slots.<level>.left шаблона")
+
+
+def _validate_mob_slot_total(value: object) -> None:
+    if value is None:
+        return
+    if not _is_plain_int(value) or not 0 <= value <= MAX_SLOT_VALUE:
+        raise CommandError(f"максимум ячеек круга должен быть целым от 0 до {MAX_SLOT_VALUE}")
+
+
+def _validate_mob_slot_entry(entry: object) -> None:
+    if entry is None:
+        return
+    if not isinstance(entry, dict):
+        raise CommandError("описание ячеек круга должно быть объектом с полем total")
+    if "left" in entry:
+        raise CommandError("остаток ячеек экземпляра хранится в token.state, а не в slots.<level>.left шаблона")
+    if "total" in entry:
+        _validate_mob_slot_total(entry["total"])
+
+
+def _strip_mob_legacy_slot_left(data: dict) -> None:
+    slots = data.get("slots")
+    if not isinstance(slots, dict):
+        return
+    for lvl in _SLOT_LEVELS:
+        entry = slots.get(lvl)
+        if isinstance(entry, dict) and "left" in entry:
+            entry.pop("left", None)
 
 
 def _validate_mob_ability_score(value: object) -> None:
@@ -442,12 +475,14 @@ def _validate_mob_resources_list(new_resources: object, old_resources: object) -
         raise CommandError("нельзя изменять или удалять стабильный id ресурса через character.update")
 
 
-def _validate_mob_set_changes(old_data: dict, changes: dict) -> bool:
+def _validate_mob_set_changes(old_data: dict, changes: dict) -> tuple[bool, bool]:
     """Validate mob-specific canonical constraints before applying character.update.set.
 
-    Returns True if any abilities path was touched (so stale legacy modifiers are stripped).
+    Returns (touched_abilities, touched_slots) so stale legacy modifiers or
+    legacy sheet-level slots.N.left fields are stripped when those sections are edited.
     """
     touched_abilities = False
+    touched_slots = False
     for path, value in changes.items():
         parts = str(path).split(".")
         if parts[0] == "resources":
@@ -471,7 +506,33 @@ def _validate_mob_set_changes(old_data: dict, changes: dict) -> bool:
                     if len(parts) > 3:
                         raise CommandError("значение характеристики score должно быть целым от 0 до 99")
                     _validate_mob_ability_score(value)
-    return touched_abilities
+        elif parts[0] == "slots":
+            touched_slots = True
+            if len(parts) == 1:
+                if value is not None:
+                    if not isinstance(value, dict):
+                        raise CommandError("slots должен быть объектом с кругами 1..9")
+                    for lvl, entry in value.items():
+                        if lvl not in _SLOT_LEVELS:
+                            raise CommandError("круг ячеек должен быть от 1 до 9")
+                        _validate_mob_slot_entry(entry)
+            elif len(parts) == 2:
+                if parts[1] not in _SLOT_LEVELS:
+                    raise CommandError("круг ячеек должен быть от 1 до 9")
+                _validate_mob_slot_entry(value)
+            elif len(parts) >= 3:
+                if parts[1] not in _SLOT_LEVELS:
+                    raise CommandError("круг ячеек должен быть от 1 до 9")
+                if parts[2] == "left":
+                    raise CommandError("остаток ячеек экземпляра хранится в token.state, а не в slots.<level>.left шаблона")
+                if parts[2] == "total":
+                    if len(parts) > 3:
+                        raise CommandError(f"максимум ячеек круга должен быть целым от 0 до {MAX_SLOT_VALUE}")
+                    _validate_mob_slot_total(value)
+        elif parts[0] == "role":
+            if len(parts) != 1 or (value is not None and (not isinstance(value, str) or value not in _MOB_ROLES)):
+                raise CommandError("недопустимая роль существа")
+    return touched_abilities, touched_slots
 
 
 async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
@@ -495,6 +556,9 @@ async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor,
     return 'character.created', {'character': character.to_dict()}
 
 
+_MOB_ROLES = {"", "monster", "npc", "companion"}
+
+
 async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     # Свой лист заводит любой. Чужим (NPC для игрока) владельца ставит ГМ.
     owner_id = actor.id
@@ -503,14 +567,21 @@ async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, p
     system = str(payload.get("system") or "dnd5e")
     if system not in SYSTEMS:
         raise CommandError("нет такой системы листа")
+    initial_data: dict[str, object] = {}
     if system == MOB:
         _require_gm(actor, "мобов заводит ГМ")
+        if "role" in payload and payload["role"] is not None:
+            raw_role = payload["role"]
+            if not isinstance(raw_role, str) or raw_role not in _MOB_ROLES:
+                raise CommandError("недопустимая роль существа")
+            if raw_role in ("npc", "companion"):
+                initial_data["role"] = raw_role
     character = Character(
         campaign_id=campaign.id,
         owner_id=owner_id,
         name=_character_name(payload.get("name")),
         system=system,
-        data_json="{}",
+        data_json=sheet_data.dump(initial_data) if initial_data else "{}",
     )
     db.add(character)
     await db.flush()
@@ -534,12 +605,15 @@ async def character_update(db: AsyncSession, campaign: Campaign, actor: Actor, p
     if "set" in payload:
         old_data = json.loads(character.data_json or "{}")
         touched_abilities = False
+        touched_slots = False
         if character.system == MOB and isinstance(changes, dict):
-            touched_abilities = _validate_mob_set_changes(old_data, changes)
+            touched_abilities, touched_slots = _validate_mob_set_changes(old_data, changes)
         try:
             data = sheet_data.apply_set(old_data, payload["set"])
             if character.system == MOB and touched_abilities:
                 _strip_mob_derived_modifiers(data)
+            if character.system == MOB and touched_slots:
+                _strip_mob_legacy_slot_left(data)
             character.data_json = sheet_data.dump(data)
         except sheet_data.SheetError as exc:
             raise CommandError(str(exc))
@@ -559,6 +633,8 @@ async def character_list(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     _check_mob_path(character, path, allow_root_list=True)
     if character.system == MOB and str(path).split(".")[0] == "abilities":
         raise CommandError("abilities моба является объектом, а не списком")
+    if character.system == MOB and str(path).split(".")[0] == "slots":
+        raise CommandError("slots моба является объектом, а не списком")
     if character.system == MOB and str(path) == "resources":
         op = payload.get("op")
         if op == "add":
@@ -599,6 +675,8 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
     _check_mob_path(character, path, allow_root_list=False)
     if character.system == MOB and payload.get("max_path") is not None:
         _check_mob_path(character, payload.get("max_path"), allow_root_list=False)
+    if character.system == MOB and str(path).split(".")[0] == "slots":
+        raise CommandError("расход ячеек моба выполняется через token.state")
     if character.system == MOB and str(path).split(".")[0] == "abilities":
         parts = str(path).split(".")
         if len(parts) != 3 or parts[1] not in _ABILITY_KEYS or parts[2] != "score":
@@ -627,6 +705,8 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     """Копия листа - «гоблин, но с луком». Владелец тот же; исходник LSS
     не копируем, а архив srd_import сохраняем с новым UUID снимка."""
     source = await _own_character(db, campaign, actor, payload.get("id"))
+    if source.system == MOB:
+        _require_gm(actor, "копировать шаблоны существ может только ГМ")
     # Имя - первый свободный номер: копия "Гоблина" - "Гоблин 2", копия
     # "Гоблина 2" - "Гоблин 3", а не "Гоблин 2 2".
     names = set(
@@ -638,6 +718,7 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
         raise CommandError("повреждённые данные листа")
     if source.system == MOB:
         _strip_mob_derived_modifiers(data)
+        _strip_mob_legacy_slot_left(data)
     srd_import = data.get("srd_import")
     if srd_import is not None:
         if not isinstance(srd_import, dict) or not isinstance(srd_import.get("snapshot"), dict):

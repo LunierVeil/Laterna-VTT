@@ -166,6 +166,11 @@ export class SceneSocket {
     this.ws?.close();
   }
 
+  /** Whether the underlying WebSocket is currently open and able to send commands. */
+  isOpen(): boolean {
+    return !this.closedByUs && this.boundEpoch === campaignEpoch() && this.ws?.readyState === WebSocket.OPEN;
+  }
+
   /**
    * Отправить команду. optimistic.apply выполняется сразу,
    * optimistic.revert - если сервер ответил ошибкой или связь порвалась.

@@ -19,9 +19,11 @@ export function characterStatsFor(c: Character, schema: SheetSchema | undefined)
   const badge = at(c.data, view.badge.key);
   // Скорость в листе - текст ("30", "30 фт"): берём число в начале.
   const speedRaw = view.speed ? String(at(c.data, view.speed) ?? "").match(/^\s*(\d+)/)?.[1] : undefined;
+  const tempRaw = schema?.summary.hp?.temp ? num(schema.summary.hp.temp) : undefined;
   return {
     hp: num(view.bar.current),
     max: num(view.bar.max),
+    ...(tempRaw !== undefined && tempRaw > 0 ? { tempHp: tempRaw } : {}),
     badge: badge == null || badge === "" ? undefined : String(badge),
     speed: speedRaw ? Number(speedRaw) : undefined,
   };

@@ -172,11 +172,21 @@ function SpellRow({
   path,
   slotsPath,
   resources,
+  mobTemplate,
+  instanceReadOnly,
+  canMutateSlots = true,
+  slotRemaining,
+  onSlotDelta,
 }: {
   spell: Spell;
   path: string;
   slotsPath: string;
   resources: ResourceInfo[];
+  mobTemplate?: boolean;
+  instanceReadOnly?: boolean;
+  canMutateSlots?: boolean;
+  slotRemaining?: number;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const ops = useSheetOps();
   const [open, setOpen] = useState(false);
@@ -185,7 +195,7 @@ function SpellRow({
   const level = spell.level ?? 0;
   const update = (changes: object) => ops.list(path, "update", { item_id: spell.id, changes });
 
-  if (editing) {
+  if (editing && !instanceReadOnly) {
     return (
       <li className="spell-row spell-row-editing">
         <SpellForm
@@ -193,8 +203,7 @@ function SpellRow({
           level={level}
           onCancel={() => setEditing(false)}
           onSave={(fields) => {
-            update(fields);
-            setEditing(false);
+            if (update(fields) !== false) setEditing(false);
           }}
         />
       </li>
@@ -218,6 +227,13 @@ function SpellRow({
         {level > 0 && spell.always_prepared ? (
           // Всегда подготовлено - снять нельзя, снимается флагом в правке.
           <span className="spell-prep spell-prep-on spell-prep-always" role="img" aria-label="всегда подготовлено" title="всегда подготовлено" />
+        ) : level > 0 && instanceReadOnly ? (
+          <span
+            className={spell.prepared ? "spell-prep spell-prep-on" : "spell-prep"}
+            role="img"
+            aria-label={spell.prepared ? "подготовлено" : "не подготовлено"}
+            title={spell.prepared ? "подготовлено (меняется в редакторе шаблона)" : "не подготовлено (меняется в редакторе шаблона)"}
+          />
         ) : level > 0 ? (
           <button
             className={spell.prepared ? "spell-prep spell-prep-on" : "spell-prep"}
@@ -263,11 +279,16 @@ function SpellRow({
           </dl>
           {docHasContent(spell.doc) && <RichText doc={spell.doc} resources={resources} />}
           <div className="spell-actions">
-            {level > 0 && (
+            {level > 0 && (!mobTemplate || (onSlotDelta && canMutateSlots)) && (
               <button
                 className="tool"
                 title="списать одну ячейку этого круга"
-                onClick={() => ops.counter(`${slotsPath}.${level}.left`, -1, `${slotsPath}.${level}.total`)}
+                disabled={onSlotDelta ? (slotRemaining !== undefined && slotRemaining <= 0) : false}
+                onClick={() =>
+                  onSlotDelta
+                    ? onSlotDelta(level, -1)
+                    : ops.counter(`${slotsPath}.${level}.left`, -1, `${slotsPath}.${level}.total`)
+                }
               >
                 Потратить ячейку
               </button>
@@ -277,17 +298,21 @@ function SpellRow({
                 Бросок {spell.roll}
               </button>
             )}
-            <span className="spell-actions-gap" />
-            <button className="tool" onClick={() => setEditing(true)}>
-              Правка
-            </button>
-            <button className="tool tool-danger" onClick={() => setConfirm(true)}>
-              Удалить
-            </button>
+            {!instanceReadOnly && (
+              <>
+                <span className="spell-actions-gap" />
+                <button className="tool" onClick={() => setEditing(true)}>
+                  Правка
+                </button>
+                <button className="tool tool-danger" onClick={() => setConfirm(true)}>
+                  Удалить
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
-      {confirm && (
+      {!instanceReadOnly && confirm && (
         <ConfirmDialog
           title={`Удалить «${spell.name ?? "заклинание"}»?`}
           text={<p>Это нельзя отменить.</p>}
@@ -349,20 +374,38 @@ function Circle({
   block,
   set,
   resources,
+  mobTemplate,
+  instanceReadOnly,
+  canMutateSlots = true,
+  instanceSlots,
+  onSlotDelta,
 }: {
   level: number;
   spells: Spell[];
   data: unknown;
   block: Extract<Block, { kind: "spellbook" }>;
-  set: (path: string, value: unknown) => void;
+  set: (path: string, value: unknown) => boolean | void;
   resources: ResourceInfo[];
+  mobTemplate?: boolean;
+  instanceReadOnly?: boolean;
+  canMutateSlots?: boolean;
+  instanceSlots?: Record<string, number>;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const ops = useSheetOps();
   const [locked, setLocked] = useState(true);
   const [adding, setAdding] = useState(false);
   const total = num(get(data, `${block.slots}.${level}.total`));
-  // "Осталось" пусто - все ячейки на месте (так же считает сервер при трате).
-  const left = num(get(data, `${block.slots}.${level}.left`)) ?? total;
+  const safeTotal = total ?? 0;
+  // У PC "Осталось" хранится в slots.N.left; у mob остаток живёт только в Token.state_json.slots.
+  // PB21-B2-F08b: при отсутствии инициализированного instanceSlots (legacy NULL / повреждённый JSON)
+  // не подставляем safeTotal как достоверный остаток.
+  const left = mobTemplate
+    ? (canMutateSlots && instanceSlots != null
+        ? (typeof instanceSlots[String(level)] === "number" ? instanceSlots[String(level)] : safeTotal)
+        : undefined)
+    : (num(get(data, `${block.slots}.${level}.left`)) ?? total);
+  const hasMobSlot = safeTotal > 0 || (typeof left === "number" && left > 0);
 
   return (
     <section className="spell-circle" aria-label={level === 0 ? "Заговоры" : `${level} круг`}>
@@ -370,6 +413,37 @@ function Circle({
         <span className="circle-num">{level}</span>
         {level === 0 ? (
           <span className="circle-title">Заговоры</span>
+        ) : instanceReadOnly ? (
+          <>
+            <span className="circle-title">{level} круг</span>
+            {hasMobSlot && (
+              canMutateSlots && onSlotDelta ? (
+                <span className="slot-instance-controls" aria-label={`Ячейки ${level} круга экземпляра`}>
+                  <button
+                    className="tool"
+                    aria-label={`Потратить ячейку ${level} круга`}
+                    disabled={left !== undefined ? left <= 0 : safeTotal <= 0}
+                    onClick={() => onSlotDelta(level, -1)}
+                  >
+                    −
+                  </button>
+                  <span className="slot-instance-count">
+                    {left !== undefined ? left : "—"}/{safeTotal}
+                  </span>
+                  <button
+                    className="tool"
+                    aria-label={`Восстановить ячейку ${level} круга`}
+                    disabled={left === undefined || left >= safeTotal}
+                    onClick={() => onSlotDelta(level, 1)}
+                  >
+                    +
+                  </button>
+                </span>
+              ) : (
+                <span className="slot-instance-count muted">—/{safeTotal}</span>
+              )
+            )}
+          </>
         ) : (
           <>
             <SlotInput
@@ -378,12 +452,36 @@ function Circle({
               locked={locked}
               onCommit={(v) => set(`${block.slots}.${level}.total`, v)}
             />
-            <SlotInput
-              label="Осталось"
-              value={left}
-              locked={locked}
-              onCommit={(v) => set(`${block.slots}.${level}.left`, v)}
-            />
+            {!mobTemplate ? (
+              <SlotInput
+                label="Осталось"
+                value={left}
+                locked={locked}
+                onCommit={(v) => set(`${block.slots}.${level}.left`, v)}
+              />
+            ) : onSlotDelta && hasMobSlot && canMutateSlots ? (
+              <span className="slot-instance-controls" aria-label={`Ячейки ${level} круга экземпляра`}>
+                <button
+                  className="tool"
+                  aria-label={`Потратить ячейку ${level} круга`}
+                  disabled={(left ?? 0) <= 0}
+                  onClick={() => onSlotDelta(level, -1)}
+                >
+                  −
+                </button>
+                <span className="slot-instance-count">
+                  {left ?? safeTotal}/{safeTotal}
+                </span>
+                <button
+                  className="tool"
+                  aria-label={`Восстановить ячейку ${level} круга`}
+                  disabled={(left ?? 0) >= safeTotal}
+                  onClick={() => onSlotDelta(level, 1)}
+                >
+                  +
+                </button>
+              </span>
+            ) : null}
             <button
               className={locked ? "icon-btn circle-lock" : "icon-btn circle-lock circle-lock-open"}
               aria-pressed={!locked}
@@ -398,27 +496,39 @@ function Circle({
       </header>
       <ul className="spell-list">
         {spells.map((s) => (
-          <SpellRow key={s.id} spell={s} path={block.path} slotsPath={block.slots} resources={resources} />
+          <SpellRow
+            key={s.id}
+            spell={s}
+            path={block.path}
+            slotsPath={block.slots}
+            resources={resources}
+            mobTemplate={mobTemplate}
+            instanceReadOnly={instanceReadOnly}
+            canMutateSlots={canMutateSlots}
+            slotRemaining={left}
+            onSlotDelta={onSlotDelta}
+          />
         ))}
       </ul>
-      {adding ? (
-        <SpellForm
-          level={level}
-          onCancel={() => setAdding(false)}
-          onSave={(fields) => {
-            ops.list(block.path, "add", { item: fields });
-            setAdding(false);
-          }}
-        />
-      ) : (
-        <button
-          className="circle-add"
-          aria-label={level === 0 ? "добавить заговор" : `добавить заклинание ${level} круга`}
-          title={level === 0 ? "добавить заговор" : `добавить заклинание ${level} круга`}
-          onClick={() => setAdding(true)}
-        >
-          +
-        </button>
+      {!instanceReadOnly && (
+        adding ? (
+          <SpellForm
+            level={level}
+            onCancel={() => setAdding(false)}
+            onSave={(fields) => {
+              if (ops.list(block.path, "add", { item: fields }) !== false) setAdding(false);
+            }}
+          />
+        ) : (
+          <button
+            className="circle-add"
+            aria-label={level === 0 ? "добавить заговор" : `добавить заклинание ${level} круга`}
+            title={level === 0 ? "добавить заговор" : `добавить заклинание ${level} круга`}
+            onClick={() => setAdding(true)}
+          >
+            +
+          </button>
+        )
       )}
     </section>
   );
@@ -428,10 +538,22 @@ export function SpellBook({
   block,
   data,
   set,
+  mobTemplate,
+  instanceReadOnly,
+  canMutateSlots = true,
+  resourcesOverride,
+  instanceSlots,
+  onSlotDelta,
 }: {
   block: Extract<Block, { kind: "spellbook" }>;
   data: unknown;
-  set: (path: string, value: unknown) => void;
+  set: (path: string, value: unknown) => boolean | void;
+  mobTemplate?: boolean;
+  instanceReadOnly?: boolean;
+  canMutateSlots?: boolean;
+  resourcesOverride?: ResourceInfo[];
+  instanceSlots?: Record<string, number>;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const [onlyPrepared, setOnlyPrepared] = useState(false);
   const raw = get(data, block.path);
@@ -439,9 +561,18 @@ export function SpellBook({
     (s): s is Spell => !!s && typeof s === "object" && typeof (s as Spell).id === "string",
   );
   const res = get(data, block.resourcesPath);
-  const resources: ResourceInfo[] = Array.isArray(res) ? res : [];
+  const resources: ResourceInfo[] = resourcesOverride ?? (Array.isArray(res) ? res : []);
   // Заговоры готовить не нужно, "всегда подготовлено" - уже - фильтр их не прячет.
   const visible = onlyPrepared ? all.filter((s) => (s.level ?? 0) === 0 || s.prepared || s.always_prepared) : all;
+  const shownLevels = instanceReadOnly
+    ? LEVELS.filter((level) => {
+        if (visible.some((s) => Math.max(0, Math.min(9, Math.trunc(s.level ?? 0))) === level)) return true;
+        if (level === 0) return false;
+        const t = num(get(data, `${block.slots}.${level}.total`)) ?? 0;
+        const rem = canMutateSlots && instanceSlots && typeof instanceSlots[String(level)] === "number" ? instanceSlots[String(level)] : 0;
+        return t > 0 || rem > 0;
+      })
+    : LEVELS;
 
   return (
     <section className="sheet-block sheet-block-wide spellbook">
@@ -453,7 +584,7 @@ export function SpellBook({
         </label>
       </div>
       <div className="spell-grid">
-        {LEVELS.map((level) => (
+        {shownLevels.map((level) => (
           <Circle
             key={level}
             level={level}
@@ -462,6 +593,11 @@ export function SpellBook({
             block={block}
             set={set}
             resources={resources}
+            mobTemplate={mobTemplate}
+            instanceReadOnly={instanceReadOnly}
+            canMutateSlots={canMutateSlots}
+            instanceSlots={instanceSlots}
+            onSlotDelta={onSlotDelta}
           />
         ))}
       </div>

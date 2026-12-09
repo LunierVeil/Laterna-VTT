@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useUi, uiActions, selectSelected, selectMe, selectIsGm, selectAccounts, selectCharacters } from "../../../state/public";
-import type { SelectedToken } from "../../../entities/token/model/selection";
+import { canControlInstanceCombat, type SelectedToken } from "../../../entities/token/model/selection";
 import { uploadImage } from "../../../shared/api/upload";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { TokenAnchorPort } from "../../../entities/scene/model/scene-port";
@@ -95,14 +95,36 @@ export function TokenCard({
     </div>
   );
 
+  const isInstanceHealth = !!(character && presentation.healthDelta?.(character, selected, -1)?.target === "token_state");
+  // PB21-B2-F08: match B1 server ACL strictly without gating out legacy tokens with NULL state_json.
+  const canControlHealth = Boolean(
+    view?.health &&
+      HealthControls &&
+      (!isInstanceHealth ||
+        canControlInstanceCombat({
+          isGm,
+          meId: me?.id ?? null,
+          tokenOwnerId: selected.owner_id,
+          characterOwnerId: character?.owner_id,
+        })),
+  );
+
   const dispatchHealth = (change: HealthChange | undefined) => {
-    if (!character) return;
-    if (change?.target === "token_state") {
-      socket.send("token.state", { id: selected.id, op: change.op, amount: change.amount });
-    } else if (change?.target === "token") {
-      socket.send("token.update", { id: selected.id, hp: change.hp });
-    } else if (change?.target === "character") {
-      socket.send("character.update", { id: character.id, set: change.set });
+    if (!character || !change) return;
+    if (!socket.isOpen()) {
+      uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
+      return;
+    }
+    let sent = "";
+    if (change.target === "token_state") {
+      sent = socket.send("token.state", { id: selected.id, op: change.op, amount: change.amount });
+    } else if (change.target === "token") {
+      sent = socket.send("token.update", { id: selected.id, hp: change.hp });
+    } else if (change.target === "character") {
+      sent = socket.send("character.update", { id: character.id, set: change.set });
+    }
+    if (!sent) {
+      uiActions.flashError("Нет связи с сервером — дождитесь переподключения");
     }
   };
 
@@ -119,10 +141,16 @@ export function TokenCard({
         <>
           <div className="card-stats">
             {tile("Хиты", hp !== undefined ? `${hp}${stats.max ? `/${stats.max}` : ""}` : undefined)}
+            {view?.health?.temp !== undefined && view.health.temp > 0 && (
+              <div className="card-stat card-stat-temp" title="Временные хиты">
+                <span className="card-stat-label">Врем.</span>
+                <span className="card-stat-value">+{view.health.temp}</span>
+              </div>
+            )}
             {tile(view!.badgeLabel, stats.badge)}
             {tile("Скор.", stats.speed)}
           </div>
-          {view?.health && HealthControls && (
+          {canControlHealth && view?.health && HealthControls && (
             <HealthControls
               current={view.health.current}
               max={view.health.max}

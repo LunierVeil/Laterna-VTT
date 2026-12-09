@@ -7,7 +7,7 @@ export interface TokenInspectorView {
   stats: CharacterStats;
   subtitle: string;
   badgeLabel: string;
-  health?: {current?: number; max?: number};
+  health?: {current?: number; max?: number; temp?: number};
 }
 export type HealthChange =
   | {target: "character"; set: Record<string, unknown>}

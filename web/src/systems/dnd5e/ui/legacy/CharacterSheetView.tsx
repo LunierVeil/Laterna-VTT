@@ -1014,7 +1014,21 @@ function AbilityChecks({ block, checks, data, editing, set, roll }: {
 const TAB_KEY = "lanterna.sheetTab";
 
 /** Лист персонажа поверх сцены. Сам ничего не хранит: правки - командами. */
-export function CharacterSheetView({ character, isGm, owner, actions, schema, headerExtra }: CharacterSheetProps & { schema?: SheetSchema; headerExtra?: React.ReactNode }) {
+export function CharacterSheetView({
+  character,
+  isGm,
+  owner,
+  actions,
+  schema,
+  headerExtra,
+  topSlot,
+  tabExtras,
+}: CharacterSheetProps & {
+  schema?: SheetSchema;
+  headerExtra?: React.ReactNode;
+  topSlot?: React.ReactNode;
+  tabExtras?: Record<string, React.ReactNode>;
+}) {
   const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState(() => localStorage.getItem(TAB_KEY) || "main");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1072,7 +1086,8 @@ export function CharacterSheetView({ character, isGm, owner, actions, schema, he
           who: character.name,
         }),
   }));
-  const nothingToShow = !editing && views?.every((v) => v.view === null);
+  const currentExtra = current ? tabExtras?.[current.id] : undefined;
+  const nothingToShow = !editing && !currentExtra && views?.every((v) => v.view === null);
 
   return (
     <SheetOpsContext.Provider value={ops}>
@@ -1133,6 +1148,8 @@ export function CharacterSheetView({ character, isGm, owner, actions, schema, he
           </div>
         )}
 
+        {topSlot}
+
         {schema ? (
           <>
             <input
@@ -1178,6 +1195,7 @@ export function CharacterSheetView({ character, isGm, owner, actions, schema, he
                             </div>
                           ),
                       )}
+                  {currentExtra}
                   {nothingToShow && <p className="muted sheet-empty">Здесь пока пусто. «Редактировать» - заполнить.</p>}
                 </div>
               </>

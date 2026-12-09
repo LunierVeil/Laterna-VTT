@@ -71,6 +71,7 @@ export function SceneView({
                   image_url: t.image_url,
                   layer: t.layer,
                   hp: t.hp,
+                  instance_state: t.instance_state,
                 }
               : null,
           ),

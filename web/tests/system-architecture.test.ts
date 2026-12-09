@@ -75,12 +75,12 @@ test("universal consumers cannot resolve app registries or inspect legacy sheet 
   assert.deepEqual(edges.filter(e=>e.names.includes("SHEETS")).map(e=>e.from),[]);
   assert.equal(existsSync(path.join(root,"sheets/HpControls.tsx")),false);
 });
-test("renderer CharacterStats keeps one canonical optional hp/max/badge/speed contract", () => {
+test("renderer CharacterStats keeps one canonical optional hp/max/tempHp/badge/speed contract", () => {
   const definitions: {name:string;node:ts.InterfaceDeclaration}[]=[];
   for (const {name,ast} of sources) for (const n of ast.statements) if (ts.isInterfaceDeclaration(n)&&n.name.text==="CharacterStats") definitions.push({name,node:n});
   assert.equal(definitions.length,1); assert.equal(definitions[0].name,"entities/token/model/presentation.ts");
   assert.deepEqual(definitions[0].node.members.map(m=>({key:m.name?.getText(),optional:ts.isPropertySignature(m)&&!!m.questionToken,type:ts.isPropertySignature(m)?m.type?.getText():null})),[
-    {key:"hp",optional:true,type:"number"},{key:"max",optional:true,type:"number"},{key:"badge",optional:true,type:"string"},{key:"speed",optional:true,type:"number"},
+    {key:"hp",optional:true,type:"number"},{key:"max",optional:true,type:"number"},{key:"tempHp",optional:true,type:"number"},{key:"badge",optional:true,type:"string"},{key:"speed",optional:true,type:"number"},
   ]);
 });
 

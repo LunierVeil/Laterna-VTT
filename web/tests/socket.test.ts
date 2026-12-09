@@ -173,6 +173,19 @@ test("send on connecting or closed transport returns an id without optimistic ap
   h.peers[0].close();assert.equal(reverted,0);
 });
 
+test("PB21-B2-F04: SceneSocket.isOpen accurately reflects live WebSocket open state",t=>{
+  const h=transport(t),s=h.create();
+  assert.equal(s.isOpen(),true);
+  h.peers[0].readyState=0;
+  assert.equal(s.isOpen(),false);
+  h.peers[0].readyState=3;
+  assert.equal(s.isOpen(),false);
+  h.peers[0].readyState=1;
+  assert.equal(s.isOpen(),true);
+  s.close();
+  assert.equal(s.isOpen(),false);
+});
+
 test("explicit close of an open connection never reconnects or delivers late messages",t=>{
   const h=transport(t),s=h.create(),messages:any[]=[];s.on(m=>messages.push(m));
   s.close();assert.equal(h.peers[0].closed,true);

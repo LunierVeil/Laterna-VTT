@@ -26,9 +26,11 @@ export interface PlayerCatalogProps {
 }
 export interface MobCatalogProps {
   list: Character[];
+  accounts?: UserInfo[];
   placeHidden: boolean;
   renderRow: RenderCatalogRow;
   onCreate: () => void;
+  onCreateWith?: (opts: { name: string; role?: "monster" | "npc" | "companion"; owner_id?: string }) => boolean | void;
   onFromSrd: (templateId: string) => void;
   loadBestiary: (signal: AbortSignal) => Promise<unknown>;
   resetKey: number;

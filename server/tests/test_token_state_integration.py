@@ -683,3 +683,638 @@ def test_pb21_b1_f01_resource_identity_reuse_and_legacy_normalization(tmp_path):
             await engine.dispose()
 
     asyncio.run(check())
+
+
+def test_pb21_b2_mob_spellbook_slots_contract_and_token_image(tmp_path, monkeypatch):
+    """PB-21B2 Section 7 & 4: mob templates store only slots.<1..9>.total (never slots.N.left),
+    character.counter is rejected on mob slots, legacy slots.N.left is handled non-destructively,
+    PC SpellBook stays untouched, and token_image overrides portrait for placed tokens."""
+    from app import command_support
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / ("a" * 32 + ".png")).write_bytes(b"png-a")
+    (uploads / ("b" * 32 + ".png")).write_bytes(b"png-b")
+    monkeypatch.setattr(command_support, "UPLOAD_DIR", uploads)
+    db_file = tmp_path / "b2_slots_contract.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c1 = Campaign(id="c1", name="C1", active_scene_id="s1")
+                s1 = Scene(id="s1", campaign_id="c1", name="S1")
+                gm1 = User(id="gm1", campaign_id="c1", name="GM1", password_hash="x", is_gm=True)
+                db.add_all([c1, s1, gm1])
+                await db.flush()
+                actor = Actor("gm1", "GM1", True, campaign_id="c1")
+
+                _, created = await handlers.character_create(db, c1, actor, {"name": "Лич", "system": "mob"})
+                mob_id = created["character"]["id"]
+
+                # Direct writes to slots.N.left and invalid slot bounds are REJECTED on mob
+                for bad_slots in (
+                    {"slots.1.left": 2},
+                    {"slots.1": {"total": 4, "left": 2}},
+                    {"slots": {"1": {"total": 4, "left": 2}}},
+                    {"slots.0.total": 2},
+                    {"slots.10.total": 2},
+                    {"slots.1.total": -1},
+                    {"slots.1.total": 100},
+                    {"slots.1.total": True},
+                    {"slots": "bad"},
+                ):
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, actor, {"id": mob_id, "set": bad_slots})
+
+                # character.counter and character.list on mob slots are REJECTED
+                with pytest.raises(CommandError):
+                    await handlers.character_counter(db, c1, actor, {
+                        "id": mob_id, "path": "slots.1.left", "delta": -1, "max_path": "slots.1.total",
+                    })
+                with pytest.raises(CommandError):
+                    await handlers.character_counter(db, c1, actor, {
+                        "id": mob_id, "path": "slots.1.total", "delta": 1,
+                    })
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor, {
+                        "id": mob_id, "path": "slots", "op": "add", "item": {"total": 3},
+                    })
+
+                # Valid slots.<1..9>.total writes succeed and do not reset placed tokens
+                _, saved = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id, "set": {"hp.max": 50, "slots.1.total": 4, "slots.2.total": 2},
+                })
+                assert saved["character"]["data"]["slots"] == {"1": {"total": 4}, "2": {"total": 2}}
+                _, t1_ev = await handlers.token_add(db, s1, actor, {"character_id": mob_id, "x": 70, "y": 70})
+                t1_id = t1_ev["token"]["id"]
+                assert t1_ev["token"]["instance_state"]["slots"] == {"1": 4, "2": 2}
+                _, spent = await handlers.token_state(db, s1, actor, {"id": t1_id, "op": "slot", "level": 1, "delta": -2})
+                assert spent["token"]["instance_state"]["slots"]["1"] == 2
+                # Updating template max does NOT reset existing token's remaining count
+                await handlers.character_update(db, c1, actor, {"id": mob_id, "set": {"slots.1.total": 5}})
+                t1_row = await db.get(Token, t1_id)
+                assert json.loads(t1_row.state_json)["slots"]["1"] == 2
+
+                # Legacy DB row containing pre-B2 slots.1.left: non-destructive on unrelated edits, stripped on slots edit/copy
+                legacy_caster = Character(
+                    id="legacy-caster", campaign_id="c1", owner_id="gm1", name="Старый маг",
+                    system="mob",
+                    data_json=json.dumps({
+                        "hp": {"max": 30},
+                        "slots": {"1": {"total": 4, "left": 1, "note": "keep"}},
+                        "portrait": "/uploads/" + "a" * 32 + ".png",
+                    }),
+                )
+                db.add(legacy_caster)
+                await db.flush()
+                # Unrelated edit preserves legacy DB without crash; new token initializes from total=4 (not left=1)
+                await handlers.character_update(db, c1, actor, {"id": "legacy-caster", "set": {"hp.max": 35}})
+                _, lt_ev = await handlers.token_add(db, s1, actor, {"character_id": "legacy-caster", "x": 140, "y": 70})
+                assert lt_ev["token"]["instance_state"]["slots"] == {"1": 4}
+                # Copy strips stale left while keeping total and note
+                _, copied = await handlers.character_copy(db, c1, actor, {"id": "legacy-caster"})
+                assert copied["character"]["data"]["slots"]["1"] == {"total": 4, "note": "keep"}
+                # Editing slots strips stale left cleanly
+                _, edited_slots = await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"slots.1.total": 3},
+                })
+                assert edited_slots["character"]["data"]["slots"]["1"] == {"total": 3, "note": "keep"}
+
+                # token_image vs portrait fallback for _mob_portrait
+                portrait_url = "/uploads/" + "a" * 32 + ".png"
+                token_img_url = "/uploads/" + "b" * 32 + ".png"
+                assert handlers._mob_portrait(legacy_caster) == portrait_url
+                await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"token_image": token_img_url},
+                })
+                assert handlers._mob_portrait(legacy_caster) == token_img_url
+                await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"token_image": None},
+                })
+                assert handlers._mob_portrait(legacy_caster) == portrait_url
+
+                # PC (dnd5e) SpellBook semantics remain 100% untouched
+                pc = Character(
+                    id="pc-wizard", campaign_id="c1", owner_id="gm1", name="Волшебник",
+                    system="dnd5e", data_json=json.dumps({"slots": {"1": {"total": 4}}}),
+                )
+                db.add(pc)
+                await db.flush()
+                _, pc_spent = await handlers.character_counter(db, c1, actor, {
+                    "id": "pc-wizard", "path": "slots.1.left", "delta": -1, "max_path": "slots.1.total",
+                })
+                assert pc_spent["character"]["data"]["slots"]["1"] == {"total": 4, "left": 3}
+                _, pc_set = await handlers.character_update(db, c1, actor, {
+                    "id": "pc-wizard", "set": {"slots.1.left": 2},
+                })
+                assert pc_set["character"]["data"]["slots"]["1"]["left"] == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
+
+
+def test_pb21_b2_token_image_refreshes_tokens(client, gm, two_players, scene_id):
+    """PB-21B2: updating token_image broadcasts tokens_refresh and overrides portrait_url."""
+    from uuid import uuid4
+    from app.config import UPLOAD_DIR
+    from .conftest import grant_uploaded
+
+    alice, _ = two_players
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    portrait_name = uuid4().hex + ".png"
+    token_img_name = uuid4().hex + ".png"
+    (UPLOAD_DIR / portrait_name).write_bytes(b"portrait")
+    (UPLOAD_DIR / token_img_name).write_bytes(b"tokenimg")
+    grant_uploaded(client, gm, portrait_name)
+    grant_uploaded(client, gm, token_img_name)
+    portrait_url = f"/uploads/{portrait_name}"
+    token_img_url = f"/uploads/{token_img_name}"
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as p:
+        g.receive_json()
+        p.receive_json()
+        g.send_text(json.dumps({
+            "id": "b2-img-create",
+            "name": "character.create",
+            "payload": {"name": "Токен-образ", "system": "mob"},
+        }))
+        char = recv_until(g, lambda m: m.get("cmd_id") == "b2-img-create")["payload"]["character"]
+        tok = run(g, "b2-img-tok", "token.add", {"x": 210, "y": 210, "character_id": char["id"]})["payload"]["token"]
+        recv_until(p, lambda m: m.get("cmd_id") == "b2-img-tok")
+        try:
+            # Setting portrait, then overriding with token_image, MUST broadcast tokens_refresh
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": char["id"], "set": {"portrait": portrait_url}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("portrait") == portrait_url)
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": char["id"], "set": {"token_image": token_img_url}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == token_img_url)
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+            snap = client.get(f"/api/scenes/{scene_id}", headers=gm).json()
+            linked = next(t for t in snap["tokens"] if t["id"] == tok["id"])
+            assert linked["portrait_url"] == token_img_url
+        finally:
+            run(g, "b2-img-rm", "token.remove", {"id": tok["id"]})
+            g.send_text(json.dumps({"name": "character.delete", "payload": {"id": char["id"]}}))
+            recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == char["id"])
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+
+
+def test_pb21_b2_f01_companion_copy_and_mob_creation_gm_only(client, gm, two_players, scene_id):
+    """PB21-B2-F01: copying any mob template (including player-owned companion) is GM-only,
+    while PC copy and companion instance placement remain intact."""
+    alice, bob = two_players
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+
+        created_chars = []
+        created_tokens = []
+        try:
+            # GM creates a player-owned companion for Alice and a GM-owned monster
+            g.send_text(json.dumps({
+                "id": "f01-comp",
+                "name": "character.create",
+                "payload": {"name": "Волк Алисы", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+            }))
+            comp = recv_until(g, lambda m: m.get("cmd_id") == "f01-comp")["payload"]["character"]
+            created_chars.append(comp["id"])
+            recv_until(a, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"])
+
+            g.send_text(json.dumps({
+                "id": "f01-gm-mob",
+                "name": "character.create",
+                "payload": {"name": "Гоблин", "system": "mob"},
+            }))
+            gm_mob = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-mob")["payload"]["character"]
+            created_chars.append(gm_mob["id"])
+
+            # Alice creates her own PC
+            a.send_text(json.dumps({
+                "id": "f01-pc",
+                "name": "character.create",
+                "payload": {"name": "Герой Алисы"},
+            }))
+            pc = recv_until(a, lambda m: m.get("cmd_id") == "f01-pc")["payload"]["character"]
+            created_chars.append(pc["id"])
+
+            before_count = len(client.get("/api/characters", headers=gm).json())
+
+            # NEGATIVE: owner of assigned companion CANNOT copy mob template via WS
+            a.send_text(json.dumps({"id": "f01-alice-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            err_alice = recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-copy-comp")
+            assert err_alice["type"] == "error"
+
+            # NEGATIVE: unrelated player Bob CANNOT copy companion or GM mob
+            b.send_text(json.dumps({"id": "f01-bob-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            assert recv_until(b, lambda m: m.get("cmd_id") == "f01-bob-copy-comp")["type"] == "error"
+            b.send_text(json.dumps({"id": "f01-bob-copy-mob", "name": "character.copy", "payload": {"id": gm_mob["id"]}}))
+            assert recv_until(b, lambda m: m.get("cmd_id") == "f01-bob-copy-mob")["type"] == "error"
+
+            # NEGATIVE: non-GM cannot mint mob via character.create or character.from_srd
+            a.send_text(json.dumps({"id": "f01-alice-create-mob", "name": "character.create", "payload": {"name": "Хак", "system": "mob"}}))
+            assert recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-create-mob")["type"] == "error"
+            a.send_text(json.dumps({"id": "f01-alice-srd", "name": "character.from_srd", "payload": {"template_id": "srd-5.1-goblin"}}))
+            assert recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-srd")["type"] == "error"
+
+            assert len(client.get("/api/characters", headers=gm).json()) == before_count
+
+            # POSITIVE: Alice CAN still copy her own PC (dnd5e)
+            a.send_text(json.dumps({"id": "f01-alice-copy-pc", "name": "character.copy", "payload": {"id": pc["id"]}}))
+            pc_copy = recv_until(a, lambda m: m.get("cmd_id") == "f01-alice-copy-pc")
+            assert pc_copy["type"] == "reply" and pc_copy["name"] == "character.created"
+            created_chars.append(pc_copy["payload"]["character"]["id"])
+
+            # POSITIVE: Alice CAN still place an instance of her assigned companion (instance != template)
+            tok_ev = run(a, "f01-alice-place", "token.add", {"x": 245, "y": 245, "character_id": comp["id"]})
+            assert tok_ev["type"] == "event" and tok_ev["payload"]["token"]["character_id"] == comp["id"]
+            created_tokens.append(tok_ev["payload"]["token"]["id"])
+
+            # POSITIVE: GM CAN copy both GM mob and player-owned companion
+            g.send_text(json.dumps({"id": "f01-gm-copy-comp", "name": "character.copy", "payload": {"id": comp["id"]}}))
+            comp_copy = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-copy-comp")
+            assert comp_copy["type"] == "reply" and comp_copy["name"] == "character.created"
+            assert comp_copy["payload"]["character"]["owner_id"] == alice["id"]
+            assert comp_copy["payload"]["character"]["data"].get("role") == "companion"
+            created_chars.append(comp_copy["payload"]["character"]["id"])
+
+            g.send_text(json.dumps({"id": "f01-gm-copy-mob", "name": "character.copy", "payload": {"id": gm_mob["id"]}}))
+            mob_copy = recv_until(g, lambda m: m.get("cmd_id") == "f01-gm-copy-mob")
+            assert mob_copy["type"] == "reply" and mob_copy["name"] == "character.created"
+            created_chars.append(mob_copy["payload"]["character"]["id"])
+        finally:
+            for tid in created_tokens:
+                run(g, f"f01-rm-tok-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in created_chars:
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)
+
+
+def test_pb21_b2_f02_atomic_role_initialization(tmp_path):
+    """PB21-B2-F02: role is initialized atomically on character.create, validated server-side,
+    and preserves backward compatibility when omitted."""
+    db_file = tmp_path / "f02_role.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            Session = async_sessionmaker(engine, expire_on_commit=False)
+            async with Session() as db:
+                c1 = Campaign(id="c1", name="RoleTest")
+                gm_user = User(id="gm1", campaign_id="c1", name="GM", password_hash="x", is_gm=True)
+                p1 = User(id="p1", campaign_id="c1", name="Alice", password_hash="x", is_gm=False)
+                db.add_all([c1, gm_user, p1])
+                await db.flush()
+                gm_actor = Actor(id="gm1", name="GM", is_gm=True, session="s1")
+                p_actor = Actor(id="p1", name="Alice", is_gm=False, session="s2")
+
+                _, npc = await handlers.character_create(db, c1, gm_actor, {"name": "Трактирщик", "system": "mob", "role": "npc"})
+                assert npc["character"]["data"] == {"role": "npc"}
+
+                _, comp = await handlers.character_create(db, c1, gm_actor, {
+                    "name": "Ворон", "system": "mob", "role": "companion", "owner_id": "p1",
+                })
+                assert comp["character"]["data"] == {"role": "companion"}
+                assert comp["character"]["owner_id"] == "p1"
+
+                # Default / monster / legacy client omitting role
+                for payload in (
+                    {"name": "Огр", "system": "mob"},
+                    {"name": "Гоблин", "system": "mob", "role": ""},
+                    {"name": "Тролль", "system": "mob", "role": "monster"},
+                    {"name": "Скелет", "system": "mob", "role": None},
+                ):
+                    _, res = await handlers.character_create(db, c1, gm_actor, payload)
+                    assert res["character"]["data"] == {}
+
+                # Invalid roles rejected on create AND update
+                for bad in ("boss", "pc", 123, ["npc"], {}):
+                    with pytest.raises(CommandError):
+                        await handlers.character_create(db, c1, gm_actor, {"name": "X", "system": "mob", "role": bad})
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, gm_actor, {"id": npc["character"]["id"], "set": {"role": bad}})
+
+                # Non-GM still cannot create mob with role
+                with pytest.raises(CommandError):
+                    await handlers.character_create(db, c1, p_actor, {"name": "NPC", "system": "mob", "role": "npc"})
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("exp_vis", [False, True])
+def test_pb21_b2_f03_media_acl_token_image_and_visibility(client, gm, two_players, scene_id, monkeypatch, exp_vis):
+    """PB21-B2-F03: Media ACL grants visible linked-token access to the exact projected portrait
+    (token_image with fallback to portrait), never exposes overridden portrait or arbitrary Character.data
+    attachments, respects GM layer, fog, LOS, own tokens, image swaps and cross-campaign isolation."""
+    from uuid import uuid4
+    from app import config, media_access
+    from app.config import UPLOAD_DIR
+    from .conftest import grant_uploaded
+
+    monkeypatch.setattr(config, "EXPERIMENTAL_VISIBILITY", exp_vis)
+    alice, bob = two_players
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    def make_upload(tag: bytes) -> tuple[str, str]:
+        fname = uuid4().hex + ".png"
+        (UPLOAD_DIR / fname).write_bytes(tag)
+        grant_uploaded(client, gm, fname)
+        return fname, f"/uploads/{fname}"
+
+    portrait_name, portrait_url = make_upload(b"book-portrait")
+    tok1_name, tok1_url = make_upload(b"token-img-1")
+    tok2_name, tok2_url = make_upload(b"token-img-2")
+    priv_name, priv_url = make_upload(b"private-note-img")
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+        run(g, "f03-clear-fog", "fog.clear", {})
+        recv_until(a, lambda m: m.get("cmd_id") == "f03-clear-fog")
+        recv_until(b, lambda m: m.get("cmd_id") == "f03-clear-fog")
+
+        # Create Bob's dnd5e PC observer token (for LOS in exp_vis=True) and GM mob with portrait + token_image + private attachment
+        b.send_text(json.dumps({"id": "f03-bob-pc", "name": "character.create", "payload": {"name": "Следопыт Боба"}}))
+        bob_pc = recv_until(b, lambda m: m.get("cmd_id") == "f03-bob-pc")["payload"]["character"]
+        bob_obs_ev = run(g, "f03-bob-obs", "token.add", {"x": 105, "y": 175, "character_id": bob_pc["id"], "owner_id": bob["id"]})
+        bob_obs_id = bob_obs_ev["payload"]["token"]["id"]
+
+        g.send_text(json.dumps({"id": "f03-char", "name": "character.create", "payload": {"name": "Дракон", "system": "mob"}}))
+        mob = recv_until(g, lambda m: m.get("cmd_id") == "f03-char")["payload"]["character"]
+        g.send_text(json.dumps({
+            "name": "character.update",
+            "payload": {"id": mob["id"], "set": {"portrait": portrait_url, "token_image": tok1_url, "notes": priv_url}},
+        }))
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == mob["id"] and m["character"]["data"].get("token_image") == tok1_url)
+        recv_until(b, lambda m: m.get("type") == "tokens_refresh")
+
+        # Also create Alice-owned companion with its own token_image to verify own token under fog
+        own_img_name, own_img_url = make_upload(b"own-companion-img")
+        g.send_text(json.dumps({
+            "id": "f03-pet", "name": "character.create",
+            "payload": {"name": "Сова Алисы", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+        }))
+        pet = recv_until(g, lambda m: m.get("cmd_id") == "f03-pet")["payload"]["character"]
+        g.send_text(json.dumps({"name": "character.update", "payload": {"id": pet["id"], "set": {"token_image": own_img_url}}}))
+        recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == pet["id"] and m["character"]["data"].get("token_image") == own_img_url)
+
+        mob_tok_id = None
+        pet_tok_id = None
+        wall_id = None
+        try:
+            mob_tok_id = run(g, "f03-mob-tok", "token.add", {"x": 455, "y": 105, "character_id": mob["id"]})["payload"]["token"]["id"]
+            pet_tok_id = run(g, "f03-pet-tok", "token.add", {"x": 455, "y": 245, "character_id": pet["id"]})["payload"]["token"]["id"]
+            # Clear pending upload grants so ONLY referenced ACL counts
+            media_access._pending.clear()
+
+            # 1. Separate token_image: visible foreign token grants token_image (200), NOT overridden portrait (404) or private note (404)
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 404
+            assert client.get(priv_url, headers=bob["headers"]).status_code == 404
+            # GM always sees all campaign images
+            assert client.get(tok1_url, headers=gm).status_code == 200
+            assert client.get(portrait_url, headers=gm).status_code == 200
+            assert client.get(priv_url, headers=gm).status_code == 200
+
+            # 2. Swap token_image -> new image allowed (200), old image denied (404)
+            grant_uploaded(client, gm, tok2_name)
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": tok2_url}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == tok2_url)
+            media_access._pending.clear()
+            assert client.get(tok2_url, headers=bob["headers"]).status_code == 200
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 404
+
+            # 3. Fallback to portrait when token_image cleared -> portrait becomes 200, old token_image 404, private still 404
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": None}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") is None)
+            media_access._pending.clear()
+            assert client.get(portrait_url, headers=bob["headers"]).status_code == 200
+            assert client.get(tok2_url, headers=bob["headers"]).status_code == 404
+            assert client.get(priv_url, headers=bob["headers"]).status_code == 404
+
+            # Restore token_image for visibility tests
+            grant_uploaded(client, gm, tok1_name)
+            g.send_text(json.dumps({"name": "character.update", "payload": {"id": mob["id"], "set": {"token_image": tok1_url}}}))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == tok1_url)
+            media_access._pending.clear()
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 4. GM layer hides token_image (404), returning to tokens reveals it (200)
+            run(g, "f03-gm-hide", "token.update", {"id": mob_tok_id, "layer": "gm"})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            run(g, "f03-gm-show", "token.update", {"id": mob_tok_id, "layer": "tokens"})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 5. Fog of War hides foreign token_image (404), while Alice still sees her own companion's token_image (200)
+            run(g, "f03-fog-on", "fog.cover", {"x": 380, "y": 40, "w": 200, "h": 300})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+            assert client.get(own_img_url, headers=bob["headers"]).status_code == 404
+            assert client.get(own_img_url, headers=alice["headers"]).status_code == 200
+            run(g, "f03-fog-off", "fog.clear", {})
+            assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 6. LOS obstruction when EXPERIMENTAL_VISIBILITY=True
+            if exp_vis:
+                wall_ev = run(g, "f03-wall", "wall.add", {"x1": 280, "y1": 0, "x2": 280, "y2": 600, "kind": "wall"})
+                wall_id = wall_ev["payload"]["wall"]["id"]
+                assert client.get(tok1_url, headers=bob["headers"]).status_code == 404
+                run(g, "f03-wall-rm", "wall.remove", {"id": wall_id})
+                wall_id = None
+                assert client.get(tok1_url, headers=bob["headers"]).status_code == 200
+
+            # 7. Cross-campaign isolation: GM session in a different campaign cannot read campaign A's token_image
+            from sqlalchemy import delete
+            from app import auth
+            from app.db import SessionLocal
+            from app.models import AuthSession
+
+            async def make_foreign_gm():
+                async with SessionLocal() as db:
+                    other_c = Campaign(id="other-camp-f03", name="Other")
+                    db.add(other_c)
+                    await db.flush()
+                    other_u = await auth.create_user(db, other_c, "OtherGM", "synthetic-pw", is_gm=True)
+                    raw_tok = await auth.create_session(db, other_u)
+                    await db.commit()
+                    return other_c.id, other_u.id, raw_tok
+
+            fcid, fuid, fraw = client.portal.call(make_foreign_gm)
+            try:
+                foreign_headers = {"cookie": f"{auth.SESSION_COOKIE}={fraw}"}
+                assert client.get(tok1_url, headers=foreign_headers).status_code == 404
+            finally:
+                async def clean_foreign():
+                    async with SessionLocal() as db:
+                        await db.execute(delete(AuthSession).where(AuthSession.user_id == fuid))
+                        await db.execute(delete(User).where(User.id == fuid))
+                        await db.execute(delete(Campaign).where(Campaign.id == fcid))
+                        await db.commit()
+                client.portal.call(clean_foreign)
+        finally:
+            if wall_id:
+                run(g, "f03-clean-wall", "wall.remove", {"id": wall_id})
+            run(g, "f03-clean-fog", "fog.clear", {})
+            for tid in (mob_tok_id, pet_tok_id, bob_obs_id):
+                if tid:
+                    run(g, f"f03-rm-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in (mob["id"], pet["id"], bob_pc["id"]):
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)
+
+
+@pytest.mark.parametrize("exp_vis", [False, True])
+def test_pb21_b2_f08_legacy_null_state_json_lazy_init_and_acl(client, gm, two_players, scene_id, monkeypatch, exp_vis):
+    """PB21-B2-F08: authorized player owning both mob template and legacy token (state_json=NULL)
+    keeps combat access, lazily initializes state without resetting HP, preserves initialized siblings,
+    rejects corrupted state_json, and blocks unauthorized/shared/mismatched tokens under both visibility modes."""
+    from sqlalchemy import update as sa_update
+    from app import config
+    from app.db import SessionLocal
+
+    monkeypatch.setattr(config, "EXPERIMENTAL_VISIBILITY", exp_vis)
+    alice, bob = two_players
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as a, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=bob["headers"]) as b:
+        g.receive_json(); a.receive_json(); b.receive_json()
+        run(g, "f08-clear-fog", "fog.clear", {})
+        recv_until(a, lambda m: m.get("cmd_id") == "f08-clear-fog")
+        recv_until(b, lambda m: m.get("cmd_id") == "f08-clear-fog")
+
+        created_tokens = []
+        created_chars = []
+        try:
+            # Create dnd5e PC observers for Alice & Bob so LOS works under EXPERIMENTAL_VISIBILITY=True
+            a.send_text(json.dumps({"id": "f08-a-pc", "name": "character.create", "payload": {"name": "Алиса"}}))
+            a_pc = recv_until(a, lambda m: m.get("cmd_id") == "f08-a-pc")["payload"]["character"]
+            created_chars.append(a_pc["id"])
+            b.send_text(json.dumps({"id": "f08-b-pc", "name": "character.create", "payload": {"name": "Боб"}}))
+            b_pc = recv_until(b, lambda m: m.get("cmd_id") == "f08-b-pc")["payload"]["character"]
+            created_chars.append(b_pc["id"])
+
+            a_obs = run(g, "f08-a-obs", "token.add", {"x": 105, "y": 105, "character_id": a_pc["id"], "owner_id": alice["id"]})["payload"]["token"]
+            b_obs = run(g, "f08-b-obs", "token.add", {"x": 105, "y": 175, "character_id": b_pc["id"], "owner_id": bob["id"]})["payload"]["token"]
+            created_tokens.extend([a_obs["id"], b_obs["id"]])
+
+            # GM creates Alice-owned companion template with max HP 24, 1 resource (max 2), 1st-level slots (total 3)
+            g.send_text(json.dumps({
+                "id": "f08-comp",
+                "name": "character.create",
+                "payload": {"name": "Волк Legacy", "system": "mob", "role": "companion", "owner_id": alice["id"]},
+            }))
+            comp = recv_until(g, lambda m: m.get("cmd_id") == "f08-comp")["payload"]["character"]
+            created_chars.append(comp["id"])
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": comp["id"], "set": {"hp.max": 24, "slots.1.total": 3}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"] and m["character"]["data"].get("hp", {}).get("max") == 24)
+            g.send_text(json.dumps({
+                "name": "character.list",
+                "payload": {"id": comp["id"], "path": "resources", "op": "add", "item": {"name": "Рывок", "max": 2, "rest": "short"}},
+            }))
+            comp_res = recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == comp["id"] and len(m["character"]["data"].get("resources", [])) == 1)["character"]
+            res_id = comp_res["data"]["resources"][0]["id"]
+
+            # Place 5 tokens linked to Alice's companion:
+            # 1) legacy_tok: Alice-owned, hp=18, migrated state_json=NULL
+            # 2) init_tok: Alice-owned, already initialized (hp=20, temp_hp=5, resource=1)
+            # 3) shared_tok: owner_id=None, state_json=NULL
+            # 4) mismatch_tok: owner_id=bob, state_json=NULL
+            # 5) corrupt_tok: Alice-owned, corrupted state_json
+            legacy_tok = run(g, "f08-t-legacy", "token.add", {"x": 245, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            init_tok = run(g, "f08-t-init", "token.add", {"x": 315, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            shared_tok = run(g, "f08-t-shared", "token.add", {"x": 385, "y": 105, "character_id": comp["id"], "owner_id": None})["payload"]["token"]
+            mismatch_tok = run(g, "f08-t-mismatch", "token.add", {"x": 455, "y": 105, "character_id": comp["id"], "owner_id": bob["id"]})["payload"]["token"]
+            corrupt_tok = run(g, "f08-t-corrupt", "token.add", {"x": 525, "y": 105, "character_id": comp["id"], "owner_id": alice["id"]})["payload"]["token"]
+            created_tokens.extend([legacy_tok["id"], init_tok["id"], shared_tok["id"], mismatch_tok["id"], corrupt_tok["id"]])
+
+            # Initialize init_tok with real mutations (hp=20, temp_hp=5, resource=1)
+            run(a, "f08-init-dmg", "token.state", {"id": init_tok["id"], "op": "damage", "amount": 4})
+            run(a, "f08-init-tmp", "token.state", {"id": init_tok["id"], "op": "temp_hp", "amount": 5, "mode": "grant"})
+            run(a, "f08-init-res", "token.state", {"id": init_tok["id"], "op": "resource", "resource_id": res_id, "delta": -1})
+
+            # Simulate migrated legacy NULL state_json (preserving existing hp=18) and corrupted state_json
+            async def seed_legacy_rows():
+                async with SessionLocal() as db:
+                    await db.execute(sa_update(Token).where(Token.id == legacy_tok["id"]).values(hp=18, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == shared_tok["id"]).values(hp=19, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == mismatch_tok["id"]).values(hp=17, state_json=None))
+                    await db.execute(sa_update(Token).where(Token.id == corrupt_tok["id"]).values(hp=21, state_json="{corrupted"))
+                    await db.commit()
+
+            client.portal.call(seed_legacy_rows)
+
+            # Verify REST projection (token_for) BEFORE first mutation
+            alice_tokens = {t["id"]: t for t in client.get(f"/api/scenes/{scene_id}", headers=alice["headers"]).json()["tokens"]}
+            bob_tokens = {t["id"]: t for t in client.get(f"/api/scenes/{scene_id}", headers=bob["headers"]).json()["tokens"]}
+
+            assert alice_tokens[legacy_tok["id"]]["hp"] == 18
+            assert alice_tokens[legacy_tok["id"]]["instance_state"] is None
+            assert alice_tokens[init_tok["id"]]["hp"] == 20
+            assert alice_tokens[init_tok["id"]]["instance_state"]["temp_hp"] == 5
+            assert alice_tokens[init_tok["id"]]["instance_state"]["resources"][res_id] == 1
+            assert alice_tokens[shared_tok["id"]]["hp"] is None and alice_tokens[shared_tok["id"]]["instance_state"] is None
+            assert alice_tokens[mismatch_tok["id"]]["hp"] is None and alice_tokens[mismatch_tok["id"]]["instance_state"] is None
+
+            for tid in (legacy_tok["id"], init_tok["id"], shared_tok["id"], mismatch_tok["id"], corrupt_tok["id"]):
+                assert bob_tokens[tid]["hp"] is None and bob_tokens[tid]["instance_state"] is None
+
+            # 1 & 2. Authorized player executes first combat mutation on legacy token (NULL state_json -> lazy init, hp 18 -> 13)
+            ev = run(a, "f08-legacy-dmg", "token.state", {"id": legacy_tok["id"], "op": "damage", "amount": 5})
+            assert ev["type"] == "event"
+            updated = ev["payload"]["token"]
+            assert updated["hp"] == 13
+            assert updated["instance_state"] == {"v": 1, "temp_hp": 0, "resources": {res_id: 2}, "slots": {"1": 3}}
+
+            # 3. Persisted state in SQLite matches & already-initialized sibling is untouched
+            async def read_persisted():
+                async with SessionLocal() as db:
+                    lt = await db.get(Token, legacy_tok["id"])
+                    it = await db.get(Token, init_tok["id"])
+                    return lt.hp, json.loads(lt.state_json), it.hp, json.loads(it.state_json)
+
+            l_hp, l_state, i_hp, i_state = client.portal.call(read_persisted)
+            assert l_hp == 13 and l_state == {"v": 1, "temp_hp": 0, "resources": {res_id: 2}, "slots": {"1": 3}}
+            assert i_hp == 20 and i_state["temp_hp"] == 5 and i_state["resources"][res_id] == 1
+
+            # 4, 5, 6. Negative ACL: unauthorized player (Bob), shared token (Alice), mismatched owners (Alice & Bob)
+            for ws, cid, tid in [
+                (b, "f08-bob-legacy", legacy_tok["id"]),
+                (b, "f08-bob-init", init_tok["id"]),
+                (b, "f08-bob-shared", shared_tok["id"]),
+                (b, "f08-bob-mismatch", mismatch_tok["id"]),
+                (a, "f08-alice-shared", shared_tok["id"]),
+                (a, "f08-alice-mismatch", mismatch_tok["id"]),
+            ]:
+                err = run(ws, cid, "token.state", {"id": tid, "op": "damage", "amount": 1})
+                assert err["type"] == "error", f"{cid} must be rejected"
+
+            # Corrupted state_json is NEVER treated as valid empty state
+            corrupt_err = run(a, "f08-alice-corrupt", "token.state", {"id": corrupt_tok["id"], "op": "damage", "amount": 1})
+            assert corrupt_err["type"] == "error" and "повреждённое состояние" in corrupt_err["message"]
+        finally:
+            for tid in created_tokens:
+                run(g, f"f08-rm-{tid[:8]}", "token.remove", {"id": tid})
+            for cid in created_chars:
+                g.send_text(json.dumps({"name": "character.delete", "payload": {"id": cid}}))
+                recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == cid)

@@ -14,11 +14,14 @@ function definition(schema: SheetSchema, instanceHealth: boolean): CharacterDefi
       if (!stats) return null;
       // Inspector intentionally differs from stage fallback for legacy mob hp=null.
       const hp = instanceHealth ? token.hp ?? undefined : stats.hp;
+      const temp = instanceHealth
+        ? (token.instance_state && token.instance_state.temp_hp > 0 ? token.instance_state.temp_hp : undefined)
+        : (stats.tempHp && stats.tempHp > 0 ? stats.tempHp : undefined);
       return {
-        stats: {...stats, hp},
+        stats: {...stats, hp, ...(temp !== undefined ? { tempHp: temp } : {})},
         subtitle: schema.summary.subtitle.map(path => at(character.data, path)).filter(v => v != null && v !== "").join(" "),
         badgeLabel: schema.token?.badge.label ?? "КД",
-        health: {current: hp, max: stats.max},
+        health: {current: hp, max: stats.max, ...(temp !== undefined ? { temp } : {})},
       };
     },
     healthChange: (character, _token, next) => instanceHealth
