@@ -12,7 +12,7 @@ const { characterStatsFor } = await import("../src/systems/dnd5e/model/tokenStat
 const { dnd5e } = await import("../src/systems/dnd5e/model/dnd5e.ts");
 const { mob } = await import("../src/systems/dnd5e/model/mob.ts");
 const character = (system: string, data: any = {}) => ({id: "c", name: "C", system, data, owner_id: null, source_format: null});
-const token = (hp: number | null = null) => ({id: "t", name: "T", color: "#fff", owner_id: null, size: 1, character_id: "c", image_url: null, layer: "tokens", hp});
+const token = (hp: number | null = null, instance_state: any = null) => ({id: "t", name: "T", color: "#fff", owner_id: null, size: 1, character_id: "c", image_url: null, layer: "tokens", hp, instance_state});
 
 test("static resolver preserves wire keys and rejects unknown/inherited names without D&D fallback", () => {
   assert.ok(resolveDefinition("dnd5e")); assert.ok(resolveDefinition("mob"));
@@ -37,6 +37,8 @@ test("mob inspector null/zero instance HP preserves its distinct stage fallback"
   assert.equal(view.tokenInspector(c, token(null))?.stats.hp, undefined);
   assert.equal(view.tokenInspector(c, token(0))?.stats.hp, 0);
   assert.deepEqual(view.tokenInspector(c, token(5))?.health, {current:5,max:17});
+  assert.deepEqual(view.tokenInspector(c, token(5, {v:1,temp_hp:9,resources:{},slots:{}}))?.health, {current:5,max:17,temp:9});
+  assert.equal(view.tokenInspector(c, token(5, null))?.health?.temp, undefined);
   assert.equal(view.tokenInspector(c, token())?.subtitle, "маленький гуманоид");
   assert.equal(view.tokenInspector(c, token())?.badgeLabel, "КД");
 });

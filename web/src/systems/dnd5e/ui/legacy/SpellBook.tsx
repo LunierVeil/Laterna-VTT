@@ -172,11 +172,15 @@ function SpellRow({
   path,
   slotsPath,
   resources,
+  mobTemplate,
+  onSlotDelta,
 }: {
   spell: Spell;
   path: string;
   slotsPath: string;
   resources: ResourceInfo[];
+  mobTemplate?: boolean;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const ops = useSheetOps();
   const [open, setOpen] = useState(false);
@@ -263,11 +267,15 @@ function SpellRow({
           </dl>
           {docHasContent(spell.doc) && <RichText doc={spell.doc} resources={resources} />}
           <div className="spell-actions">
-            {level > 0 && (
+            {level > 0 && (!mobTemplate || onSlotDelta) && (
               <button
                 className="tool"
                 title="списать одну ячейку этого круга"
-                onClick={() => ops.counter(`${slotsPath}.${level}.left`, -1, `${slotsPath}.${level}.total`)}
+                onClick={() =>
+                  onSlotDelta
+                    ? onSlotDelta(level, -1)
+                    : ops.counter(`${slotsPath}.${level}.left`, -1, `${slotsPath}.${level}.total`)
+                }
               >
                 Потратить ячейку
               </button>
@@ -349,6 +357,9 @@ function Circle({
   block,
   set,
   resources,
+  mobTemplate,
+  instanceSlots,
+  onSlotDelta,
 }: {
   level: number;
   spells: Spell[];
@@ -356,13 +367,18 @@ function Circle({
   block: Extract<Block, { kind: "spellbook" }>;
   set: (path: string, value: unknown) => void;
   resources: ResourceInfo[];
+  mobTemplate?: boolean;
+  instanceSlots?: Record<string, number>;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const ops = useSheetOps();
   const [locked, setLocked] = useState(true);
   const [adding, setAdding] = useState(false);
   const total = num(get(data, `${block.slots}.${level}.total`));
-  // "Осталось" пусто - все ячейки на месте (так же считает сервер при трате).
-  const left = num(get(data, `${block.slots}.${level}.left`)) ?? total;
+  // У PC "Осталось" хранится в slots.N.left; у mob остаток живёт только в Token.state_json.slots.
+  const left = mobTemplate
+    ? (instanceSlots && typeof instanceSlots[String(level)] === "number" ? instanceSlots[String(level)] : total)
+    : (num(get(data, `${block.slots}.${level}.left`)) ?? total);
 
   return (
     <section className="spell-circle" aria-label={level === 0 ? "Заговоры" : `${level} круг`}>
@@ -378,12 +394,26 @@ function Circle({
               locked={locked}
               onCommit={(v) => set(`${block.slots}.${level}.total`, v)}
             />
-            <SlotInput
-              label="Осталось"
-              value={left}
-              locked={locked}
-              onCommit={(v) => set(`${block.slots}.${level}.left`, v)}
-            />
+            {!mobTemplate ? (
+              <SlotInput
+                label="Осталось"
+                value={left}
+                locked={locked}
+                onCommit={(v) => set(`${block.slots}.${level}.left`, v)}
+              />
+            ) : onSlotDelta && total !== undefined && total > 0 ? (
+              <span className="slot-instance-controls" aria-label={`Ячейки ${level} круга экземпляра`}>
+                <button className="tool" aria-label={`Потратить ячейку ${level} круга`} onClick={() => onSlotDelta(level, -1)}>
+                  −
+                </button>
+                <span className="slot-instance-count">
+                  {left ?? total}/{total}
+                </span>
+                <button className="tool" aria-label={`Восстановить ячейку ${level} круга`} onClick={() => onSlotDelta(level, 1)}>
+                  +
+                </button>
+              </span>
+            ) : null}
             <button
               className={locked ? "icon-btn circle-lock" : "icon-btn circle-lock circle-lock-open"}
               aria-pressed={!locked}
@@ -398,7 +428,15 @@ function Circle({
       </header>
       <ul className="spell-list">
         {spells.map((s) => (
-          <SpellRow key={s.id} spell={s} path={block.path} slotsPath={block.slots} resources={resources} />
+          <SpellRow
+            key={s.id}
+            spell={s}
+            path={block.path}
+            slotsPath={block.slots}
+            resources={resources}
+            mobTemplate={mobTemplate}
+            onSlotDelta={onSlotDelta}
+          />
         ))}
       </ul>
       {adding ? (
@@ -428,10 +466,16 @@ export function SpellBook({
   block,
   data,
   set,
+  mobTemplate,
+  instanceSlots,
+  onSlotDelta,
 }: {
   block: Extract<Block, { kind: "spellbook" }>;
   data: unknown;
   set: (path: string, value: unknown) => void;
+  mobTemplate?: boolean;
+  instanceSlots?: Record<string, number>;
+  onSlotDelta?: (level: number, delta: number) => void;
 }) {
   const [onlyPrepared, setOnlyPrepared] = useState(false);
   const raw = get(data, block.path);
@@ -462,6 +506,9 @@ export function SpellBook({
             block={block}
             set={set}
             resources={resources}
+            mobTemplate={mobTemplate}
+            instanceSlots={instanceSlots}
+            onSlotDelta={onSlotDelta}
           />
         ))}
       </div>

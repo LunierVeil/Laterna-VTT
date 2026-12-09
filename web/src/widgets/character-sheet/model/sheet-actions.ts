@@ -14,5 +14,6 @@ export function createSheetActions(id: string, send: (name: string, payload: Rec
     roll: (formula, label) => send("dice.roll", { formula, label, hidden: hidden() }),
     list: (path, op, extra) => send("character.list", { id, path, op, ...extra }),
     counter: (path, delta, maxPath) => send("character.counter", { id, path, delta, ...(maxPath ? { max_path: maxPath } : {}) }),
+    tokenState: payload => send("token.state", payload),
   };
 }

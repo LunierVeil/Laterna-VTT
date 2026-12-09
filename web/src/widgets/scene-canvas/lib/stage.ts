@@ -6,6 +6,7 @@ import { Application, Assets, Circle, Container, Graphics, Sprite, Text, Texture
 import type { Combat, FogRect, Scene, Token, Wall, TokenPreview } from "../../../shared/api/protocol";
 import type { Tool, WallKind } from "../../../entities/scene/model/tool";
 import type { CharacterStats } from "../../../entities/token/model/presentation";
+import { computeHpBarLayout } from "../../../entities/token/model/hp-bar";
 
 const COLORS = {
   background: 0x121318,
@@ -23,6 +24,7 @@ const COLORS = {
   label: 0xe9e6df,
   eraseOwn: 0xe0605a,
   eraseForeign: 0x8b90a0,
+  tempHp: 0x5b8fd6,
 };
 
 /** Расстояние от точки до отрезка стены. */
@@ -748,22 +750,33 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
     }
 
     // Хиты и КД из листа - если лист этому клиенту виден.
-    // Полоска хитов - поперёк нижнего края токена, с числом; КД - щит в
-    // правом нижнем углу; имя - под токеном, ниже кольца хода.
+    // Полоска хитов - поперёк нижнего края токена, с числом и отдельным
+    // сегментом временных хитов; КД - щит в правом нижнем углу; имя - под токеном.
     const sheet = view.data.character_id ? this.stats.get(view.data.character_id) : undefined;
-    // У экземпляра моба хиты свои (token.hp), максимум и КД - из листа-шаблона.
-    const stats = sheet && view.data.hp != null ? { ...sheet, hp: view.data.hp } : sheet;
-    const hasBar = stats?.hp !== undefined && !!stats.max;
+    // У экземпляра моба хиты и временные хиты свои (token.hp / token.instance_state),
+    // максимум и КД - из листа-шаблона. Приватность гарантирована проекцией сервера.
+    const instanceTemp = view.data.instance_state ? view.data.instance_state.temp_hp : undefined;
+    const stats = sheet
+      ? {
+          ...sheet,
+          ...(view.data.hp != null ? { hp: view.data.hp } : {}),
+          ...(instanceTemp !== undefined ? { tempHp: instanceTemp } : {}),
+        }
+      : undefined;
+    const bar = computeHpBarLayout(stats?.hp, stats?.max, stats?.tempHp);
+    const hasBar = bar.visible;
     if (hasBar) {
       const w = Math.max(44, 1.6 * r);
       const h = 14;
       const y = r - h / 2;
-      const ratio = Math.max(0, Math.min(1, stats!.hp! / stats!.max!));
-      const color = ratio > 0.5 ? 0x4f9a52 : ratio > 0.25 ? 0xc29a32 : 0xb8443f;
+      const mainColor = bar.healthRatio > 0.5 ? 0x4f9a52 : bar.healthRatio > 0.25 ? 0xc29a32 : 0xb8443f;
       view.body.roundRect(-w / 2, y, w, h, 4).fill({ color: 0x111216, alpha: 0.9 });
-      if (ratio > 0) view.body.roundRect(-w / 2, y, w * ratio, h, 4).fill({ color });
+      const mainW = w * bar.mainRatio;
+      const tempW = w * bar.tempRatio;
+      if (mainW > 0) view.body.roundRect(-w / 2, y, mainW, h, 4).fill({ color: mainColor });
+      if (tempW > 0) view.body.roundRect(-w / 2 + mainW, y, tempW, h, mainW > 0 ? 2 : 4).fill({ color: COLORS.tempHp });
       view.body.roundRect(-w / 2, y, w, h, 4).stroke({ width: 1, color: 0x000000, alpha: 0.6 });
-      view.hpText.text = `${stats!.hp}/${stats!.max}`;
+      view.hpText.text = bar.label;
       view.hpText.position.set(0, r);
       view.hpText.visible = true;
     } else {

@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { Character } from "../../../shared/api/protocol";
+import type { SelectedToken } from "../../token/model/selection";
 
 /** Command callbacks only; no transport or client state in system renderers. */
 export interface SheetOps {
@@ -18,11 +19,13 @@ export interface SheetActions extends SheetOps {
   close: () => void;
   error: (message: string) => void;
   uploadPortrait: (file: File) => Promise<string>;
+  tokenState?: (payload: Record<string, unknown>) => void;
 }
 export interface CharacterSheetProps {
   character: Character;
   isGm: boolean;
   owner?: string;
+  token?: SelectedToken;
   actions: SheetActions;
 }
 

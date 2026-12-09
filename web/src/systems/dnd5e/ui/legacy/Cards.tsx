@@ -4,6 +4,13 @@ import type { Block, Field } from "../../../../entities/character/model/legacy-s
 import { RichText, type ResourceInfo } from "./RichText";
 import { docHasContent, docText } from "./richDoc";
 import { totalWeight } from "../../model/bonus";
+import { useSheetOps } from "./sheetOps";
+import {
+  advantageFromEvent,
+  attackRollFormula,
+  extractActionSummary,
+  signedBonus,
+} from "../../model/action-card";
 
 // Редактор (TipTap) - отдельным куском кода: грузится, только когда правят.
 const DocEditor = lazy(() => import("./DocEditor"));
@@ -119,6 +126,7 @@ export function Cards({
     })),
   ];
 
+  const ops = useSheetOps();
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -162,6 +170,10 @@ export function Cards({
     setEditingId(null);
   };
 
+  const resourceOptions = (Array.isArray(res) ? res : [])
+    .filter((r): r is { id: string; name?: unknown } => !!r && typeof r === "object" && typeof (r as { id?: unknown }).id === "string")
+    .map((r) => ({ value: r.id, label: String(r.name ?? r.id) }));
+
   const editor = (
     <div className="card card-editing">
       <input
@@ -173,17 +185,41 @@ export function Cards({
       />
       {block.fields.length > 0 && (
         <div className="card-fields">
-          {block.fields.map((f) => (
-            <label key={f.key} className="sheet-field">
-              <span className="muted">{f.label}</span>
-              <input
-                value={draft[f.key] ?? ""}
-                inputMode={f.kind === "number" ? "numeric" : undefined}
-                style={f.width ? { width: `${f.width + 2}ch` } : undefined}
-                onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-              />
-            </label>
-          ))}
+          {block.fields.map((f) => {
+            if (f.kind === "select") {
+              const opts = f.key === "resource_id"
+                ? [{ value: "", label: "—" }, ...resourceOptions]
+                : (f.options ?? []);
+              return (
+                <label key={f.key} className="sheet-field">
+                  <span className="muted">{f.label}</span>
+                  <select
+                    aria-label={f.label}
+                    value={draft[f.key] ?? ""}
+                    onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                  >
+                    {opts.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            }
+            return (
+              <label key={f.key} className="sheet-field">
+                <span className="muted">{f.label}</span>
+                <input
+                  aria-label={f.label}
+                  value={draft[f.key] ?? ""}
+                  inputMode={f.kind === "number" ? "numeric" : undefined}
+                  style={f.width ? { width: `${f.width + 2}ch` } : undefined}
+                  onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                />
+              </label>
+            );
+          })}
         </div>
       )}
       <Suspense fallback={<p className="muted">Загрузка редактора...</p>}>
@@ -210,6 +246,23 @@ export function Cards({
           if (card.id === editingId) return <div key={card.id}>{editor}</div>;
           const hasDoc = docHasContent(card.doc);
           const isOpen = !!query || open.has(card.id);
+          const summary = extractActionSummary(card);
+          const cardTitle = String(card[block.titleKey] ?? "");
+          const linkedRes = summary.resourceId
+            ? resourceOptions.find((r) => r.value === summary.resourceId)
+            : undefined;
+          const structuredKeys = new Set([
+            "action_kind",
+            "hit_bonus",
+            "reach",
+            "damage",
+            "damage_type",
+            "save_ability",
+            "save_dc",
+            "recharge",
+            "usage_limit",
+            "resource_id",
+          ]);
           return (
             <div key={card.id} className="card">
               <div className="card-head">
@@ -225,9 +278,44 @@ export function Cards({
                   }}
                 >
                   <span className="card-arrow">{hasDoc ? (isOpen ? "▾" : "▸") : "·"}</span>
-                  <span className="card-title">{String(card[block.titleKey] ?? "")}</span>
+                  <span className="card-title">{cardTitle}</span>
                 </button>
+                {summary.kindLabel && <span className="card-badge">{summary.kindLabel}</span>}
+                {summary.hitBonus !== undefined && ops.roll && (
+                  <button
+                    className="roll-chip"
+                    title="Бросок попадания (Shift — преимущество, Alt — помеха)"
+                    onClick={(e) => {
+                      const mode = advantageFromEvent(e);
+                      const suffix = mode === "advantage" ? " (преимущество)" : mode === "disadvantage" ? " (помеха)" : "";
+                      ops.roll!(attackRollFormula(summary.hitBonus!, mode), `${cardTitle} — атака${suffix}`);
+                    }}
+                  >
+                    {signedBonus(summary.hitBonus)}
+                  </button>
+                )}
+                {summary.damageFormula && ops.roll && (
+                  <button
+                    className="roll-chip"
+                    title={summary.damageType ? `Урон: ${summary.damageType}` : "Бросок урона"}
+                    onClick={() =>
+                      ops.roll!(
+                        summary.damageFormula!,
+                        `${cardTitle} — урон${summary.damageType ? ` (${summary.damageType})` : ""}`,
+                      )
+                    }
+                  >
+                    {summary.damageFormula}
+                    {summary.damageType ? ` ${summary.damageType}` : ""}
+                  </button>
+                )}
+                {summary.reach && <span className="card-badge">{summary.reach}</span>}
+                {summary.saveLabel && <span className="card-badge">{summary.saveLabel}</span>}
+                {summary.recharge && <span className="card-badge">Перезарядка {summary.recharge}</span>}
+                {summary.usageLimit && <span className="card-badge">{summary.usageLimit}</span>}
+                {linkedRes && <span className="card-badge">Ресурс: {linkedRes.label}</span>}
                 {block.fields.map((f) => {
+                  if (structuredKeys.has(f.key)) return null;
                   const v = card[f.key];
                   if (v == null || v === "") return null;
                   if (f.kind === "link") {

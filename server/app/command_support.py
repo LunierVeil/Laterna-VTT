@@ -176,11 +176,17 @@ def _mob_max_hp(character: Character) -> int | None:
 
 
 def _mob_portrait(character: Character) -> str | None:
-    # В листе - просто строка. На токен попадает только загруженная картинка.
-    try:
-        return _upload_url(_mob_data(character).get("portrait"), "портрет")
-    except CommandError:
-        return None
+    # В листе - просто строка. На токен попадает только загруженная картинка:
+    # если задано отдельное token_image, используем его, иначе fallback на portrait.
+    data = _mob_data(character)
+    for key in ("token_image", "portrait"):
+        try:
+            url = _upload_url(data.get(key), "портрет")
+        except CommandError:
+            url = None
+        if url:
+            return url
+    return None
 
 
 async def _mob_instance_name(db: AsyncSession, scene_id: str, character: Character) -> str:

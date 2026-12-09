@@ -177,20 +177,37 @@ test("F06: isSrdArchive and isSrdCatalog enforce supported catalog_schema_versio
   assert.equal(isSrdArchive(makeArchive(2, 1)), false, "rejects archive v2 with manifest v1");
 });
 
-test("F07 & B1-G06: selectMobSchema retains extended fields on broken archive and omits sheet-level consumable tables", async () => {
-  const { selectMobSchema, srdMob } = await import("../src/systems/dnd5e/model/mob.ts");
-  assert.equal(selectMobSchema({}), mob);
-  assert.equal(selectMobSchema({ hp: { max: 7 }, defenses: "Яд" }), mob);
-  assert.equal(selectMobSchema({ srd_import: { broken: true } }), srdMob);
-  assert.equal(selectMobSchema({ srd_import: { catalog_schema_version: 2 } }), srdMob);
-  assert.equal(selectMobSchema({ actions: [{ id: "c-1", title: "Удар" }] }), srdMob);
-  assert.equal(selectMobSchema({ legendaryActions: [{ id: "c-2", title: "Рык" }] }), srdMob);
-  assert.equal(selectMobSchema({ savingThrows: [{ ability: "dex", bonus: 4 }] }), srdMob);
+test("F07 & PB-21B2: selectMobSchema provides unified creature schema for all mobs without sheet-level consumables", async () => {
+  const { selectMobSchema, srdMob, creatureMob } = await import("../src/systems/dnd5e/model/mob.ts");
+  assert.equal(creatureMob, srdMob);
+  assert.equal(selectMobSchema({}), creatureMob);
+  assert.equal(selectMobSchema({ hp: { max: 7 }, defenses: "Яд" }), creatureMob);
+  assert.equal(selectMobSchema({ srd_import: { broken: true } }), creatureMob);
+  assert.equal(selectMobSchema({ srd_import: { catalog_schema_version: 2 } }), creatureMob);
+  assert.equal(selectMobSchema({ actions: [{ id: "c-1", title: "Удар" }] }), creatureMob);
+  assert.equal(selectMobSchema({ legendaryActions: [{ id: "c-2", title: "Рык" }] }), creatureMob);
+  assert.equal(selectMobSchema({ savingThrows: [{ ability: "dex", bonus: 4 }] }), creatureMob);
 
-  // B1-G06: neither mob nor srdMob exposes sheet-level consumable resources table or spellbook in B1.
-  for (const schema of [mob, srdMob]) {
+  // Unified creature schema covers all 6 action categories, intros, spells tab & equipment
+  const cardPaths = creatureMob.tabs
+    .flatMap((t) => t.blocks)
+    .filter((b) => b.kind === "cards")
+    .map((b) => (b.kind === "cards" ? b.path : ""));
+  assert.deepEqual(cardPaths, [
+    "traits",
+    "actions",
+    "bonusActions",
+    "reactions",
+    "legendaryActions",
+    "lairActions",
+    "equipment",
+  ]);
+  assert.ok(creatureMob.tabs.some((t) => t.id === "spells"));
+
+  // Neither mob nor creatureMob exposes sheet-level consumable resources table or PC slots.N.left block
+  for (const schema of [mob, creatureMob]) {
     const allBlocks = schema.tabs.flatMap((t) => t.blocks);
-    assert.equal(allBlocks.some((b) => b.kind === "spellbook"), false, `${schema.id} must not expose sheet-level spellbook in B1`);
-    assert.equal(allBlocks.some((b) => b.kind === "table" && b.path === "resources"), false, `${schema.id} must not expose sheet-level resources table in B1`);
+    assert.equal(allBlocks.some((b) => b.kind === "spellbook"), false, `${schema.id} uses mobTemplate SpellBook wrapper, not PC spellbook block`);
+    assert.equal(allBlocks.some((b) => b.kind === "table" && b.path === "resources"), false, `${schema.id} must not expose sheet-level resources table`);
   }
 });

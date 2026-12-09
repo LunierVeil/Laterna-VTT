@@ -58,7 +58,8 @@
       "B05: damage from sheet and token card consumes temporary hp and broadcasts the remainder",
       "Alpha skills: grouped main controls, expertise/manual/automatic bonuses, search and server rolls preserve data",
       "Final sheets: native middle autoscroll cannot escape the sheet; wheel and reopening work",
-      "Final NPC equipment: shared card editor CRUD, document, reload and player privacy"
+      "Final NPC equipment: shared card editor CRUD, document, reload and player privacy",
+      "PB21B2: unified creature editor, structured rolls, three independent instances, Temp HP bar, rest/recharge, reload and privacy"
     ],
     "smoke": [
       "Repository smoke_test.py"

@@ -25,12 +25,16 @@ function PlayerSheets({ socket, stageRef, catalog, list }: HostProps & { list: C
 }
 
 function MobSheets({ socket, stageRef, catalog, list }: HostProps & { list: Character[] }) {
+  const accounts = useUi(selectAccounts);
   const placeHidden = useUi(selectPlaceHidden);
   const [resetKey, setResetKey] = useState(0);
   useEffect(() => onCampaignReset(() => setResetKey(n => n + 1)), []);
   const View = catalog.Mobs;
-  return <View list={list} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
+  return <View list={list} accounts={accounts} placeHidden={placeHidden} renderRow={row(socket)} onPlaceHidden={uiActions.setPlaceHidden}
     onCreate={() => socket.send("character.create", { name: "Новый моб", system: "mob" })}
+    onCreateWith={({ name, owner_id }) =>
+      socket.send("character.create", { name, system: "mob", ...(owner_id ? { owner_id } : {}) })
+    }
     onFromSrd={template_id => socket.send("character.from_srd", {template_id})}
     loadBestiary={fetchBestiary}
     resetKey={resetKey}

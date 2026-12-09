@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { browser, base, api, gm, player, sceneId, control, setSceneId,
   until, probe, command, pageFor, openSheet, closeSheet, scene, capture,
-  stageToken, atToken, nextToken } from './fixture.mjs';
+  stageToken, atToken, nextToken, restartServer } from './fixture.mjs';
 
 
 test('B03: open PC and mob sheets retain geometry without overlaps after a scene switch',{timeout:120000},async () => {
@@ -149,4 +149,203 @@ test('Final NPC equipment: shared card editor CRUD, document, reload and player 
  const card=master.locator('.card').filter({hasText:'Secret NPC axe'});await card.getByTitle('удалить',{exact:true}).click();await card.getByRole('button',{name:'Удалить?',exact:true}).click();await until(async()=>!(await(await gm.request.get(`${api}/api/characters`)).json()).find(x=>x.id===c.id).data.equipment.length,'NPC item removed');
  assert.equal(JSON.stringify(observer.received).includes('Secret NPC'),false);assert.equal((await(await player.request.get(`${api}/api/characters`)).json()).some(x=>x.id===c.id),false);
  await closeSheet(master);await master.close();await observer.close();
+});
+
+test('PB21B2: unified creature editor, structured rolls, three independent instances, Temp HP bar, rest/recharge, reload and privacy',{timeout:180000},async()=>{
+  const master = await pageFor(gm);
+  const observer = await pageFor(player);
+  let mobId = null;
+  const tokIds = [];
+  try {
+    // 1. Create author creature & configure via Unified Creature Editor
+    const created = (await command('character.create',{name:'Огненный страж',system:'mob'})).payload.character;
+    mobId = created.id;
+    await command('character.update',{id:mobId,set:{'hp.max':40,ac:16,'abilities.str.score':18,legendary_intro:'3 легендарных действия в конце хода',lair_intro:'Инициатива 20'}});
+    await until(()=>master.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.data?.hp?.max===40,mobId),'mob template delivered');
+    await openSheet(master,mobId);
+    const sheet = master.locator('.sheet');
+    await sheet.waitFor();
+    await sheet.getByRole('tab',{name:'Главное',exact:true}).click();
+
+    const waitResync = async (beforeSnaps) => {
+      await until(()=>master.received.filter(m=>m.type==='snapshot').length>beforeSnaps,'list resync snapshot');
+      await until(()=>master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected),'socket reconnected');
+    };
+
+    // Add structured Action card (with compound damage formula, hit bonus, save DC, recharge) + Bonus / Legendary / Lair actions
+    await sheet.getByRole('button',{name:'+ Действие',exact:true}).click();
+    const editor = sheet.locator('.card-editing');
+    await editor.getByPlaceholder('Название',{exact:true}).fill('Огненный клинок');
+    await editor.getByLabel('Вид',{exact:true}).selectOption('melee');
+    await editor.getByLabel('Попадание (+N)',{exact:true}).fill('7');
+    await editor.getByLabel('Дистанция',{exact:true}).fill('10 фт');
+    await editor.getByLabel('Урон (формула)',{exact:true}).fill('1d8+4 + 2d6');
+    await editor.getByLabel('Тип урона',{exact:true}).fill('огонь');
+    await editor.getByLabel('Спасбросок',{exact:true}).selectOption('dex');
+    await editor.getByLabel('СЛ',{exact:true}).fill('15');
+    await editor.getByLabel('Перезарядка',{exact:true}).fill('5-6');
+    await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await sheet.locator('.card-title',{hasText:'Огненный клинок'}).waitFor();
+
+    for (const [btnLabel, title] of [['+ Бонусное действие','Рывок пламени'],['+ Легендарное действие','Удар хвостом'],['+ Действие логова','Вспышка магмы']]) {
+      await sheet.getByRole('button',{name:btnLabel,exact:true}).click();
+      await sheet.locator('.card-editing .card-title-input').fill(title);
+      await sheet.locator('.card-editing').getByRole('button',{name:'Сохранить',exact:true}).click();
+      await sheet.locator('.card-title',{hasText:title}).waitFor();
+    }
+
+    // Structured quick rolls via server dice.roll (normal + Shift advantage + compound damage)
+    const rollStart = master.received.length;
+    await sheet.locator('.card').filter({has:master.locator('.card-title',{hasText:'Огненный клинок'})}).getByRole('button',{name:'+7',exact:true}).click();
+    await until(()=>master.received.slice(rollStart).some(m=>m.type==='chat'&&m.message.roll?.formula==='1d20+7'),'attack roll delivered');
+    const advStart = master.received.length;
+    await sheet.locator('.card').filter({has:master.locator('.card-title',{hasText:'Огненный клинок'})}).getByRole('button',{name:'+7',exact:true}).click({modifiers:['Shift']});
+    await until(()=>master.received.slice(advStart).some(m=>m.type==='chat'&&m.message.roll?.formula==='2d20kh1+7'),'advantage roll delivered');
+    const dmgStart = master.received.length;
+    await sheet.locator('.card').filter({has:master.locator('.card-title',{hasText:'Огненный клинок'})}).getByRole('button',{name:'1d8+4+2d6 огонь',exact:true}).click();
+    await until(()=>master.received.slice(dmgStart).some(m=>m.type==='chat'&&m.message.roll?.formula==='1d8+4+2d6'),'compound damage roll delivered');
+
+    // Статблок: structured speeds (single source of truth) + server-ID template resources (turn & recharge)
+    await sheet.getByRole('tab',{name:'Статблок',exact:true}).click();
+    await sheet.getByLabel('Скорость: Ходьба',{exact:true}).fill('30');
+    await sheet.getByLabel('Скорость: Полёт',{exact:true}).fill('60');
+    await sheet.getByLabel('Парение',{exact:true}).check();
+    await until(async()=> (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId)?.data?.speed==='30 фт, полёт 60 фт (парение)','canonical speed persisted');
+
+    await sheet.getByLabel('Новый ресурс',{exact:true}).fill('Легендарные действия');
+    await sheet.getByLabel('Максимум нового ресурса',{exact:true}).fill('3');
+    await sheet.getByLabel('Режим восстановления',{exact:true}).selectOption('turn');
+    let snaps = master.received.filter(m=>m.type==='snapshot').length;
+    await sheet.getByRole('button',{name:'+ Ресурс',exact:true}).click();
+    await sheet.getByText('Легендарные действия',{exact:true}).waitFor();
+    await waitResync(snaps);
+
+    await sheet.getByLabel('Новый ресурс',{exact:true}).fill('Дыхание огня');
+    await sheet.getByLabel('Максимум нового ресурса',{exact:true}).fill('1');
+    await sheet.getByLabel('Режим восстановления',{exact:true}).selectOption('recharge');
+    snaps = master.received.filter(m=>m.type==='snapshot').length;
+    await sheet.getByRole('button',{name:'+ Ресурс',exact:true}).click();
+    await sheet.getByText('Дыхание огня',{exact:true}).waitFor();
+    await waitResync(snaps);
+
+    // Заклинания (mobTemplate mode): sets ONLY slots.1.total, NO sheet-level Осталось (slots.1.left)
+    await sheet.getByRole('tab',{name:'Заклинания',exact:true}).click();
+    const circle1 = sheet.locator('.spell-circle[aria-label="1 круг"]');
+    assert.equal(await circle1.getByLabel('Осталось',{exact:true}).count(),0,'mob template spellbook omits sheet-level slots.1.left');
+    await circle1.getByRole('button',{name:'разрешить правку ячеек',exact:true}).click();
+    const totalInput = circle1.getByLabel('Всего ячеек',{exact:true});
+    await totalInput.fill('3');
+    await totalInput.press('Enter');
+    await until(async()=> (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId)?.data?.slots?.['1']?.total===3,'slot total saved');
+    await closeSheet(master);
+
+    // 2. Place THREE independent tokens of the same template
+    for (let i = 0; i < 3; i++) {
+      const tok = (await command('token.add',{character_id:mobId,x:140+i*110,y:210})).payload.token;
+      tokIds.push(tok.id);
+    }
+    const [t1Id, t2Id, t3Id] = tokIds;
+    await until(()=>master.evaluate(ids=>ids.every(id=>window.observedStage.tokens.has(id)),tokIds),'3 mob tokens rendered');
+
+    // Select t1 -> open Instance Gameplay Sheet from TokenCard
+    await master.evaluate(id=>window.observedStage.select(id),t1Id);
+    await master.locator('.token-card').waitFor();
+    await master.locator('.token-card').getByRole('button',{name:'Открыть лист',exact:true}).click();
+    const instSheet = master.locator('.mob-instance-sheet');
+    await instSheet.waitFor();
+
+    // Mobile 360px responsiveness check on Instance Gameplay Sheet
+    await master.setViewportSize({width:360,height:850});
+    assert.equal(await instSheet.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true,'instance sheet fits 360px');
+    await master.setViewportSize({width:1280,height:900});
+
+    // Temp HP grant (12) -> verify TokenCard +12 & PixiJS hpText "40+12/40", then explicit choice replace with 8
+    await instSheet.getByLabel('Временные хиты',{exact:true}).fill('12');
+    await instSheet.getByRole('button',{name:'Выдать врем. HP',exact:true}).click();
+    await until(async()=>{
+      const view = await master.evaluate(id=>window.observedStage.tokens.get(id)?.hpText?.text,t1Id);
+      return view==='40+12/40';
+    },'PixiJS HP bar shows main + Temp HP label');
+    assert.ok((await master.locator('.token-card .card-stat-temp').textContent()).includes('+12'),'TokenCard shows Temp HP');
+
+    await instSheet.getByLabel('Временные хиты',{exact:true}).fill('8');
+    await instSheet.getByRole('button',{name:'Выдать врем. HP',exact:true}).click();
+    await instSheet.getByRole('region',{name:'Выбор временных хитов'}).waitFor();
+    await instSheet.getByRole('button',{name:'Заменить на 8',exact:true}).click();
+    await until(async()=> (await master.evaluate(id=>window.observedStage.tokens.get(id)?.hpText?.text,t1Id))==='40+8/40','explicit temp HP replacement applied');
+
+    // Damage -15 absorbs 8 Temp HP then 7 main HP -> 33/40
+    const instDmg = instSheet.getByRole('textbox',{name:'изменить хиты на',exact:true});
+    await instDmg.fill('-15');await instDmg.press('Enter');
+    await until(async()=> (await scene(master)).tokens.find(t=>t.id===t1Id)?.hp===33,'damage applied via token.state');
+
+    // Spend turn resource (3 -> 1), spend recharge resource (1 -> 0), spend 1st-circle slot (3 -> 2)
+    await instSheet.getByRole('button',{name:'Потратить Легендарные действия',exact:true}).click();
+    await instSheet.getByRole('button',{name:'Потратить Легендарные действия',exact:true}).click();
+    await instSheet.getByRole('button',{name:'Потратить Дыхание огня',exact:true}).click();
+    await instSheet.getByRole('button',{name:'Потратить ячейку 1 круга',exact:true}).first().click();
+    await until(async()=>{
+      const t = (await scene(master)).tokens.find(x=>x.id===t1Id);
+      return t?.instance_state?.slots?.['1']===2 && Object.values(t?.instance_state?.resources??{}).includes(0);
+    },'instance resources & slot spent');
+
+    // Silent turn rest: restores turn resource to 3, NEVER auto-recharges recharge resource, emits ZERO public chat
+    const chatBeforeRest = observer.received.filter(m=>m.type==='chat').length;
+    await instSheet.getByRole('button',{name:'Начало хода',exact:true}).click();
+    await until(async()=>{
+      const t = (await scene(master)).tokens.find(x=>x.id===t1Id);
+      const vals = Object.values(t?.instance_state?.resources??{}).sort();
+      return vals.length===2 && vals[0]===0 && vals[1]===3;
+    },'turn rest restored turn resource without auto-recharging recharge');
+    assert.equal(observer.received.filter(m=>m.type==='chat').length,chatBeforeRest,'silent NPC rest leaks nothing to chat');
+
+    // Manual recharge button restores recharge resource 0 -> 1
+    await instSheet.getByRole('button',{name:'Перезарядить',exact:true}).click();
+    await until(async()=>{
+      const t = (await scene(master)).tokens.find(x=>x.id===t1Id);
+      const vals = Object.values(t?.instance_state?.resources??{}).sort();
+      return vals.length===2 && vals[0]===1 && vals[1]===3;
+    },'manual recharge restored recharge resource');
+
+    // Switch to Template Editor and edit hp.max -> 50 WITHOUT resetting existing tokens t1/t2/t3
+    await instSheet.getByRole('button',{name:'Редактор шаблона',exact:true}).click();
+    await sheet.getByRole('tab',{name:'Главное',exact:true}).click();
+    await sheet.getByRole('button',{name:'Редактировать',exact:true}).click();
+    const maxHpInput = sheet.getByLabel('Хиты',{exact:true});
+    await maxHpInput.fill('50');await maxHpInput.press('Enter');
+    await until(async()=> (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId)?.data?.hp?.max===50,'template max HP updated');
+
+    const tokensBeforeRestart = (await scene(master)).tokens;
+    const st1 = tokensBeforeRestart.find(t=>t.id===t1Id);
+    const st2 = tokensBeforeRestart.find(t=>t.id===t2Id);
+    const st3 = tokensBeforeRestart.find(t=>t.id===t3Id);
+    assert.equal(st1.hp,33);assert.equal(st1.instance_state.slots['1'],2);
+    assert.equal(st2.hp,40);assert.equal(st2.instance_state.temp_hp,0);assert.equal(st2.instance_state.slots['1'],3);
+    assert.equal(st3.hp,40);assert.equal(st3.instance_state.temp_hp,0);assert.equal(st3.instance_state.slots['1'],3);
+
+    // Non-GM player sees ZERO private instance_state / Temp HP / mob template
+    const playerScene = await scene(observer);
+    const pt1 = playerScene.tokens.find(t=>t.id===t1Id);
+    assert.equal(pt1.instance_state,null,'player never receives foreign mob instance_state');
+    assert.equal((await stageToken(observer,t1Id)).hpVisible,false,'player never sees foreign mob HP bar');
+
+    // Restart server + reload verifies durable persistence & absence of sheet-level slots.1.left
+    await restartServer();
+    await master.reload();
+    await until(()=>master.evaluate(async id=>Boolean((await import('/src/state/store.ts')).useUi.getState().characters[id]),mobId),'mob reloaded after server restart');
+    const persistedChar = (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId);
+    assert.equal('left' in (persistedChar.data.slots?.['1'] ?? {}),false,'no sheet-level slots.1.left persisted on mob');
+    assert.equal(persistedChar.data.actions[0].title,'Огненный клинок');
+    assert.equal(persistedChar.data.bonusActions[0].title,'Рывок пламени');
+    assert.equal(persistedChar.data.legendaryActions[0].title,'Удар хвостом');
+    assert.equal(persistedChar.data.lairActions[0].title,'Вспышка магмы');
+    const persistedT1 = (await scene(master)).tokens.find(t=>t.id===t1Id);
+    assert.equal(persistedT1.hp,33);assert.equal(persistedT1.instance_state.slots['1'],2);
+  } finally {
+    await master.setViewportSize({width:1280,height:900}).catch(()=>{});
+    for (const id of tokIds) await command('token.remove',{id}).catch(()=>{});
+    if (mobId) await command('character.delete',{id:mobId}).catch(()=>{});
+    await master.close();
+    await observer.close();
+  }
 });

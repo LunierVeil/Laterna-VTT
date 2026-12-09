@@ -204,7 +204,13 @@ def create_command_dispatcher(
                 if name.startswith("character."):
                     if name == "character.created":
                         await hub.send(websocket, protocol.reply(name, payload, command.id))
-                    await publish_character(name, payload, command.name != "character.update" or "portrait" in command.payload.get("set", {}))
+                    set_fields = command.payload.get("set") if isinstance(command.payload.get("set"), dict) else {}
+                    refresh_tokens = (
+                        command.name != "character.update"
+                        or "portrait" in set_fields
+                        or "token_image" in set_fields
+                    )
+                    await publish_character(name, payload, refresh_tokens)
                     return
                 if name == "scene.deleted":
                     visual_lighting.forget(command.payload.get("id"))

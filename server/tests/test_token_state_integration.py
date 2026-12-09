@@ -683,3 +683,189 @@ def test_pb21_b1_f01_resource_identity_reuse_and_legacy_normalization(tmp_path):
             await engine.dispose()
 
     asyncio.run(check())
+
+
+def test_pb21_b2_mob_spellbook_slots_contract_and_token_image(tmp_path, monkeypatch):
+    """PB-21B2 Section 7 & 4: mob templates store only slots.<1..9>.total (never slots.N.left),
+    character.counter is rejected on mob slots, legacy slots.N.left is handled non-destructively,
+    PC SpellBook stays untouched, and token_image overrides portrait for placed tokens."""
+    from app import command_support
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / ("a" * 32 + ".png")).write_bytes(b"png-a")
+    (uploads / ("b" * 32 + ".png")).write_bytes(b"png-b")
+    monkeypatch.setattr(command_support, "UPLOAD_DIR", uploads)
+    db_file = tmp_path / "b2_slots_contract.sqlite"
+
+    async def check():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                c1 = Campaign(id="c1", name="C1", active_scene_id="s1")
+                s1 = Scene(id="s1", campaign_id="c1", name="S1")
+                gm1 = User(id="gm1", campaign_id="c1", name="GM1", password_hash="x", is_gm=True)
+                db.add_all([c1, s1, gm1])
+                await db.flush()
+                actor = Actor("gm1", "GM1", True, campaign_id="c1")
+
+                _, created = await handlers.character_create(db, c1, actor, {"name": "Лич", "system": "mob"})
+                mob_id = created["character"]["id"]
+
+                # Direct writes to slots.N.left and invalid slot bounds are REJECTED on mob
+                for bad_slots in (
+                    {"slots.1.left": 2},
+                    {"slots.1": {"total": 4, "left": 2}},
+                    {"slots": {"1": {"total": 4, "left": 2}}},
+                    {"slots.0.total": 2},
+                    {"slots.10.total": 2},
+                    {"slots.1.total": -1},
+                    {"slots.1.total": 100},
+                    {"slots.1.total": True},
+                    {"slots": "bad"},
+                ):
+                    with pytest.raises(CommandError):
+                        await handlers.character_update(db, c1, actor, {"id": mob_id, "set": bad_slots})
+
+                # character.counter and character.list on mob slots are REJECTED
+                with pytest.raises(CommandError):
+                    await handlers.character_counter(db, c1, actor, {
+                        "id": mob_id, "path": "slots.1.left", "delta": -1, "max_path": "slots.1.total",
+                    })
+                with pytest.raises(CommandError):
+                    await handlers.character_counter(db, c1, actor, {
+                        "id": mob_id, "path": "slots.1.total", "delta": 1,
+                    })
+                with pytest.raises(CommandError):
+                    await handlers.character_list(db, c1, actor, {
+                        "id": mob_id, "path": "slots", "op": "add", "item": {"total": 3},
+                    })
+
+                # Valid slots.<1..9>.total writes succeed and do not reset placed tokens
+                _, saved = await handlers.character_update(db, c1, actor, {
+                    "id": mob_id, "set": {"hp.max": 50, "slots.1.total": 4, "slots.2.total": 2},
+                })
+                assert saved["character"]["data"]["slots"] == {"1": {"total": 4}, "2": {"total": 2}}
+                _, t1_ev = await handlers.token_add(db, s1, actor, {"character_id": mob_id, "x": 70, "y": 70})
+                t1_id = t1_ev["token"]["id"]
+                assert t1_ev["token"]["instance_state"]["slots"] == {"1": 4, "2": 2}
+                _, spent = await handlers.token_state(db, s1, actor, {"id": t1_id, "op": "slot", "level": 1, "delta": -2})
+                assert spent["token"]["instance_state"]["slots"]["1"] == 2
+                # Updating template max does NOT reset existing token's remaining count
+                await handlers.character_update(db, c1, actor, {"id": mob_id, "set": {"slots.1.total": 5}})
+                t1_row = await db.get(Token, t1_id)
+                assert json.loads(t1_row.state_json)["slots"]["1"] == 2
+
+                # Legacy DB row containing pre-B2 slots.1.left: non-destructive on unrelated edits, stripped on slots edit/copy
+                legacy_caster = Character(
+                    id="legacy-caster", campaign_id="c1", owner_id="gm1", name="Старый маг",
+                    system="mob",
+                    data_json=json.dumps({
+                        "hp": {"max": 30},
+                        "slots": {"1": {"total": 4, "left": 1, "note": "keep"}},
+                        "portrait": "/uploads/" + "a" * 32 + ".png",
+                    }),
+                )
+                db.add(legacy_caster)
+                await db.flush()
+                # Unrelated edit preserves legacy DB without crash; new token initializes from total=4 (not left=1)
+                await handlers.character_update(db, c1, actor, {"id": "legacy-caster", "set": {"hp.max": 35}})
+                _, lt_ev = await handlers.token_add(db, s1, actor, {"character_id": "legacy-caster", "x": 140, "y": 70})
+                assert lt_ev["token"]["instance_state"]["slots"] == {"1": 4}
+                # Copy strips stale left while keeping total and note
+                _, copied = await handlers.character_copy(db, c1, actor, {"id": "legacy-caster"})
+                assert copied["character"]["data"]["slots"]["1"] == {"total": 4, "note": "keep"}
+                # Editing slots strips stale left cleanly
+                _, edited_slots = await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"slots.1.total": 3},
+                })
+                assert edited_slots["character"]["data"]["slots"]["1"] == {"total": 3, "note": "keep"}
+
+                # token_image vs portrait fallback for _mob_portrait
+                portrait_url = "/uploads/" + "a" * 32 + ".png"
+                token_img_url = "/uploads/" + "b" * 32 + ".png"
+                assert handlers._mob_portrait(legacy_caster) == portrait_url
+                await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"token_image": token_img_url},
+                })
+                assert handlers._mob_portrait(legacy_caster) == token_img_url
+                await handlers.character_update(db, c1, actor, {
+                    "id": "legacy-caster", "set": {"token_image": None},
+                })
+                assert handlers._mob_portrait(legacy_caster) == portrait_url
+
+                # PC (dnd5e) SpellBook semantics remain 100% untouched
+                pc = Character(
+                    id="pc-wizard", campaign_id="c1", owner_id="gm1", name="Волшебник",
+                    system="dnd5e", data_json=json.dumps({"slots": {"1": {"total": 4}}}),
+                )
+                db.add(pc)
+                await db.flush()
+                _, pc_spent = await handlers.character_counter(db, c1, actor, {
+                    "id": "pc-wizard", "path": "slots.1.left", "delta": -1, "max_path": "slots.1.total",
+                })
+                assert pc_spent["character"]["data"]["slots"]["1"] == {"total": 4, "left": 3}
+                _, pc_set = await handlers.character_update(db, c1, actor, {
+                    "id": "pc-wizard", "set": {"slots.1.left": 2},
+                })
+                assert pc_set["character"]["data"]["slots"]["1"]["left"] == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
+
+
+def test_pb21_b2_token_image_refreshes_tokens(client, gm, two_players, scene_id):
+    """PB-21B2: updating token_image broadcasts tokens_refresh and overrides portrait_url."""
+    from uuid import uuid4
+    from app.config import UPLOAD_DIR
+    from .conftest import grant_uploaded
+
+    alice, _ = two_players
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    portrait_name = uuid4().hex + ".png"
+    token_img_name = uuid4().hex + ".png"
+    (UPLOAD_DIR / portrait_name).write_bytes(b"portrait")
+    (UPLOAD_DIR / token_img_name).write_bytes(b"tokenimg")
+    grant_uploaded(client, gm, portrait_name)
+    grant_uploaded(client, gm, token_img_name)
+    portrait_url = f"/uploads/{portrait_name}"
+    token_img_url = f"/uploads/{token_img_name}"
+
+    with client.websocket_connect(f"/ws/scene/{scene_id}", headers=gm) as g, \
+         client.websocket_connect(f"/ws/scene/{scene_id}", headers=alice["headers"]) as p:
+        g.receive_json()
+        p.receive_json()
+        g.send_text(json.dumps({
+            "id": "b2-img-create",
+            "name": "character.create",
+            "payload": {"name": "Токен-образ", "system": "mob"},
+        }))
+        char = recv_until(g, lambda m: m.get("cmd_id") == "b2-img-create")["payload"]["character"]
+        tok = run(g, "b2-img-tok", "token.add", {"x": 210, "y": 210, "character_id": char["id"]})["payload"]["token"]
+        recv_until(p, lambda m: m.get("cmd_id") == "b2-img-tok")
+        try:
+            # Setting portrait, then overriding with token_image, MUST broadcast tokens_refresh
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": char["id"], "set": {"portrait": portrait_url}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("portrait") == portrait_url)
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+
+            g.send_text(json.dumps({
+                "name": "character.update",
+                "payload": {"id": char["id"], "set": {"token_image": token_img_url}},
+            }))
+            recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("token_image") == token_img_url)
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")
+            snap = client.get(f"/api/scenes/{scene_id}", headers=gm).json()
+            linked = next(t for t in snap["tokens"] if t["id"] == tok["id"])
+            assert linked["portrait_url"] == token_img_url
+        finally:
+            run(g, "b2-img-rm", "token.remove", {"id": tok["id"]})
+            g.send_text(json.dumps({"name": "character.delete", "payload": {"id": char["id"]}}))
+            recv_until(g, lambda m: m.get("type") == "character_deleted" and m["id"] == char["id"])
+            recv_until(p, lambda m: m.get("type") == "tokens_refresh")

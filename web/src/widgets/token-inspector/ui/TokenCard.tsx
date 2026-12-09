@@ -119,6 +119,12 @@ export function TokenCard({
         <>
           <div className="card-stats">
             {tile("Хиты", hp !== undefined ? `${hp}${stats.max ? `/${stats.max}` : ""}` : undefined)}
+            {view?.health?.temp !== undefined && view.health.temp > 0 && (
+              <div className="card-stat card-stat-temp" title="Временные хиты">
+                <span className="card-stat-label">Врем.</span>
+                <span className="card-stat-value">+{view.health.temp}</span>
+              </div>
+            )}
             {tile(view!.badgeLabel, stats.badge)}
             {tile("Скор.", stats.speed)}
           </div>
