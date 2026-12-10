@@ -215,7 +215,7 @@ hashes и отозванные права; backup не изменён.
 Матрица завершена: Windows Profile22 + Portable22, Linux36 и шесть целевых
 Portable повторов настоящего CI ZIP — PASS. Разные source snapshots, их точный
 diff, boot IDs, source hashes и исходные Red/незавершённые попытки сохранены в
-[обезличенном evidence](PB10_QUALIFICATION_EVIDENCE.md).
+обезличенных материалах квалификации PR #106.
 Source qualification применяется к совпадающим storage/commit files.
 После неё отдельно закрыт T08 parent guard (S5): восемь Red→Green сценариев
 запрещают foreign active_scene_id перед DTO/login/select и foreign parent UUID

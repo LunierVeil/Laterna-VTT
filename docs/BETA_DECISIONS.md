@@ -42,7 +42,7 @@ backup/restore до работы с данными. Нельзя обходит�
 
 Instance backup содержит все кампании, media и необходимые ключи; его нельзя
 передавать игроку как экспорт кампании. Alpha upgrade копирует и проверяет данные,
-не уничтожает исходник. Platform guarantees ограничены [qualification evidence](PB10_QUALIFICATION_EVIDENCE.md).
+не уничтожает исходник. Platform guarantees зафиксированы в [PB10_IMPLEMENTATION.md](PB10_IMPLEMENTATION.md).
 
 ## Не объявлять готовым
 

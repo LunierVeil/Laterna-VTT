@@ -153,7 +153,7 @@ pre-upgrade backups, Alembic lifecycle, offline activation и campaign context.
 активации новой версии и не запускайте старый reader на новой схеме.
 
 [Recovery runbook](PB07_RECOVERY_RUNBOOK.md), [backup CLI](PB06_BACKUP.md),
-[платформенные гарантии](PB10_QUALIFICATION_EVIDENCE.md). Изменение runtime durability
+[платформенные гарантии](PB10_IMPLEMENTATION.md). Изменение runtime durability
 требует соответствующей повторной qualification; документационная чистка сама
 по себе не подтверждает новые FS/OS гарантии.
 

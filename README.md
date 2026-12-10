@@ -111,7 +111,7 @@ Docker и network ограничения описаны в [DEVELOPMENT](docs/DE
 Проверяемые инструкции: [DataHome](docs/PB05_DATAHOME.md),
 [backup/restore](docs/PB06_BACKUP.md), [recovery](docs/PB07_RECOVERY_RUNBOOK.md),
 [offline activation](docs/PB08C_OFFLINE_ACTIVATION.md).
-Известные ограничения: [BUGS](docs/BUGS.md), включая незакрытую ручную приёмку
+Известные ограничения и открытые ручные проверки: [CI_CD.md](docs/CI_CD.md#известные-открытые-ручные-проверки-и-профиль-замера) и [GitHub Issues](https://github.com/LunierVeil/Laterna-VTT/issues), включая незакрытую ручную приёмку
 Porthole; [shader cache, Issue #16](https://github.com/LunierVeil/Laterna-VTT/issues/16).
 Полная полевая OS/network поддержка не следует из прохождения автотестов.
 
