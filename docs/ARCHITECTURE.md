@@ -816,7 +816,7 @@ Server projections, UI data, lifecycle scopes различаются: один G
 смене сцены не вводится, открытый лист и прежние drafts сохраняются. Порядок snapshot/
 events, seq/rollback, PixiJS callbacks и существующие partial transitions прежние.
 FSD-08a не реализовал новые reset/reconnect policies и stale-response guards.
-После его merge отдельно согласован FSD-08b; [Структура и allowlist](FSD_MIGRATION_PLAN.md#статус-fsd-08a-в-текущем-pr).
+После его merge отдельно согласован FSD-08b; действующие границы и allowlist описаны в [FSD_SYSTEM_BOUNDARIES.md](FSD_SYSTEM_BOUNDARIES.md).
 
 ## Lifecycle состояния FSD-08b
 

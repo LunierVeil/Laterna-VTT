@@ -25,7 +25,7 @@ master. Упоминания DRAFT/будущей реализации в исх
 [PB-05 DataHome](PB05_DATAHOME.md), [PB-06 backup/restore](PB06_BACKUP.md),
 [PB-07 snapshot/gates](PB07_AUTOMATIC_BACKUP.md), [PB-08A/B](PB08_ALEMBIC.md),
 [PB-08C и Windows PERSIST](PB08C_OFFLINE_ACTIVATION.md) и
-[квалификация PB-08](PB08C_QUALIFICATION_EVIDENCE.md) задают действующие гарантии.
+квалификация PB-08 ([PB08C_OFFLINE_ACTIVATION.md](PB08C_OFFLINE_ACTIVATION.md)) задают действующие гарантии.
 Исторические закрытые Windows gates в ранних разделах PB-08A/B читаются
 с актуальным контрактом PB-08C.
 

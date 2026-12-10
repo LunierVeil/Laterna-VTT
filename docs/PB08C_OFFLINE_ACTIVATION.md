@@ -1,7 +1,7 @@
 # PB-08C · Offline Copy Upgrade with Explicit Activation
 
 Linux-профиль и кандидат Windows NTFS для независимого review в [Draft #100](https://github.com/LunierVeil/Laterna-VTT/pull/100).
-[Managed Cutover](PB08C_DURABLE_CUTOVER.md) и его PoC сохранены как исследования.
+Исторический вариант Managed Cutover и его PoC сохранены в истории Git как исследования.
 Условия #49, включая Windows и испытания после внезапного выключения, действуют
 до полной приёмки.
 
@@ -81,7 +81,7 @@ rollback journal. Preflight под действующими locks принима
 журнал или полностью нулевой 28-байтный заголовок с неизменной identity.
 Неоднозначные заголовки, WAL и SHM сохраняют HOLD. Миграции и snapshot
 по-прежнему создают автономную SQLite в DELETE. Результаты для NTFS приведены в
-[журнале квалификации](PB08C_QUALIFICATION_EVIDENCE.md).
+материалах квалификации PR #100.
 Сценарий `confirmed-write` сигнализирует сразу после успешного
 `SessionLocal.commit()`. Сессия и lifespan backend остаются открытыми до
 выключения или перезагрузки ВМ. После включения проверяется новая запись.
@@ -124,7 +124,7 @@ Prepare принимает абсолютные `-AlphaServer` и `-Destination`
 Статический Windows gate открыт после независимой приёмки PERSIST + EXTRA
 и платформенной квалификации HEAD `949aabc25f5494f90b9e452c78ec8f48e1499c41`.
 [Независимое review](https://github.com/LunierVeil/Laterna-VTT/pull/100#pullrequestreview-6100217679)
-и [журнал квалификации](PB08C_QUALIFICATION_EVIDENCE.md#квалификация-кандидата-persist).
+и результаты квалификации кандидата persist (PR #100).
 Вызовы `MoveFileExW` с write-through и `FlushFileBuffers` являются частью
 кандидатного протокола. Неуспешный барьер завершает операцию без выдачи допуска.
 
