@@ -59,11 +59,23 @@ export function connectScene({
   // выделение от прошлой к ней не относятся.
   buffered.current = { socket, scene: null, events: [] };
   ui.beginScene();
-  const offDisconnect = socket.onDisconnect(() => {
+  const offDisconnect = socket.onDisconnect((code) => {
     catalog?.cancel();
     catalog = undefined;
     needsCatalog = true;
-    if (isActive()) ui.setConnected(false);
+    if (isActive()) {
+      ui.setConnected(false);
+      // Security-related resync (1013): purge stale private DTOs immediately
+      // before reconnect completes so revoked data does not linger in UI.
+      if (code === 1013) {
+        buffered.current.scene = null;
+        buffered.current.events = [];
+        seenRolls.current.clear();
+        setAnimatedRoll(null);
+        stageRef.current?.purgePrivateProjections();
+        ui.purgePrivateProjections();
+      }
+    }
   });
 
   const off = socket.on((msg) => {
@@ -156,7 +168,7 @@ export function connectScene({
       ui.putCharacter(msg.character);
       return;
     }
-    if (msg.type === "character_deleted") {
+    if (msg.type === "character_deleted" || msg.type === "character_revoked") {
       catalog?.changed(msg.id);
       ui.dropCharacter(msg.id);
       return;

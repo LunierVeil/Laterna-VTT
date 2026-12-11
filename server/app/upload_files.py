@@ -37,3 +37,23 @@ def upload_references(value):
         elif isinstance(item, list):
             stack.extend(item)
     return names
+
+
+def upload_field_references(value, prefix: str = "") -> set[tuple[str, str]]:
+    """Collect (field_path, upload_name) pairs for reference-level media authorization."""
+    refs: set[tuple[str, str]] = set()
+    stack: list[tuple[str, object]] = [(prefix, value)]
+    while stack:
+        path, item = stack.pop()
+        if isinstance(item, str) and item.startswith('/uploads/'):
+            name = item.removeprefix('/uploads/')
+            if UPLOAD_NAME.fullmatch(name):
+                refs.add((path, name))
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                child_path = f"{path}.{key}" if path else str(key)
+                stack.append((child_path, child))
+        elif isinstance(item, list):
+            for child in item:
+                stack.append((path, child))
+    return refs

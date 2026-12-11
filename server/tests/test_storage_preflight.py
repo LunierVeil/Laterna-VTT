@@ -215,7 +215,7 @@ def test_linux_first_run_has_revision_and_active_scene(install):
     with sqlite3.connect(home / "lanterna.db") as conn:
         version = conn.execute("SELECT name FROM sqlite_schema WHERE name = 'alembic_version'").fetchone()
         assert version == ("alembic_version",)
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0003_token_instance_state",)]
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [("0004_access_policy",)]
         assert conn.execute("SELECT COUNT(*) FROM campaigns JOIN scenes ON scenes.id=campaigns.active_scene_id").fetchone() == (1,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 

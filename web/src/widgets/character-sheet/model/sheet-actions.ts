@@ -3,10 +3,11 @@ import type { SheetActions } from "../../../entities/character/ui/sheet-port";
 const DISCONNECTED_MSG = "Нет связи с сервером — дождитесь переподключения";
 
 /** Connected host supplies the live hidden-roll preference, not a captured snapshot. */
-export function createSheetActions(id: string, send: (name: string, payload: Record<string, unknown>) => string | void,
+export function createSheetActions(id: string, send: (name: string, payload: Record<string, unknown>, revert?: () => void) => string | false | void,
   hidden: () => boolean, local: Pick<SheetActions, "close" | "error" | "uploadPortrait">): SheetActions {
-  const dispatch = (name: string, payload: Record<string, unknown>): boolean => {
-    const sent = send(name, payload);
+  const dispatch = (name: string, payload: Record<string, unknown>, revert?: () => void): boolean => {
+    const sent = revert ? send(name, payload, revert) : send(name, payload);
+    if (sent === false) return false;
     if (sent === "") {
       local.error(DISCONNECTED_MSG);
       return false;
@@ -15,7 +16,7 @@ export function createSheetActions(id: string, send: (name: string, payload: Rec
   };
   return {
     ...local,
-    set: (path, value) => dispatch("character.update", { id, set: { [path]: value } }),
+    set: (path, value, revert) => dispatch("character.update", { id, set: { [path]: value } }, revert),
     setMany: changes => dispatch("character.update", { id, set: changes }),
     rename: name => dispatch("character.update", { id, name: name ?? "" }),
     remove: () => dispatch("character.delete", { id }),

@@ -50,9 +50,11 @@ def test_pb10_is_a_child_revision():
     scripts = ScriptDirectory.from_config(settings)
     pb10 = scripts.get_revision("0002_campaign_context")
     assert pb10.down_revision == "0001_alpha_baseline"
+    pb21 = scripts.get_revision("0003_token_instance_state")
+    assert pb21.down_revision == "0002_campaign_context"
     head = scripts.get_revision(scripts.get_current_head())
-    assert head.revision == "0003_token_instance_state"
-    assert head.down_revision == "0002_campaign_context"
+    assert head.revision == "0004_access_policy"
+    assert head.down_revision == "0003_token_instance_state"
 
 
 @contextmanager

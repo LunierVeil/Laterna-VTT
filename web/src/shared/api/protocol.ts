@@ -146,9 +146,10 @@ export type ServerMessage =
   | { type: "campaign"; active_scene_id: string; active_scene_name?: string; scenes?: SceneInfo[]; folders?: SceneFolder[]; users: UserInfo[]; invites?: InviteInfo[] }
   // Сессии нет или она кончилась - на экран входа.
   | { type: "auth_required" }
-  // Лист приходит только владельцу и мастерам.
+  // Лист приходит авторизованным получателям в их проекции.
   | { type: "character"; character: Character }
   | { type: "character_deleted"; id: string }
+  | { type: "character_revoked"; id: string }
   | { type: "reply"; name: string; payload: any; cmd_id: string | null };
 
 /** Лист персонажа. data - JSON по схеме листа (web/src/sheets). */
@@ -159,6 +160,10 @@ export interface Character {
   system: string;
   data: Record<string, unknown>;
   source_format: string | null;
+  access_tier?: "gm" | "owner" | "reader" | "temp_reader";
+  can_edit?: boolean;
+  can_manage_acl?: boolean;
+  access?: { mode: "gm_only" | "all" | "selected"; user_ids: string[]; revision: number };
 }
 
 export interface UserInfo {

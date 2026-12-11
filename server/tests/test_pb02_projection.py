@@ -130,12 +130,11 @@ def test_hidden_event_noop_reveal_revoke_and_media(client, gm, world):
             assert added['name'] == 'token.added'
             assert added['payload']['token']['portrait_url'] == world.files['portrait']
             assert added['payload']['token'].get('hp') is None
-            # Existing UI permits reusing an already shared portrait. This is
-            # different from laundering a still-private URL without permission.
+            # PB-12A F04a: read-only visibility of a foreign token's portrait never
+            # grants attach/share permission on the player's own token (anti-laundering).
             copied = run(p, 'pb02-copy-visible-portrait', 'token.update',
                          {'id': world.own, 'image_url': world.files['portrait']})
-            assert copied['name'] == 'token.updated'
-            run(p, 'pb02-copy-clean', 'token.update', {'id': world.own, 'image_url': None})
+            assert copied['type'] == 'error' and copied['message'] == 'изображение недоступно'
             for headers in world.headers:
                 for key in ('portrait', 'token'):
                     allowed = client.get(world.files[key], headers=headers)

@@ -29,7 +29,7 @@ from .pre_upgrade import (
 )
 from .schema_catalog import (
     CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION,
-    SchemaState, inspect_schema, schema_revision,
+    TOKEN_INSTANCE_STATE_REVISION, SchemaState, inspect_schema, schema_revision,
 )
 from .storage_lock import own_storage
 from .storage_preflight import _SQLITE_SIDECARS, _entry, check_storage, open_quiescent_sqlite
@@ -319,8 +319,9 @@ def _retire(root: Path, legacy: Path, *, prepare: bool = False) -> None:
 
 _VALID_TARGETS = {
     SOURCE_REVISION: frozenset({INITIAL_REVISION}),
-    INITIAL_REVISION: frozenset({CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION}),
-    CAMPAIGN_CONTEXT_REVISION: frozenset({CURRENT_REVISION}),
+    INITIAL_REVISION: frozenset({CAMPAIGN_CONTEXT_REVISION, TOKEN_INSTANCE_STATE_REVISION, CURRENT_REVISION}),
+    CAMPAIGN_CONTEXT_REVISION: frozenset({TOKEN_INSTANCE_STATE_REVISION, CURRENT_REVISION}),
+    TOKEN_INSTANCE_STATE_REVISION: frozenset({CURRENT_REVISION}),
 }
 
 

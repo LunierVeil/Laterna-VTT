@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { contextualUrl } from "../../../shared/api/campaign-context";
 import { safeUpload } from "../../../shared/api/upload";
 import type { SheetActions } from "../../../entities/character/ui/sheet-port";
@@ -43,13 +43,32 @@ export function MobSpeedEditor({
 }: {
   speed: unknown;
   connected?: boolean;
-  onChange: (next: string | null) => boolean | void;
+  onChange: (next: string | null, revert?: () => void) => boolean | void;
 }) {
-  const parsed = parseSpeeds(speed);
+  const canonical = typeof speed === "string" ? speed : null;
+  const pending = useRef<(string | null)[]>([]);
+  const [draft, setDraft] = useState<string | null | undefined>();
+  useLayoutEffect(() => {
+    // Canonical DTOs reconcile display, not command acceptance. The transport
+    // retains cmd_id-bound rollback callbacks even when values coincide.
+    // Earlier projections preserve later input; disconnect never replays it.
+    const projected = pending.current.indexOf(canonical);
+    pending.current = connected && projected >= 0 ? pending.current.slice(projected + 1) : [];
+    setDraft(pending.current[pending.current.length - 1]);
+  }, [canonical, connected]);
+  const value = draft === undefined ? canonical : draft;
+  const parsed = parseSpeeds(value);
   const update = (patch: Partial<ParsedSpeeds>) => {
     if (!connected) return;
-    const next = formatSpeeds({ ...parsed, ...patch });
-    onChange(next || null);
+    const next = formatSpeeds({ ...parsed, ...patch }) || null;
+    if (next === value) return;
+    const revert = () => {
+      pending.current = [];
+      setDraft(undefined);
+    };
+    if (onChange(next, revert) === false) return;
+    pending.current.push(next);
+    setDraft(next);
   };
   const numField = (label: string, key: "walk" | "fly" | "swim" | "climb" | "burrow") => (
     <label className="sheet-field" key={key}>

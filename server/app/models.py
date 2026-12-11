@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import DEFAULT_GRID_SIZE
@@ -357,3 +357,169 @@ class Character(Base):
             "data": json.loads(self.data_json or "{}"),
             "source_format": self.source_format,
         }
+
+
+def _ts_check(column: str) -> str:
+    """Strict SQLite storage check for canonical DATETIME text (mirrors 0004 DDL)."""
+    return (
+        f"(typeof({column}) = 'text'"
+        f" AND strftime('%Y-%m-%d %H:%M:%S', substr({column}, 1, 19), '+0 days') IS NOT NULL"
+        f" AND strftime('%Y-%m-%d %H:%M:%S', substr({column}, 1, 19), '+0 days') = substr({column}, 1, 19)"
+        f" AND (length({column}) = 19 OR (length({column}) BETWEEN 21 AND 26"
+        f" AND substr({column}, 20, 1) = '.' AND substr({column}, 21) NOT GLOB '*[^0-9]*')))"
+    )
+
+
+def _id_check(column: str) -> str:
+    return f"(typeof({column}) = 'text' AND length({column}) BETWEEN 1 AND 36)"
+
+
+class ObjectAcl(Base):
+    """Explicit Object ACL (gm_only | all | selected) for protected resources."""
+
+    __tablename__ = "object_acls"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "object_kind", "object_id"),
+        CheckConstraint("object_kind IN ('character', 'material', 'handout', 'media_asset')"),
+        CheckConstraint(f"{_id_check('id')} AND {_id_check('campaign_id')} AND {_id_check('object_id')}"),
+        CheckConstraint("mode IN ('gm_only', 'all', 'selected')"),
+        CheckConstraint("typeof(revision) = 'integer' AND revision >= 1"),
+        CheckConstraint(_ts_check("updated_at")),
+        Index("ix_object_acls_campaign_kind_mode", "campaign_id", "object_kind", "mode"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"))
+    object_kind: Mapped[str] = mapped_column(String(32))
+    object_id: Mapped[str] = mapped_column(String(36))
+    mode: Mapped[str] = mapped_column(String(16), default="gm_only")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ObjectAclTarget(Base):
+    """Selected recipients for an ObjectAcl with mode='selected'."""
+
+    __tablename__ = "object_acl_targets"
+    __table_args__ = (
+        CheckConstraint(f"{_id_check('acl_id')} AND {_id_check('campaign_id')} AND {_id_check('user_id')}"),
+        Index("ix_object_acl_targets_campaign_user", "campaign_id", "user_id"),
+    )
+
+    acl_id: Mapped[str] = mapped_column(ForeignKey("object_acls.id", ondelete="CASCADE"), primary_key=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class CampaignPermission(Base):
+    """Campaign-wide toggles for GM-controllable gameplay permissions (PB-12B2 API)."""
+
+    __tablename__ = "campaign_permissions"
+    __table_args__ = (
+        CheckConstraint("permission_key IN ('companion.create', 'map.draw', 'map.ping')"),
+        CheckConstraint(_id_check("campaign_id")),
+        CheckConstraint("typeof(enabled) = 'integer' AND enabled IN (0, 1)"),
+        CheckConstraint(_ts_check("updated_at")),
+    )
+
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), primary_key=True)
+    permission_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class UserPermissionOverride(Base):
+    """Per-user allow/deny override for GM-controllable gameplay permissions."""
+
+    __tablename__ = "user_permission_overrides"
+    __table_args__ = (
+        CheckConstraint("permission_key IN ('companion.create', 'map.draw', 'map.ping')"),
+        CheckConstraint(f"{_id_check('campaign_id')} AND {_id_check('user_id')}"),
+        CheckConstraint("effect IN ('allow', 'deny')"),
+        CheckConstraint(_ts_check("updated_at")),
+        Index("ix_user_perm_overrides_user", "user_id"),
+    )
+
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    permission_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    effect: Mapped[str] = mapped_column(String(16))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AccessGrant(Base):
+    """Temporary object access, consumable companion grants and trusted entitlements."""
+
+    __tablename__ = "access_grants"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "user_id", "consumed_request_key"),
+        CheckConstraint("grant_kind IN ('companion_once', 'object_temp', 'class_entitlement')"),
+        CheckConstraint("source_type IN ('gm_assigned', 'server_ruleset')"),
+        CheckConstraint(
+            f"{_id_check('id')} AND {_id_check('campaign_id')} AND {_id_check('user_id')}"
+            f" AND (created_by IS NULL OR {_id_check('created_by')})"
+        ),
+        CheckConstraint("source_ref IS NULL OR (typeof(source_ref) = 'text' AND length(source_ref) BETWEEN 1 AND 120)"),
+        CheckConstraint("typeof(can_transfer) = 'integer' AND can_transfer IN (0, 1)"),
+        CheckConstraint(
+            f"{_ts_check('created_at')}"
+            f" AND (expires_at IS NULL OR {_ts_check('expires_at')})"
+            f" AND (consumed_at IS NULL OR {_ts_check('consumed_at')})"
+            f" AND (revoked_at IS NULL OR {_ts_check('revoked_at')})"
+        ),
+        CheckConstraint("expires_at IS NULL OR julianday(expires_at) > julianday(created_at)"),
+        CheckConstraint("revoked_at IS NULL OR julianday(revoked_at) >= julianday(created_at)"),
+        CheckConstraint(
+            "(consumed_at IS NULL AND consumed_by_object_id IS NULL AND consumed_request_key IS NULL)"
+            " OR ("
+            "grant_kind = 'companion_once'"
+            " AND consumed_at IS NOT NULL"
+            " AND julianday(consumed_at) >= julianday(created_at)"
+            " AND consumed_by_object_id IS NOT NULL"
+            " AND typeof(consumed_by_object_id) = 'text'"
+            " AND length(trim(consumed_by_object_id)) > 0"
+            " AND consumed_request_key IS NOT NULL"
+            " AND typeof(consumed_request_key) = 'text'"
+            " AND length(trim(consumed_request_key)) > 0"
+            ")"
+        ),
+        CheckConstraint(
+            "(grant_kind = 'object_temp'"
+            " AND target_kind IS NOT NULL"
+            " AND target_kind IN ('character', 'material', 'handout', 'media_asset')"
+            " AND target_id IS NOT NULL"
+            " AND typeof(target_id) = 'text'"
+            " AND length(trim(target_id)) > 0"
+            " AND expires_at IS NOT NULL"
+            " AND can_transfer = 0)"
+            " OR (grant_kind = 'companion_once'"
+            " AND target_kind IS NULL"
+            " AND target_id IS NULL"
+            " AND can_transfer = 0)"
+            " OR (grant_kind = 'class_entitlement'"
+            " AND target_kind IS NULL"
+            " AND target_id IS NULL"
+            " AND can_transfer = 0"
+            " AND source_ref IS NOT NULL"
+            " AND length(trim(source_ref)) > 0)"
+        ),
+        Index("ix_access_grants_campaign_user_kind", "campaign_id", "user_id", "grant_kind"),
+        Index("ix_access_grants_campaign_target", "campaign_id", "target_kind", "target_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    grant_kind: Mapped[str] = mapped_column(String(32))
+    target_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(32), default="gm_assigned")
+    source_ref: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    can_transfer: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_by_object_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    consumed_request_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

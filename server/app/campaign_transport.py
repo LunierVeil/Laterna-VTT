@@ -130,6 +130,27 @@ class CampaignTransport:
                     if hasattr(context, "actor"):
                         fresh = await resolve(db, context.actor.session)
                         valid = fresh is not None and same_principal(fresh.actor, context.actor)
+                        if valid and path.startswith("/uploads/"):
+                            from .media_access import allowed_upload
+                            try:
+                                valid = await allowed_upload(db, path.removeprefix("/uploads/"), context.actor.session)
+                            except Exception:
+                                valid = False
+                        elif valid and path.startswith("/api/characters"):
+                            from .access_policy import resolve_character_access, project_character_for
+                            from .models import Character
+                            # Compare the complete issued projection, including effective
+                            # tier and fields. Expiry needs no DB commit; alternate grants
+                            # may still authorize exactly the same DTO.
+                            try:
+                                for dto in getattr(request.state, "character_projections", ()):
+                                    char = await db.get(Character, dto["id"])
+                                    access = await resolve_character_access(db, fresh, char) if char is not None else None
+                                    if access is None or project_character_for(char, access) != dto:
+                                        valid = False
+                                        break
+                            except Exception:
+                                valid = False
                     else:
                         fresh = await owner(db, request.cookies.get(OWNER_COOKIE))
                         valid = fresh is not None and fresh.token_hash == context.token_hash
@@ -142,9 +163,11 @@ class CampaignTransport:
                     blocked = True
                     started = True
                     scene = path.startswith("/api/scenes/")
-                    hidden = scene or path.startswith("/uploads/")
-                    detail = "scene not found" if scene else "Not Found" if hidden else "нужно войти"
-                    await JSONResponse({"detail": detail}, status_code=404 if hidden else 401,
+                    character_item = path.startswith("/api/characters/") and len(path) > len("/api/characters/")
+                    hidden = scene or character_item or path.startswith("/uploads/")
+                    character_list = path == "/api/characters"
+                    detail = "scene not found" if scene else "персонаж не найден" if character_item else "Not Found" if hidden else "нужно войти"
+                    await JSONResponse({"detail": detail}, status_code=404 if hidden else 409 if character_list else 401,
                                        headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})(scope, receive, send)
                     return
             if message["type"] == "http.response.start":

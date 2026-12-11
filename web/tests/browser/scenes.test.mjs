@@ -69,6 +69,8 @@ test('Fog images: repeated reveal restores sprite pixels without rebuilding stag
  const master=await pageFor(gm),observer=await pageFor(player);await probe(observer,sceneId);
  const upload=async()=>{const r=await gm.request.post(`${api}/api/uploads`,{data:await master.locator('canvas').screenshot(),headers:{'Content-Type':'image/png'}});assert.equal(r.status(),200);return(await r.json()).url;};
  const portrait=await upload(),custom=await upload(),secretURL=await upload(),tokens=[];
+ const ownUpload=await player.request.post(`${api}/api/uploads`,{data:await master.locator('canvas').screenshot(),headers:{'Content-Type':'image/png'}});
+ assert.equal(ownUpload.status(),200);const ownPortrait=(await ownUpload.json()).url;
  for(const system of ['dnd5e','mob']){
   const c=(await command('character.create',{name:`Fog ${system}`,system})).payload.character;
   await command('character.update',{id:c.id,set:{portrait,'hp.max':15}});
@@ -79,7 +81,11 @@ test('Fog images: repeated reveal restores sprite pixels without rebuilding stag
  }
  const npc=(await command('token.add',{x:3255,y:1005,name:'NPC without sheet',image_url:custom})).payload.token;tokens.push({id:npc.id,url:custom});
  const mine=(await command('character.create',{name:'Own visible hero'},observer)).payload.character;
- await command('character.update',{id:mine.id,set:{portrait}},observer);
+ const rejected=randomUUID();
+ await observer.evaluate(({id,character,portrait})=>{window.delivered=[];probe.send(JSON.stringify({id,name:'character.update',payload:{id:character,set:{portrait}}}));},{id:rejected,character:mine.id,portrait});
+ const denial=await until(()=>observer.evaluate(id=>delivered.find(m=>m.cmd_id===id),rejected),'foreign portrait refused');
+ assert.equal(denial.type,'error');assert.match(denial.message,/изображение недоступно/);
+ await command('character.update',{id:mine.id,set:{portrait:ownPortrait}},observer);
  const owned=(await command('token.add',{x:3325,y:1005,character_id:mine.id},observer)).payload.token;
  const secretStart=observer.received.length;
  const secret=(await command('token.add',{x:3395,y:1005,layer:'gm',image_url:secretURL})).payload.token;
@@ -90,7 +96,7 @@ test('Fog images: repeated reveal restores sprite pixels without rebuilding stag
   return {url:v.imageUrl,width,height,hash,bytes:pixels.length};
  },id);
  const before=new Map();
- for(const p of [master,observer])for(const t of [...tokens,{id:owned.id,url:portrait}]){
+ for(const p of [master,observer])for(const t of [...tokens,{id:owned.id,url:ownPortrait}]){
   const rendered=await until(async()=>{const v=await image(p,t.id);return v?.url===t.url&&v.bytes>0?v:null;},'initial rendered image');
   if(p===observer)before.set(t.id,rendered);
  }

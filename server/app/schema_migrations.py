@@ -11,7 +11,8 @@ from sqlalchemy.engine import Connection
 
 from .schema_catalog import (
     CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, HISTORICAL_REVISIONS, INITIAL_REVISION,
-    REVISION_CATALOG_SHA256, SchemaState, has_active_campaign_scene, inspect_schema, schema_revision,
+    REVISION_CATALOG_SHA256, TOKEN_INSTANCE_STATE_REVISION, SchemaState,
+    has_active_campaign_scene, inspect_schema, schema_revision,
 )
 from .storage_preflight import UPGRADE_STAGING_PREFIX, _entry
 
@@ -30,9 +31,9 @@ def stamp_alpha_staging(connection: Connection) -> None:
 def upgrade_beta_staging(connection: Connection, *, active_campaign_id: str | None = None) -> None:
     """The existing offline protocol owns this stopped, fenced private copy."""
     def select_active(conn: Connection, source_revision: str) -> None:
-        if source_revision == CAMPAIGN_CONTEXT_REVISION:
+        if source_revision in (CAMPAIGN_CONTEXT_REVISION, TOKEN_INSTANCE_STATE_REVISION):
             if active_campaign_id is not None:
-                raise ValueError("Переход с 0002 сохраняет существующую активную кампанию.")
+                raise ValueError("Переход с 0002/0003 сохраняет существующую активную кампанию.")
             if not has_active_campaign_scene(conn.connection.driver_connection):
                 raise ValueError("The existing campaign has no valid active scene.")
             return

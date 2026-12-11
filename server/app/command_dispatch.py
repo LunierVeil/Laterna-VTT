@@ -25,7 +25,7 @@ log = logging.getLogger("laterna")
 
 def create_command_dispatcher(
     *, hub: Hub, previews, can_see, recipient_current, scene_snapshot, prepare_token_views,
-    publish_scene_event, publish_campaign, publish_character, message_for,
+    publish_scene_event, publish_campaign, publish_character, publish_access_change, before_access_removal, message_for,
 ):
     """Bind application projections and transport effects at composition time."""
     async def _handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
@@ -184,6 +184,13 @@ def create_command_dispatcher(
                         raise CommandError("изображение недоступно")
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
+                    # Handler validation has succeeded, but removed grants are
+                    # still visible in a separate committed read. Drain expiry
+                    # before evidence disappears; commit's existing delivery
+                    # barrier then fences any in-flight protected payload.
+                    if name in {"grant.revoked", "character.deleted"}:
+                        char_id = payload["__character_id"] if name == "grant.revoked" else payload["id"]
+                        await before_access_removal(char_id)
                     publishing()
                     await commit(db)
                 except CommandError as exc:
@@ -201,9 +208,27 @@ def create_command_dispatcher(
                     message = payload["message"]
                     await hub.broadcast_all_each(lambda a: protocol.chat(message_for(message, a)))
                     return
+                if name in ("acl.updated", "grant.created", "grant.revoked"):
+                    char_id = payload.pop("__character_id", None)
+                    before_audience = payload.pop("__before", {})
+                    after_audience = payload.pop("__after", {})
+                    await hub.send(websocket, protocol.reply(name, payload, command.id))
+                    if char_id:
+                        await publish_access_change(char_id, before_audience, after_audience)
+                    return
                 if name.startswith("character."):
                     if name == "character.created":
-                        await hub.send(websocket, protocol.reply(name, payload, command.id))
+                        from .access_policy import project_character_for, resolve_character_access
+                        from .campaign_context import resolve as resolve_ctx
+                        from .gameplay_visibility import Witnessed
+                        from .models import Character
+                        ctx = await resolve_ctx(db, actor.session)
+                        char_row = await db.get(Character, payload["character"]["id"])
+                        access = await resolve_character_access(db, ctx, char_row) if ctx and char_row else None
+                        if char_row is not None and access is not None:
+                            reply_payload = {**payload, "character": project_character_for(char_row, access)}
+                            msg = Witnessed(protocol.reply(name, reply_payload, command.id), None, access_stamp=access.stamp(char_row))
+                            await hub.send(websocket, msg)
                     set_fields = command.payload.get("set") if isinstance(command.payload.get("set"), dict) else {}
                     refresh_tokens = (
                         command.name != "character.update"

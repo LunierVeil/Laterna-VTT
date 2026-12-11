@@ -1262,6 +1262,20 @@ def test_pb21_b2_f08_legacy_null_state_json_lazy_init_and_acl(client, gm, two_pl
                     await db.execute(sa_update(Token).where(Token.id == corrupt_tok["id"]).values(hp=21, state_json="{corrupted"))
                     await db.commit()
 
+            # Drain every recipient's accepted FIFO before bypassing the normal
+            # mutation/publication lifecycle with raw legacy-fixture SQL. A stale
+            # queued token frame correctly fails its LOS witness with 1013.
+            async def drain_fixture_delivery():
+                import asyncio
+                from app.hub import hub
+                from app.campaign_lifecycle import operation
+                # Capture after the preceding command has finished its complete
+                # fanout, then release admission so queued writers can drain.
+                async with operation():
+                    receipts = [d.last_receipt for d in hub._deliveries.values() if d.last_receipt is not None]
+                async with asyncio.timeout(5):
+                    assert all(await asyncio.gather(*receipts))
+            client.portal.call(drain_fixture_delivery)
             client.portal.call(seed_legacy_rows)
 
             # Verify REST projection (token_for) BEFORE first mutation

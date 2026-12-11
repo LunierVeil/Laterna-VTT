@@ -4,6 +4,8 @@ import type { ServerMessage } from "./protocol";
 
 type Listener = (msg: ServerMessage) => void;
 
+const MAX_PENDING_CHARACTER_EDITS = 64;
+
 interface Pending {
   revert: () => void;
 }
@@ -19,9 +21,9 @@ interface Pending {
 export class SceneSocket {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
-  private disconnectListeners = new Set<() => void>();
+  private disconnectListeners = new Set<(code?: number) => void>();
   get sequence() { return this.lastSeq; }
-  onDisconnect(listener: () => void) {this.disconnectListeners.add(listener); return () => {this.disconnectListeners.delete(listener);};}
+  onDisconnect(listener: (code?: number) => void) {this.disconnectListeners.add(listener); return () => {this.disconnectListeners.delete(listener);};}
   private pending = new Map<string, Pending>();
   private lastSeq = -1;
   private closedByUs = false;
@@ -64,7 +66,7 @@ export class SceneSocket {
         if (Date.now() - this.lastMessage > 45000) ws.close();
       }, 5000);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev?: { code?: number }) => {
       if (this.ws !== ws) return;
       clearInterval(this.watchdog);
       if (this.closedByUs || this.boundEpoch !== campaignEpoch()) {this.pending.clear(); return;}
@@ -72,7 +74,7 @@ export class SceneSocket {
       // знаем, дошли они или нет. Снапшот при переподключении всё равно
       // перезатрёт состояние.
       this.revertAll();
-      for (const listener of this.disconnectListeners) listener();
+      for (const listener of this.disconnectListeners) listener(ev?.code);
       this.retry += 1;
       this.retryTimer = setTimeout(() => this.connect(), Math.min(1000 * this.retry, 8000));
     };
@@ -140,6 +142,7 @@ export class SceneSocket {
       msg.type === "reply" ||
       msg.type === "character" ||
       msg.type === "character_deleted" ||
+      msg.type === "character_revoked" ||
       msg.type === "ping"
     ) {
       this.emit(msg);
@@ -188,6 +191,13 @@ export class SceneSocket {
       return "";
     }
     if (this.ws?.readyState !== WebSocket.OPEN) return id;
+    // Character DTOs have no command ID. Never treat an unrelated projection
+    // as acceptance: keep rejection callbacks until an authoritative reset,
+    // bounding them with the existing authorized resync (without replay).
+    if (optimistic && name === "character.update" && this.pending.size >= MAX_PENDING_CHARACTER_EDITS) {
+      void this.resync();
+      return "";
+    }
     if (optimistic) {
       optimistic.apply();
       this.pending.set(id, { revert: optimistic.revert });

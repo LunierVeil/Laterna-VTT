@@ -9,7 +9,8 @@ export interface SheetOps {
   roll?: (formula: string, label: string) => boolean | void;
 }
 export interface SheetActions extends SheetOps {
-  set: (path: string, value: unknown) => boolean | void;
+  /** Return value is dispatch only; revert follows the matching command error or transport reset. */
+  set: (path: string, value: unknown, revert?: () => void) => boolean | void;
   setMany: (changes: Record<string, unknown>) => boolean | void;
   roll: (formula: string, label: string) => boolean | void;
   rename: (name: unknown) => boolean | void;

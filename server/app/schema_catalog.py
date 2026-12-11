@@ -7,16 +7,23 @@ import sqlite3
 
 INITIAL_REVISION = "0001_alpha_baseline"
 CAMPAIGN_CONTEXT_REVISION = "0002_campaign_context"
-CURRENT_REVISION = "0003_token_instance_state"
+TOKEN_INSTANCE_STATE_REVISION = "0003_token_instance_state"
+CURRENT_REVISION = "0004_access_policy"
 ALPHA_CATALOG_SHA256 = "9ad6459f345338d3cb76f5720090000b2f56bf2d1f439cfb53513d5979700c4b"
 CAMPAIGN_CONTEXT_CATALOG_SHA256 = "347606fe288e231b5e14a6ce212b3db75b9c7fd2bd47ee4575a4b6dd337be7a2"
-CURRENT_CATALOG_SHA256 = "6cb28c2b13132efbf420622fa4a51ffab482694e4cb3aac395fa291c4bc8e439"
+TOKEN_INSTANCE_STATE_CATALOG_SHA256 = "6cb28c2b13132efbf420622fa4a51ffab482694e4cb3aac395fa291c4bc8e439"
+CURRENT_CATALOG_SHA256 = "e6f33c04464cd3792e978ace0f39b60bbb49d9b9ab822e61571cf04896ba6aa1"
 REVISION_CATALOG_SHA256 = {
     INITIAL_REVISION: ALPHA_CATALOG_SHA256,
     CAMPAIGN_CONTEXT_REVISION: CAMPAIGN_CONTEXT_CATALOG_SHA256,
+    TOKEN_INSTANCE_STATE_REVISION: TOKEN_INSTANCE_STATE_CATALOG_SHA256,
     CURRENT_REVISION: CURRENT_CATALOG_SHA256,
 }
-HISTORICAL_REVISIONS = frozenset({INITIAL_REVISION, CAMPAIGN_CONTEXT_REVISION})
+HISTORICAL_REVISIONS = frozenset({
+    INITIAL_REVISION,
+    CAMPAIGN_CONTEXT_REVISION,
+    TOKEN_INSTANCE_STATE_REVISION,
+})
 
 
 class SchemaState(StrEnum):
@@ -98,6 +105,41 @@ def has_active_campaign_scene(connection: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
+def access_policy_integrity_valid(connection: sqlite3.Connection) -> bool:
+    """Logical cross-campaign integrity checks for 0004_access_policy tables.
+
+    SQLite foreign keys alone cannot prove that two referenced rows belong to
+    the same campaign or that polymorphic target_id points to an existing row.
+    """
+    checks = (
+        # object_acls for characters must point to an existing character in the same campaign.
+        "SELECT 1 FROM object_acls a LEFT JOIN characters c ON c.id = a.object_id "
+        "WHERE a.object_kind = 'character' AND (c.id IS NULL OR c.campaign_id != a.campaign_id) LIMIT 1",
+        # object_acl_targets must match both their parent ACL and target user's campaign.
+        "SELECT 1 FROM object_acl_targets t "
+        "JOIN object_acls a ON a.id = t.acl_id "
+        "JOIN users u ON u.id = t.user_id "
+        "WHERE t.campaign_id != a.campaign_id OR u.campaign_id != t.campaign_id LIMIT 1",
+        # user_permission_overrides must reference a user in the same campaign.
+        "SELECT 1 FROM user_permission_overrides o JOIN users u ON u.id = o.user_id "
+        "WHERE u.campaign_id != o.campaign_id LIMIT 1",
+        # access_grants user_id must belong to the grant's campaign.
+        "SELECT 1 FROM access_grants g JOIN users u ON u.id = g.user_id "
+        "WHERE u.campaign_id != g.campaign_id LIMIT 1",
+        # access_grants non-null created_by must belong to the grant's campaign.
+        "SELECT 1 FROM access_grants g JOIN users u ON u.id = g.created_by "
+        "WHERE g.created_by IS NOT NULL AND u.campaign_id != g.campaign_id LIMIT 1",
+        # object_temp grants targeting characters must reference an existing character in the same campaign.
+        "SELECT 1 FROM access_grants g LEFT JOIN characters c ON c.id = g.target_id "
+        "WHERE g.grant_kind = 'object_temp' AND g.target_kind = 'character' "
+        "AND (c.id IS NULL OR c.campaign_id != g.campaign_id) LIMIT 1",
+    )
+    for sql in checks:
+        if connection.execute(sql).fetchone() is not None:
+            return False
+    return True
+
+
 def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
     """Classify schema and integrity without issuing write statements.
 
@@ -112,6 +154,8 @@ def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
         if state not in (SchemaState.ALPHA, SchemaState.LEGACY_REVISION, SchemaState.CURRENT):
             return state
         if connection.execute("PRAGMA main.foreign_key_check").fetchone() is not None:
+            return SchemaState.INVALID
+        if state is SchemaState.CURRENT and not access_policy_integrity_valid(connection):
             return SchemaState.INVALID
         return state
     except sqlite3.DatabaseError:

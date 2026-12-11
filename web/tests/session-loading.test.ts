@@ -96,3 +96,14 @@ test("snapshot identity retains the validated campaign pair without a second res
   assert.equal(raw.getState().sessionEpoch,epoch);assert.equal(lease(),true);assert.equal(raw.getState().connected,true);
   assert.equal(raw.getState().characters.kept.id,"kept");assert.equal(raw.getState().me?.generation,7);cleanup();
 });
+
+test("security projection purge rejects an already pending catalog without resetting identity", async t => {
+  bridge.setMe(player); const pending = await requests(t);
+  const {loadCharacters} = await import("../src/app/session/useCampaignScene.ts");
+  const load = loadCharacters(), lease = bridge.captureSession();
+  bridge.purgePrivateProjections();
+  pending[0].reply([character("stale-private")]);
+  await load.settled;
+  assert.deepEqual(raw.getState().characters, {});
+  assert.equal(lease(), true);
+});

@@ -200,3 +200,30 @@ test("auth_required is delivered and prevents retry after the server closes",t=>
   t.mock.timers.tick(60000);
   assert.deepEqual(messages,[{type:"auth_required"}]);assert.equal(h.peers.length,1);
 });
+
+test("Character projections and unrelated errors never acknowledge a rollback registration", t => {
+  const h=transport(t),s=h.create();let reverted=0;
+  const id=s.send("character.update",{id:"c",set:{speed:"90 фт"}},{apply(){},revert(){reverted++;}});
+  h.peers[0].receive({type:"character",character:{id:"other",data:{speed:"90 фт"}}});
+  h.peers[0].receive({type:"character",character:{id:"c",data:{speed:"90 фт"}}});
+  h.peers[0].receive({type:"error",cmd_id:"unrelated",message:"other command refused"});
+  assert.equal(reverted,0);
+  h.peers[0].receive({type:"error",cmd_id:id,message:"speed refused"});
+  assert.equal(reverted,1);
+  h.peers[0].receive({type:"error",cmd_id:id,message:"duplicate"});
+  assert.equal(reverted,1);
+  h.peers[0].close();t.mock.timers.tick(1000);
+  assert.deepEqual(h.peers[1].sent,[],"reconnect never replays rejected edits");
+});
+
+test("unacknowledgeable Character edits are bounded and recover via authorized resync", t => {
+  const h=transport(t),s=h.create();let reverted=0;
+  for(let i=0;i<64;i++) {
+    assert.notEqual(s.send("character.update",{id:"c",set:{speed:`${i} фт`}},{apply(){},revert(){reverted++;}}),"");
+    h.peers[0].receive({type:"character",character:{id:"c",data:{speed:`${i} фт`}}});
+  }
+  assert.equal(s.send("character.update",{id:"c",set:{speed:"100 фт"}},{apply(){throw Error("over budget edit applied");},revert(){throw Error("over budget edit registered");}}),"");
+  assert.equal(h.peers[0].sent.length,64);assert.equal(reverted,64);assert.equal(h.peers[0].closed,true);
+  t.mock.timers.tick(1000);h.peers[1].receive({type:"snapshot",seq:1,scene:{}});
+  assert.deepEqual(h.peers[1].sent,[]);assert.equal(reverted,64);
+});

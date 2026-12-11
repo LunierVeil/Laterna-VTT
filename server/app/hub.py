@@ -48,6 +48,8 @@ class Hub:
         if ws in self._deliveries:
             raise RuntimeError("Transport already managed")
         delivery = Delivery(self, scene_id, ws, actor)
+        from .access_policy import _now_utc
+        delivery.expiry_cursor = (_now_utc(), "")
         self._deliveries[ws] = delivery
         return delivery
 

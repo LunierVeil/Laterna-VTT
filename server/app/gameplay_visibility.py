@@ -30,9 +30,22 @@ _capacity = threading.BoundedSemaphore(1)
 
 class Witnessed(dict):
     """Internal provenance, NOT a DTO field; json serializes dictionary keys only."""
-    def __init__(self, data, stamp):
+    def __init__(self, data, stamp, *, access_stamp=None):
         super().__init__(data)
         self.los_stamp = stamp
+        self.access_stamp = access_stamp
+
+    def __deepcopy__(self, memo):
+        from copy import deepcopy
+        copied = Witnessed(
+            {deepcopy(k, memo): deepcopy(v, memo) for k, v in self.items()},
+            deepcopy(self.los_stamp, memo),
+            access_stamp=deepcopy(self.access_stamp, memo),
+        )
+        for attr in ("visual_stamp", "preview_source", "preview_epoch", "preview_stream"):
+            if hasattr(self, attr):
+                setattr(copied, attr, deepcopy(getattr(self, attr), memo))
+        return copied
 
 
 @dataclass(frozen=True, slots=True)
