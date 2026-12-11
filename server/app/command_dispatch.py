@@ -25,7 +25,7 @@ log = logging.getLogger("laterna")
 
 def create_command_dispatcher(
     *, hub: Hub, previews, can_see, recipient_current, scene_snapshot, prepare_token_views,
-    publish_scene_event, publish_campaign, publish_character, publish_access_change, message_for,
+    publish_scene_event, publish_campaign, publish_character, publish_access_change, before_access_removal, message_for,
 ):
     """Bind application projections and transport effects at composition time."""
     async def _handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
@@ -184,6 +184,13 @@ def create_command_dispatcher(
                         raise CommandError("изображение недоступно")
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
+                    # Handler validation has succeeded, but removed grants are
+                    # still visible in a separate committed read. Drain expiry
+                    # before evidence disappears; commit's existing delivery
+                    # barrier then fences any in-flight protected payload.
+                    if name in {"grant.revoked", "character.deleted"}:
+                        char_id = payload["__character_id"] if name == "grant.revoked" else payload["id"]
+                        await before_access_removal(char_id)
                     publishing()
                     await commit(db)
                 except CommandError as exc:

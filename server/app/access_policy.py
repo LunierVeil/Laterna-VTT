@@ -981,15 +981,17 @@ async def cleanup_user_access(db: AsyncSession, campaign: Campaign, user: User) 
     )
 
 
-async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None):
+async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None, character_id=None):
     """Bounded keyset scan per live transport; no historical-ID cache or eviction.
 
     Reconnect/restart has no stale server queue and obtains a fresh catalog. Each
     tab scans expiries since its admission, including delayed notifier ticks.
+    A targeted pre-commit read checks the still-committed source about to be
+    removed. It must not advance the global cursor past other pending expiries.
     """
     moment = now or _now_utc()
     ts, gid = cursor
-    grants = (await db.scalars(select(AccessGrant).where(
+    query = select(AccessGrant).where(
         AccessGrant.campaign_id == campaign_id,
         AccessGrant.user_id == user_id,
         AccessGrant.grant_kind == "object_temp",
@@ -997,7 +999,10 @@ async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None):
         AccessGrant.revoked_at.is_(None),
         AccessGrant.expires_at <= moment,
         (AccessGrant.expires_at > ts) | ((AccessGrant.expires_at == ts) & (AccessGrant.id > gid)),
-    ).order_by(AccessGrant.expires_at, AccessGrant.id).limit(MAX_EXPIRED_TRACKING))).all()
+    )
+    if character_id is not None:
+        query = query.where(AccessGrant.target_id == character_id)
+    grants = (await db.scalars(query.order_by(AccessGrant.expires_at, AccessGrant.id).limit(MAX_EXPIRED_TRACKING))).all()
     readable = {}
     for grant in grants:
         if not grant_row_valid(grant):
@@ -1007,6 +1012,8 @@ async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None):
             readable[grant.target_id] = char is not None and user_id in await character_audience_map(db, campaign_id, char, now=moment)
         if not readable[grant.target_id]:
             return True, cursor
+    if character_id is not None:
+        return False, cursor
     if len(grants) == MAX_EXPIRED_TRACKING:
         return False, (assume_utc(grants[-1].expires_at), grants[-1].id)
     return False, (moment, "")

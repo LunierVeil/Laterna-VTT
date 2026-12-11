@@ -1236,7 +1236,7 @@ async def publish_access_change(char_id: str, before_audience: dict, after_audie
             await hub.send(ws, {"type": "character_revoked", "id": char_id})
 
 
-async def notify_expired_temp_grants() -> None:
+async def notify_expired_temp_grants(*, character_id: str | None = None) -> None:
     """Proactively notify connected clients of expired object_temp grants without sliding-window misses."""
     from .access_policy import expired_temp_batch
     try:
@@ -1246,7 +1246,7 @@ async def notify_expired_temp_grants() -> None:
                 if actor.is_gm or delivery is None or delivery.retired:
                     continue
                 async with projection_session() as db:
-                    lost, cursor = await expired_temp_batch(db, actor.campaign_id, actor.id, delivery.expiry_cursor)
+                    lost, cursor = await expired_temp_batch(db, actor.campaign_id, actor.id, delivery.expiry_cursor, character_id=character_id)
                 # No per-connection proof that a DTO reached this tab. Never send its ID.
                 # The existing fail-closed writer discards queued protected data and
                 # requests authorized reload. New transports start at the current time.
@@ -1290,6 +1290,7 @@ handle_raw, handle_campaign = create_command_dispatcher(
     publish_campaign=publish_campaign,
     publish_character=publish_character,
     publish_access_change=publish_access_change,
+    before_access_removal=lambda char_id: notify_expired_temp_grants(character_id=char_id),
     message_for=message_for,
 )
 

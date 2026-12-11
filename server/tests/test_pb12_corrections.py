@@ -109,9 +109,12 @@ def test_f04_corrupt_chain_ws_delete_rolls_back_every_row(client, command, corru
         cid = _ws_send(ws, "character.create", {"name": "Protected cleanup", "owner_id": uid})["payload"]["character"]["id"]
         _ws_send(ws, "acl.set", {"object_kind": "character", "object_id": cid, "mode": "selected", "user_ids": [uid]})
         gid = _ws_send(ws, "grant.create", {"user_id": uid, "grant_kind": "object_temp", "target_kind": "character", "target_id": cid, "expires_in_seconds": 60})["payload"]["grant"]["id"]
+        original = {}
         async def inject():
             async with persistence.SessionLocal() as db:
                 acl = (await db.scalars(select(ObjectAcl).where(ObjectAcl.object_id == cid))).one()
+                original["acl_id"] = acl.id
+                original["creator"] = (await db.get(AccessGrant, gid)).created_by
                 if corruption == "missing_target_user":
                     await db.execute(update(ObjectAclTarget).where(ObjectAclTarget.acl_id == acl.id).values(user_id="absent"))
                 elif corruption == "missing_grantee":
@@ -134,15 +137,37 @@ def test_f04_corrupt_chain_ws_delete_rolls_back_every_row(client, command, corru
                     await db.execute(text("INSERT INTO user_permission_overrides VALUES (:campaign, :user, 'map.draw', 'corrupt', 'bad')"), {"campaign": acl.campaign_id, "user": uid})
                 await db.commit()
                 await db.execute(text("PRAGMA ignore_check_constraints=OFF"))
-        client.portal.call(inject)
         async def snapshot():
             async with persistence.SessionLocal() as db:
                 tables = [r[0] for r in (await db.execute(text("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"))).all()]
                 return {t: (await db.execute(text('SELECT * FROM "' + t + '" ORDER BY rowid'))).all() for t in tables}
-        before = client.portal.call(snapshot)
-        result = _ws_send(ws, command, {"id": cid if command == "character.delete" else uid})
-        assert result["type"] == "error"
-        assert client.portal.call(snapshot) == before
+        async def restore_injected_rows():
+            # This shared temporary DB must pass the next lifespan's preflight.
+            # Repair only injected fixture corruption, after rollback equality
+            # was asserted; never reset the DB or bypass production checks.
+            async with persistence.SessionLocal() as db:
+                aid = original["acl_id"]
+                if corruption == "missing_target_user":
+                    await db.execute(update(ObjectAclTarget).where(ObjectAclTarget.acl_id == aid, ObjectAclTarget.user_id == "absent").values(user_id=uid))
+                elif corruption == "missing_grantee":
+                    await db.execute(update(AccessGrant).where(AccessGrant.id == gid).values(user_id=uid))
+                elif corruption in {"missing_creator", "foreign_creator"}:
+                    await db.execute(update(AccessGrant).where(AccessGrant.id == gid).values(created_by=original["creator"]))
+                elif corruption == "missing_parent_acl":
+                    await db.execute(update(ObjectAclTarget).where(ObjectAclTarget.acl_id == "absent", ObjectAclTarget.user_id == uid).values(acl_id=aid))
+                elif corruption == "missing_object":
+                    await db.execute(update(ObjectAcl).where(ObjectAcl.id == aid).values(object_id=cid))
+                else:
+                    await db.execute(text("DELETE FROM user_permission_overrides WHERE user_id=:user AND permission_key='map.draw'"), {"user": uid})
+                await db.commit()
+        try:
+            client.portal.call(inject)
+            before = client.portal.call(snapshot)
+            result = _ws_send(ws, command, {"id": cid if command == "character.delete" else uid})
+            assert result["type"] == "error"
+            assert client.portal.call(snapshot) == before
+        finally:
+            client.portal.call(restore_injected_rows)
 
 
 def test_reg07_actual_queued_access_stamp_blocks_owner_downgrade(client):
@@ -247,16 +272,27 @@ def test_f06_corrupt_acl_cannot_authorize_or_partially_mutate(client, column, va
         ws.receive_json(); ws.receive_json()
         cid = _ws_send(ws, "character.create", {"name": "Corrupt persisted ACL"})["payload"]["character"]["id"]
         _ws_send(ws, "acl.set", {"object_kind": "character", "object_id": cid, "mode": "all"})
+        async def read_original():
+            async with persistence.SessionLocal() as db:
+                return (await db.execute(text(f"SELECT {column} FROM object_acls WHERE object_id=:id"), {"id": cid})).scalar_one()
+        original = client.portal.call(read_original)
+        async def restore_injected_value():
+            async with persistence.SessionLocal() as db:
+                await db.execute(text(f"UPDATE object_acls SET {column}=:value WHERE object_id=:id"), {"value": original, "id": cid})
+                await db.commit()
         async def inject():
             async with persistence.SessionLocal() as db:
                 await db.execute(text("PRAGMA ignore_check_constraints=ON"))
                 await db.execute(text(f"UPDATE object_acls SET {column}=:value WHERE object_id=:id"), {"value": value, "id": cid})
                 await db.commit()
                 await db.execute(text("PRAGMA ignore_check_constraints=OFF"))
-        client.portal.call(inject)
-        assert client.get(f"/api/characters/{cid}", headers=player).status_code == 404
-        assert _ws_send(ws, "acl.set", {"object_kind": "character", "object_id": cid, "mode": "selected", "user_ids": [uid]})["type"] == "error"
-        async def unchanged():
-            async with persistence.SessionLocal() as db:
-                return (await db.execute(text(f"SELECT mode,{column} FROM object_acls WHERE object_id=:id"), {"id": cid})).one()
-        assert tuple(client.portal.call(unchanged)) == ("all", value)
+        try:
+            client.portal.call(inject)
+            assert client.get(f"/api/characters/{cid}", headers=player).status_code == 404
+            assert _ws_send(ws, "acl.set", {"object_kind": "character", "object_id": cid, "mode": "selected", "user_ids": [uid]})["type"] == "error"
+            async def unchanged():
+                async with persistence.SessionLocal() as db:
+                    return (await db.execute(text(f"SELECT mode,{column} FROM object_acls WHERE object_id=:id"), {"id": cid})).one()
+            assert tuple(client.portal.call(unchanged)) == ("all", value)
+        finally:
+            client.portal.call(restore_injected_value)
