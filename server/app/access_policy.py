@@ -7,7 +7,6 @@ witnesses, and explicit transactional referential integrity cleanup.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -51,25 +50,9 @@ MAX_EXPIRED_TRACKING = 4096
 _MOB_ROLES = frozenset({"", "monster", "npc", "companion"})
 _ABILITY_KEYS = ("str", "dex", "con", "int", "wis", "cha")
 
-# Bounded in-memory tracker for already-notified expired object_temp grants.
-# Never an authorization source: every read/delivery checks expires_at in DB.
-_notified_expired_grants: OrderedDict[str, str] = OrderedDict()
-
 
 def clear_expired_grant_tracking(campaign_id: str | None = None) -> None:
-    if campaign_id is None:
-        _notified_expired_grants.clear()
-        return
-    for grant_id, cid in list(_notified_expired_grants.items()):
-        if cid == campaign_id:
-            _notified_expired_grants.pop(grant_id, None)
-
-
-def _mark_expired_notified(grant_id: str, campaign_id: str) -> None:
-    _notified_expired_grants[grant_id] = campaign_id
-    _notified_expired_grants.move_to_end(grant_id)
-    while len(_notified_expired_grants) > MAX_EXPIRED_TRACKING:
-        _notified_expired_grants.popitem(last=False)
+    """Compatibility hook: expiry cursors now belong to live transports only."""
 
 
 def _now_utc() -> datetime:
@@ -82,6 +65,80 @@ def _is_plain_int(value: object) -> bool:
 
 def _is_valid_upload_url(value: object) -> bool:
     return isinstance(value, str) and bool(_UPLOAD_URL.fullmatch(value))
+
+
+OBJECT_KINDS = frozenset({"character", "material", "handout", "media_asset"})
+GRANT_KINDS = frozenset({"companion_once", "object_temp", "class_entitlement"})
+GRANT_SOURCES = frozenset({"gm_assigned", "server_ruleset"})
+
+
+def _is_id(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 36
+
+
+def _is_ts(value: object) -> bool:
+    return isinstance(value, datetime)
+
+
+def acl_row_valid(acl: ObjectAcl) -> bool:
+    """Python mirror of 0004 storage checks; corrupted rows never grant access."""
+    return (
+        _is_id(acl.id)
+        and _is_id(acl.campaign_id)
+        and _is_id(acl.object_id)
+        and acl.object_kind in OBJECT_KINDS
+        and isinstance(acl.mode, str)
+        and acl.mode in ACL_MODES
+        and _is_plain_int(acl.revision)
+        and acl.revision >= 1
+        and _is_ts(acl.updated_at)
+    )
+
+
+def grant_row_valid(grant: AccessGrant) -> bool:
+    if not (
+        _is_id(grant.id)
+        and _is_id(grant.campaign_id)
+        and _is_id(grant.user_id)
+        and (grant.created_by is None or _is_id(grant.created_by))
+        and grant.grant_kind in GRANT_KINDS
+        and grant.source_type in GRANT_SOURCES
+        and (grant.source_ref is None or isinstance(grant.source_ref, str) and 0 < len(grant.source_ref) <= 120)
+        and grant.can_transfer is False
+        and _is_ts(grant.created_at)
+        and (grant.expires_at is None or _is_ts(grant.expires_at))
+        and (grant.revoked_at is None or _is_ts(grant.revoked_at))
+        and (grant.consumed_at is None or _is_ts(grant.consumed_at))
+    ):
+        return False
+    created = assume_utc(grant.created_at)
+    if grant.expires_at is not None and assume_utc(grant.expires_at) <= created:
+        return False
+    if grant.revoked_at is not None and assume_utc(grant.revoked_at) < created:
+        return False
+    consumed = (grant.consumed_at, grant.consumed_by_object_id, grant.consumed_request_key)
+    if grant.grant_kind == "object_temp":
+        return (
+            grant.target_kind in OBJECT_KINDS
+            and _is_id(grant.target_id)
+            and grant.expires_at is not None
+            and consumed == (None, None, None)
+        )
+    if grant.target_kind is not None or grant.target_id is not None:
+        return False
+    if grant.grant_kind == "class_entitlement":
+        return consumed == (None, None, None) and isinstance(grant.source_ref, str) and bool(grant.source_ref.strip())
+    # companion_once: either fully unconsumed or fully consumed.
+    if consumed == (None, None, None):
+        return True
+    return (
+        grant.consumed_at is not None
+        and assume_utc(grant.consumed_at) >= created
+        and isinstance(grant.consumed_by_object_id, str)
+        and bool(grant.consumed_by_object_id.strip())
+        and isinstance(grant.consumed_request_key, str)
+        and bool(grant.consumed_request_key.strip())
+    )
 
 
 @dataclass(frozen=True)
@@ -329,19 +386,23 @@ async def _load_character_acl_bundle(
     """
     if not character_ids:
         return {}, {}, False
-    acls = (
-        await db.scalars(
-            select(ObjectAcl).where(
-                ObjectAcl.object_kind == "character",
-                ObjectAcl.object_id.in_(character_ids),
+    try:
+        acls = (
+            await db.scalars(
+                select(ObjectAcl).where(
+                    ObjectAcl.object_kind == "character",
+                    ObjectAcl.object_id.in_(character_ids),
+                )
             )
-        )
-    ).all()
+        ).all()
+    except (ValueError, TypeError):
+        log.warning("Malformed persisted ObjectAcl detected")
+        return {}, {}, True
     acl_by_char: dict[str, ObjectAcl] = {}
     corrupt = False
     for acl in acls:
-        if acl.campaign_id != campaign_id:
-            log.warning("Cross-campaign ObjectAcl detected for character %s", acl.object_id)
+        if acl.campaign_id != campaign_id or not acl_row_valid(acl):
+            log.warning("Corrupt ObjectAcl detected for character %s", acl.object_id)
             corrupt = True
             continue
         acl_by_char[acl.object_id] = acl
@@ -350,14 +411,14 @@ async def _load_character_acl_bundle(
     acl_ids = [a.id for a in acl_by_char.values()]
     rows = (
         await db.execute(
-            select(ObjectAclTarget, User.campaign_id)
+            select(ObjectAclTarget, User.id, User.campaign_id)
             .outerjoin(User, User.id == ObjectAclTarget.user_id)
             .where(ObjectAclTarget.acl_id.in_(acl_ids))
         )
     ).all()
     selected: dict[str, list[str]] = {aid: [] for aid in acl_ids}
-    for target, user_campaign_id in rows:
-        if target.campaign_id != campaign_id or user_campaign_id != campaign_id:
+    for target, user_id, user_campaign_id in rows:
+        if user_id is None or target.campaign_id != campaign_id or user_campaign_id != campaign_id:
             log.warning("Corrupt ObjectAclTarget detected for acl %s", target.acl_id)
             corrupt = True
             continue
@@ -392,8 +453,12 @@ async def _load_active_temp_grants(
     )
     if user_id is not None:
         stmt = stmt.where(AccessGrant.user_id == user_id)
-    rows = (await db.execute(stmt)).all()
-    creator_ids = {g.created_by for g, _ in rows if g.created_by}
+    try:
+        rows = (await db.execute(stmt)).all()
+    except (ValueError, TypeError):
+        log.warning("Malformed persisted AccessGrant detected")
+        return {}, True
+    creator_ids = {g.created_by for g, _ in rows if isinstance(g.created_by, str) and g.created_by}
     creator_campaigns: dict[str, str] = {}
     if creator_ids:
         for cid_id, c_camp in (
@@ -403,6 +468,10 @@ async def _load_active_temp_grants(
     active: dict[tuple[str, str], AccessGrant] = {}
     corrupt = False
     for grant, user_campaign_id in rows:
+        if not grant_row_valid(grant):
+            log.warning("Malformed AccessGrant %s", grant.id)
+            corrupt = True
+            continue
         if grant.campaign_id != campaign_id or user_campaign_id != campaign_id:
             log.warning("Corrupt cross-campaign AccessGrant %s", grant.id)
             corrupt = True
@@ -596,6 +665,7 @@ async def set_character_acl(
                 seen.add(target_user.id)
         validated_targets.sort()
 
+    await assert_character_deletion_integrity(db, campaign, character)
     before = await character_audience_map(db, campaign.id, character)
     acl = (
         await db.scalars(
@@ -667,6 +737,7 @@ async def create_object_temp_grant(
             f"срок временного доступа должен быть целым от {MIN_TEMP_GRANT_SECONDS} до {MAX_TEMP_GRANT_SECONDS} секунд"
         )
 
+    await assert_character_deletion_integrity(db, campaign, character)
     before = await character_audience_map(db, campaign.id, character)
     now = _now_utc()
     grant = AccessGrant(
@@ -699,7 +770,10 @@ async def revoke_object_temp_grant(
         raise CommandError("отзывать временный доступ может только ГМ")
     if not isinstance(grant_id, str) or not grant_id:
         raise CommandError("нет такого гранта")
-    grant = await db.get(AccessGrant, grant_id)
+    try:
+        grant = await db.get(AccessGrant, grant_id)
+    except (ValueError, TypeError):
+        raise CommandError("повреждены данные гранта") from None
     if grant is None or grant.campaign_id != campaign.id or grant.grant_kind != "object_temp":
         raise CommandError("нет такого гранта")
     if grant.target_kind != "character" or not grant.target_id:
@@ -707,6 +781,7 @@ async def revoke_object_temp_grant(
     character = await db.get(Character, grant.target_id)
     if character is None or character.campaign_id != campaign.id:
         raise CommandError("нет такого персонажа")
+    await assert_character_deletion_integrity(db, campaign, character)
     before = await character_audience_map(db, campaign.id, character)
     if grant.revoked_at is None:
         grant.revoked_at = _now_utc()
@@ -715,43 +790,85 @@ async def revoke_object_temp_grant(
     return grant, character, before, after
 
 
-async def assert_character_deletion_integrity(db: AsyncSession, campaign: Campaign, character: Character) -> list[str]:
-    """Pre-check all ACL/grant references before any delete so corruption aborts atomically."""
-    acls = (
-        await db.scalars(
-            select(ObjectAcl).where(ObjectAcl.object_kind == "character", ObjectAcl.object_id == character.id)
+async def _first(db: AsyncSession, stmt) -> object | None:
+    return (await db.execute(stmt.limit(1))).first()
+
+
+async def _assert_grants_integrity(db: AsyncSession, campaign: Campaign, condition) -> None:
+    """Grant -> user -> created_by -> target -> campaign, NULL-safe (LEFT JOIN + IS NULL)."""
+    from sqlalchemy.orm import aliased
+
+    grantee = aliased(User)
+    creator = aliased(User)
+    target = aliased(Character)
+    bad = await _first(
+        db,
+        select(AccessGrant.id)
+        .outerjoin(grantee, grantee.id == AccessGrant.user_id)
+        .outerjoin(creator, creator.id == AccessGrant.created_by)
+        .outerjoin(
+            target,
+            (AccessGrant.target_kind == "character") & (target.id == AccessGrant.target_id),
         )
-    ).all()
-    if any(a.campaign_id != campaign.id for a in acls):
+        .where(
+            condition,
+            (AccessGrant.campaign_id != campaign.id)
+            | grantee.id.is_(None)
+            | (grantee.campaign_id != campaign.id)
+            | (AccessGrant.created_by.is_not(None) & (creator.id.is_(None) | (creator.campaign_id != campaign.id)))
+            | (
+                (AccessGrant.target_kind == "character")
+                & (target.id.is_(None) | (target.campaign_id != campaign.id))
+            ),
+        ),
+    )
+    if bad is not None:
+        raise CommandError("повреждена принадлежность гранта")
+    try:
+        grants = (await db.scalars(select(AccessGrant).where(condition))).all()
+    except (ValueError, TypeError):
+        raise CommandError("повреждены данные гранта") from None
+    if any(not grant_row_valid(g) or (g.target_kind is not None and g.target_kind != "character") for g in grants):
+        raise CommandError("повреждены данные гранта")
+
+
+async def assert_character_deletion_integrity(db: AsyncSession, campaign: Campaign, character: Character) -> list[str]:
+    """Pre-check the full ACL/grant chain before the first delete so corruption aborts atomically.
+
+    ACL -> object -> campaign; ACL target -> parent ACL -> user -> campaign;
+    Grant -> target -> user -> created_by -> campaign. Missing rows are
+    detected with LEFT JOIN + IS NULL (SQL `!=` against NULL is never true).
+    """
+    if character.campaign_id != campaign.id:
+        raise CommandError("повреждена принадлежность листа")
+    try:
+        acls = (
+            await db.scalars(
+                select(ObjectAcl).where(ObjectAcl.object_kind == "character", ObjectAcl.object_id == character.id)
+            )
+        ).all()
+    except (ValueError, TypeError):
+        raise CommandError("повреждены данные ACL листа") from None
+    if any(a.campaign_id != campaign.id or not acl_row_valid(a) for a in acls):
         raise CommandError("повреждена принадлежность ACL листа")
     acl_ids = [a.id for a in acls]
     if acl_ids:
-        bad_target = (
-            await db.execute(
-                select(ObjectAclTarget.acl_id)
-                .outerjoin(User, User.id == ObjectAclTarget.user_id)
-                .where(
-                    ObjectAclTarget.acl_id.in_(acl_ids),
-                    (ObjectAclTarget.campaign_id != campaign.id) | (User.campaign_id != campaign.id),
-                )
-                .limit(1)
-            )
-        ).first()
+        bad_target = await _first(
+            db,
+            select(ObjectAclTarget.acl_id)
+            .outerjoin(User, User.id == ObjectAclTarget.user_id)
+            .where(
+                ObjectAclTarget.acl_id.in_(acl_ids),
+                (ObjectAclTarget.campaign_id != campaign.id) | User.id.is_(None) | (User.campaign_id != campaign.id),
+            ),
+        )
         if bad_target is not None:
             raise CommandError("повреждена принадлежность получателей ACL")
-    bad_grant = (
-        await db.execute(
-            select(AccessGrant.id)
-            .where(
-                AccessGrant.target_kind == "character",
-                AccessGrant.target_id == character.id,
-                AccessGrant.campaign_id != campaign.id,
-            )
-            .limit(1)
-        )
-    ).first()
-    if bad_grant is not None:
-        raise CommandError("повреждена принадлежность гранта листа")
+    await _assert_grants_integrity(
+        db,
+        campaign,
+        (AccessGrant.target_kind == "character") & (AccessGrant.target_id == character.id),
+    )
     return acl_ids
 
 
@@ -769,22 +886,59 @@ async def cleanup_character_access(db: AsyncSession, campaign: Campaign, charact
 
 
 async def assert_user_deletion_integrity(db: AsyncSession, campaign: Campaign, user: User) -> None:
-    """Pre-check all user-linked ACL/override/grant rows before any delete."""
-    checks = (
-        select(ObjectAclTarget.acl_id).where(
-            ObjectAclTarget.user_id == user.id, ObjectAclTarget.campaign_id != campaign.id
-        ),
-        select(UserPermissionOverride.permission_key).where(
-            UserPermissionOverride.user_id == user.id, UserPermissionOverride.campaign_id != campaign.id
-        ),
-        select(AccessGrant.id).where(
-            (AccessGrant.user_id == user.id) | (AccessGrant.created_by == user.id),
-            AccessGrant.campaign_id != campaign.id,
+    """Pre-check every user-linked ACL/override/grant chain before any delete or revision bump."""
+    if user.campaign_id != campaign.id:
+        raise CommandError("повреждена принадлежность игрока")
+    # ACL target -> parent ACL -> object -> campaign (missing parent/object detected via IS NULL).
+    bad_target = await _first(
+        db,
+        select(ObjectAclTarget.acl_id)
+        .outerjoin(ObjectAcl, ObjectAcl.id == ObjectAclTarget.acl_id)
+        .outerjoin(
+            Character,
+            (ObjectAcl.object_kind == "character") & (Character.id == ObjectAcl.object_id),
+        )
+        .where(
+            ObjectAclTarget.user_id == user.id,
+            (ObjectAclTarget.campaign_id != campaign.id)
+            | ObjectAcl.id.is_(None)
+            | (ObjectAcl.campaign_id != campaign.id)
+            | ((ObjectAcl.object_kind == "character") & (Character.id.is_(None) | (Character.campaign_id != campaign.id))),
         ),
     )
-    for stmt in checks:
-        if (await db.execute(stmt.limit(1))).first() is not None:
-            raise CommandError("повреждена принадлежность разрешений игрока")
+    if bad_target is not None:
+        raise CommandError("повреждена принадлежность разрешений игрока")
+    try:
+        parent_acls = (
+            await db.scalars(
+                select(ObjectAcl).join(ObjectAclTarget, ObjectAclTarget.acl_id == ObjectAcl.id).where(
+                    ObjectAclTarget.user_id == user.id
+                )
+            )
+        ).all()
+    except (ValueError, TypeError):
+        raise CommandError("повреждены данные ACL игрока") from None
+    if any(not acl_row_valid(a) or a.object_kind != "character" for a in parent_acls):
+        raise CommandError("повреждены данные ACL игрока")
+    try:
+        overrides = (await db.scalars(select(UserPermissionOverride).where(UserPermissionOverride.user_id == user.id))).all()
+    except (ValueError, TypeError):
+        raise CommandError("повреждены данные разрешений игрока") from None
+    if any(o.campaign_id != campaign.id or o.permission_key not in {"companion.create", "map.draw", "map.ping"}
+           or o.effect not in {"allow", "deny"} or not _is_ts(o.updated_at) for o in overrides):
+        raise CommandError("повреждена принадлежность разрешений игрока")
+    await _assert_grants_integrity(
+        db, campaign, (AccessGrant.user_id == user.id) | (AccessGrant.created_by == user.id)
+    )
+    # Ownership transfers and ACL revision bumps touch the complete linked
+    # object chain, including recipients/grants belonging to other users.
+    affected_ids = {a.object_id for a in parent_acls}
+    affected_ids.update((await db.scalars(select(Character.id).where(Character.owner_id == user.id))).all())
+    for char_id in affected_ids:
+        char = await db.get(Character, char_id)
+        if char is None:
+            raise CommandError("повреждена принадлежность листа")
+        await assert_character_deletion_integrity(db, campaign, char)
 
 
 async def cleanup_user_access(db: AsyncSession, campaign: Campaign, user: User) -> None:
@@ -827,56 +981,32 @@ async def cleanup_user_access(db: AsyncSession, campaign: Campaign, user: User) 
     )
 
 
-async def collect_expired_temp_revocations(
-    db: AsyncSession,
-    campaign_id: str,
-    connected_user_ids: set[str],
-    *,
-    now: datetime | None = None,
-) -> list[tuple[str, str]]:
-    """Find all unnotified expired object_temp grants for connected users (no sliding window).
+async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None):
+    """Bounded keyset scan per live transport; no historical-ID cache or eviction.
 
-    Returns (user_id, character_id) pairs that lost all remaining access.
+    Reconnect/restart has no stale server queue and obtains a fresh catalog. Each
+    tab scans expiries since its admission, including delayed notifier ticks.
     """
-    if not connected_user_ids:
-        return []
     moment = now or _now_utc()
-    expired = (
-        await db.scalars(
-            select(AccessGrant).where(
-                AccessGrant.campaign_id == campaign_id,
-                AccessGrant.grant_kind == "object_temp",
-                AccessGrant.target_kind == "character",
-                AccessGrant.revoked_at.is_(None),
-                AccessGrant.user_id.in_(connected_user_ids),
-                AccessGrant.expires_at.is_not(None),
-                AccessGrant.expires_at <= moment,
-            )
-        )
-    ).all()
-    pending = [g for g in expired if g.id not in _notified_expired_grants]
-    if not pending:
-        return []
-    char_ids = sorted({g.target_id for g in pending if g.target_id})
-    chars = {
-        c.id: c
-        for c in (
-            await db.scalars(
-                select(Character).where(Character.campaign_id == campaign_id, Character.id.in_(char_ids))
-            )
-        ).all()
-    }
-    revocations: list[tuple[str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-    for grant in pending:
-        _mark_expired_notified(grant.id, campaign_id)
-        if not grant.target_id or grant.target_id not in chars:
-            continue
-        pair = (grant.user_id, grant.target_id)
-        if pair in seen_pairs:
-            continue
-        seen_pairs.add(pair)
-        audience = await character_audience_map(db, campaign_id, chars[grant.target_id], now=moment)
-        if grant.user_id not in audience:
-            revocations.append(pair)
-    return revocations
+    ts, gid = cursor
+    grants = (await db.scalars(select(AccessGrant).where(
+        AccessGrant.campaign_id == campaign_id,
+        AccessGrant.user_id == user_id,
+        AccessGrant.grant_kind == "object_temp",
+        AccessGrant.target_kind == "character",
+        AccessGrant.revoked_at.is_(None),
+        AccessGrant.expires_at <= moment,
+        (AccessGrant.expires_at > ts) | ((AccessGrant.expires_at == ts) & (AccessGrant.id > gid)),
+    ).order_by(AccessGrant.expires_at, AccessGrant.id).limit(MAX_EXPIRED_TRACKING))).all()
+    readable = {}
+    for grant in grants:
+        if not grant_row_valid(grant):
+            return True, cursor
+        if grant.target_id not in readable:
+            char = await db.get(Character, grant.target_id)
+            readable[grant.target_id] = char is not None and user_id in await character_audience_map(db, campaign_id, char, now=moment)
+        if not readable[grant.target_id]:
+            return True, cursor
+    if len(grants) == MAX_EXPIRED_TRACKING:
+        return False, (assume_utc(grants[-1].expires_at), grants[-1].id)
+    return False, (moment, "")

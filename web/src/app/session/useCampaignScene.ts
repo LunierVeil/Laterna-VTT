@@ -14,8 +14,9 @@ export function loadCharacters(isCurrent: () => boolean = projectionActions.capt
   const controller = new AbortController();
   const touched = new Set<string>();
   let pending = true;
+  const projections = projectionActions.captureProjections();
   const session = projectionActions.captureSession(), epoch = campaignEpoch();
-  const active = () => !controller.signal.aborted && session() && isCurrent() && campaignEpoch() === epoch;
+  const active = () => !controller.signal.aborted && projections() && session() && isCurrent() && campaignEpoch() === epoch;
   const cancel = () => {pending = false; touched.clear(); controller.abort();};
   const changed = (id: string) => {if (pending && active()) touched.add(id);};
   if (!active()) return {cancel, settled: Promise.resolve(), changed};
@@ -52,8 +53,8 @@ export function loadCharacters(isCurrent: () => boolean = projectionActions.capt
 /** Cancellation saves work; the epoch also rejects responses that ignore abort. */
 export function loadCampaignData(onScene: (id: string) => void): {cancel: () => void; settled: Promise<void>} {
   const controller = new AbortController();
-  const current = projectionActions.captureSession();
-  const active = () => !controller.signal.aborted && current();
+  const current = projectionActions.captureSession(), projections = projectionActions.captureProjections();
+  const active = () => !controller.signal.aborted && current() && projections();
   const read = async (url: string) => {
     const response = await request(url, {signal: controller.signal});
     if (!response.ok) throw new Error(`${url}: ${response.status}`);

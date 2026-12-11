@@ -37,7 +37,8 @@
       "Initiative: linked bonus, server d20 result, owner/GM rights and missing bonus fallback"
     ],
     "network": [
-      "B06: portrait edits and mob deletion update both live scenes after automatic reconnect"
+      "B06: portrait edits and mob deletion update both live scenes after automatic reconnect",
+      "PB12 REG-28: real expiry 1013 purges sheet, scene, caches and delayed HTTP before authorized reconnect"
     ],
     "scenes": [
       "B01/B02: live player renders fog events and the correct snapshot when GM changes scene",

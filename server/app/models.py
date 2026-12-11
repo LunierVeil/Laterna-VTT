@@ -359,6 +359,21 @@ class Character(Base):
         }
 
 
+def _ts_check(column: str) -> str:
+    """Strict SQLite storage check for canonical DATETIME text (mirrors 0004 DDL)."""
+    return (
+        f"(typeof({column}) = 'text'"
+        f" AND strftime('%Y-%m-%d %H:%M:%S', substr({column}, 1, 19), '+0 days') IS NOT NULL"
+        f" AND strftime('%Y-%m-%d %H:%M:%S', substr({column}, 1, 19), '+0 days') = substr({column}, 1, 19)"
+        f" AND (length({column}) = 19 OR (length({column}) BETWEEN 21 AND 26"
+        f" AND substr({column}, 20, 1) = '.' AND substr({column}, 21) NOT GLOB '*[^0-9]*')))"
+    )
+
+
+def _id_check(column: str) -> str:
+    return f"(typeof({column}) = 'text' AND length({column}) BETWEEN 1 AND 36)"
+
+
 class ObjectAcl(Base):
     """Explicit Object ACL (gm_only | all | selected) for protected resources."""
 
@@ -366,8 +381,10 @@ class ObjectAcl(Base):
     __table_args__ = (
         UniqueConstraint("campaign_id", "object_kind", "object_id"),
         CheckConstraint("object_kind IN ('character', 'material', 'handout', 'media_asset')"),
+        CheckConstraint(f"{_id_check('id')} AND {_id_check('campaign_id')} AND {_id_check('object_id')}"),
         CheckConstraint("mode IN ('gm_only', 'all', 'selected')"),
-        CheckConstraint("revision >= 1"),
+        CheckConstraint("typeof(revision) = 'integer' AND revision >= 1"),
+        CheckConstraint(_ts_check("updated_at")),
         Index("ix_object_acls_campaign_kind_mode", "campaign_id", "object_kind", "mode"),
     )
 
@@ -385,6 +402,7 @@ class ObjectAclTarget(Base):
 
     __tablename__ = "object_acl_targets"
     __table_args__ = (
+        CheckConstraint(f"{_id_check('acl_id')} AND {_id_check('campaign_id')} AND {_id_check('user_id')}"),
         Index("ix_object_acl_targets_campaign_user", "campaign_id", "user_id"),
     )
 
@@ -399,7 +417,9 @@ class CampaignPermission(Base):
     __tablename__ = "campaign_permissions"
     __table_args__ = (
         CheckConstraint("permission_key IN ('companion.create', 'map.draw', 'map.ping')"),
-        CheckConstraint("enabled IN (0, 1)"),
+        CheckConstraint(_id_check("campaign_id")),
+        CheckConstraint("typeof(enabled) = 'integer' AND enabled IN (0, 1)"),
+        CheckConstraint(_ts_check("updated_at")),
     )
 
     campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), primary_key=True)
@@ -414,7 +434,9 @@ class UserPermissionOverride(Base):
     __tablename__ = "user_permission_overrides"
     __table_args__ = (
         CheckConstraint("permission_key IN ('companion.create', 'map.draw', 'map.ping')"),
+        CheckConstraint(f"{_id_check('campaign_id')} AND {_id_check('user_id')}"),
         CheckConstraint("effect IN ('allow', 'deny')"),
+        CheckConstraint(_ts_check("updated_at")),
         Index("ix_user_perm_overrides_user", "user_id"),
     )
 
@@ -433,16 +455,31 @@ class AccessGrant(Base):
         UniqueConstraint("campaign_id", "user_id", "consumed_request_key"),
         CheckConstraint("grant_kind IN ('companion_once', 'object_temp', 'class_entitlement')"),
         CheckConstraint("source_type IN ('gm_assigned', 'server_ruleset')"),
-        CheckConstraint("can_transfer IN (0, 1)"),
-        CheckConstraint("expires_at IS NULL OR expires_at > created_at"),
+        CheckConstraint(
+            f"{_id_check('id')} AND {_id_check('campaign_id')} AND {_id_check('user_id')}"
+            f" AND (created_by IS NULL OR {_id_check('created_by')})"
+        ),
+        CheckConstraint("source_ref IS NULL OR (typeof(source_ref) = 'text' AND length(source_ref) BETWEEN 1 AND 120)"),
+        CheckConstraint("typeof(can_transfer) = 'integer' AND can_transfer IN (0, 1)"),
+        CheckConstraint(
+            f"{_ts_check('created_at')}"
+            f" AND (expires_at IS NULL OR {_ts_check('expires_at')})"
+            f" AND (consumed_at IS NULL OR {_ts_check('consumed_at')})"
+            f" AND (revoked_at IS NULL OR {_ts_check('revoked_at')})"
+        ),
+        CheckConstraint("expires_at IS NULL OR julianday(expires_at) > julianday(created_at)"),
+        CheckConstraint("revoked_at IS NULL OR julianday(revoked_at) >= julianday(created_at)"),
         CheckConstraint(
             "(consumed_at IS NULL AND consumed_by_object_id IS NULL AND consumed_request_key IS NULL)"
             " OR ("
             "grant_kind = 'companion_once'"
             " AND consumed_at IS NOT NULL"
+            " AND julianday(consumed_at) >= julianday(created_at)"
             " AND consumed_by_object_id IS NOT NULL"
+            " AND typeof(consumed_by_object_id) = 'text'"
             " AND length(trim(consumed_by_object_id)) > 0"
             " AND consumed_request_key IS NOT NULL"
+            " AND typeof(consumed_request_key) = 'text'"
             " AND length(trim(consumed_request_key)) > 0"
             ")"
         ),
@@ -451,6 +488,7 @@ class AccessGrant(Base):
             " AND target_kind IS NOT NULL"
             " AND target_kind IN ('character', 'material', 'handout', 'media_asset')"
             " AND target_id IS NOT NULL"
+            " AND typeof(target_id) = 'text'"
             " AND length(trim(target_id)) > 0"
             " AND expires_at IS NOT NULL"
             " AND can_transfer = 0)"

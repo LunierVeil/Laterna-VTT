@@ -23,7 +23,7 @@ def client():
         yield c
 
 
-def _login_gm(client: ContextClient, name: str = "GM") -> tuple[dict, str]:
+def _login_gm(client: ContextClient, name: str = "Мастер") -> tuple[dict, str]:
     r = client.post("/api/gm/login", json={"key": GM_KEY, "name": name, "password": "gm-password-123"})
     assert r.status_code == 200, r.text
     cookie = r.headers["set-cookie"].split(";", 1)[0]
@@ -196,7 +196,7 @@ def test_acl_modes_whitelist_projection_gm_private_and_search(client):
         assert _ws_send(p2_ws, "character.update", {"id": bob_pc_id, "set": {"portrait": public_portrait}})["type"] == "error"
 
 
-def test_temp_grant_expiry_revocation_no_id_leak_and_alternative_access(client):
+def test_temp_grant_expiry_revocation_no_id_leak_and_alternative_access(client, monkeypatch):
     """Covers ACL-G209/211/215, PB12-AC-12/13, REG-08/09/10."""
     clear_expired_grant_tracking()
     gm_h, _ = _login_gm(client)
@@ -261,29 +261,25 @@ def test_temp_grant_expiry_revocation_no_id_leak_and_alternative_access(client):
         })
         grant2_id = gr2["payload"]["grant"]["id"]
 
-        async def _expire_grant():
-            past = datetime.now(timezone.utc) - timedelta(seconds=30)
-            async with persistence.SessionLocal() as db:
-                await db.execute(
-                    update(AccessGrant)
-                    .where(AccessGrant.id == grant2_id)
-                    .values(created_at=past - timedelta(seconds=60), expires_at=past)
-                )
-                await db.commit()
-
-        client.portal.call(_expire_grant)
-        # Immediate denial on REST even before notifier runs
-        assert client.get(f"/api/characters/{char_id}", headers=p1_h).status_code == 404
-
-        # Delayed notifier still catches expired grant (no 2s sliding window miss)
-        client.portal.call(main.notify_expired_temp_grants)
-        revoked = False
-        for _ in range(10):
+        # Drain the authorized temp DTO, then advance wall clock with no DB
+        # commit: a stalled projection must expire on the actual send path.
+        while True:
             msg = p1_ws.receive_json()
-            if msg.get("type") == "character_revoked" and msg["id"] == char_id:
-                revoked = True
+            if msg.get("type") == "character" and msg["character"]["id"] == char_id and msg["character"]["access_tier"] == "temp_reader":
                 break
-        assert revoked
+        from app import access_policy
+        from starlette.websockets import WebSocketDisconnect
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+        monkeypatch.setattr(access_policy, "_now_utc", lambda: future)
+        assert client.get(f"/api/characters/{char_id}", headers=p1_h).status_code == 404
+        client.portal.call(main.notify_expired_temp_grants)
+        # No delivery proof per tab: safe resync carries no object ID.
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                msg = p1_ws.receive_json()
+                assert msg.get("type") != "character_revoked"
+        assert closed.value.code == 1013
+
 
 
 def test_deletion_referential_integrity_and_corrupt_abort(client):

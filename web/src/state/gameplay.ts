@@ -1,4 +1,4 @@
-import { gameplayDefaults } from "./defaults";
+import { gameplayDefaults, interactionDefaults, campaignDefaults } from "./defaults";
 import type { GameplaySlice, SliceCreator } from "./model";
 
 /** Existing gameplay defaults/actions; cross-domain partial updates retain their original order. */
@@ -26,6 +26,6 @@ export const createGameplaySlice: SliceCreator<GameplaySlice> = (set) => ({
       const { [id]: _, ...rest } = s.characters;
       return { characters: rest, openCharacterId: s.openCharacterId === id ? null : s.openCharacterId };
     }),
-  purgePrivateProjections: () => set({ characters: {}, openCharacterId: null, selected: null }),
+  purgePrivateProjections: () => set({ ...gameplayDefaults(), ...interactionDefaults(), ...campaignDefaults(), connected: false }),
   setCombat: (combat) => set({ combat })
 });

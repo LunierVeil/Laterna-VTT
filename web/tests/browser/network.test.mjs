@@ -71,3 +71,39 @@ test('B06: portrait edits and mob deletion update both live scenes after automat
   assert.equal(await master.evaluate(()=>window.sceneSockets.filter(s=>s.readyState===1).length),1,'reconnect leaves one live connection');
   await master.close();await observer.close();
 });
+
+test('PB12 REG-28: real expiry 1013 purges sheet, scene, caches and delayed HTTP before authorized reconnect',{timeout:45000},async()=>{
+  const p=await pageFor(player,{trackSockets:true});await probe(p,sceneId);
+  const privateChar=(await command('character.create',{name:'Expiry private sheet',system:'mob'})).payload.character;
+  const token=(await command('token.add',{x:735,y:735,character_id:privateChar.id})).payload.token;
+  await until(()=>stageToken(p,token.id),'token before security disconnect');
+  await command('grant.create',{user_id:(await (await player.request.get(`${api}/api/me`)).json()).id,grant_kind:'object_temp',target_kind:'character',target_id:privateChar.id,expires_in_seconds:5});
+  await until(()=>p.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],privateChar.id),'temporary private DTO');
+  await openSheet(p,privateChar.id);
+  await p.evaluate(id=>window.observedStage.select(id),token.id);
+  let releaseRead,readCaptured;const readGate=new Promise(r=>releaseRead=r),captured=new Promise(r=>readCaptured=r);
+  await p.route('**/api/characters',async route=>{
+    const response=await route.fetch();const body=await response.body();readCaptured();await readGate;
+    await route.fulfill({response,body});
+  });
+  await p.evaluate(async()=>{window.delayedCatalog=(await import('/src/app/session/useCampaignScene.ts')).loadCharacters();});
+  await captured;
+  let releaseReconnect;const reconnectGate=new Promise(r=>releaseReconnect=r);
+  await p.routeWebSocket('**/ws/scene/**',async ws=>{await reconnectGate;ws.connectToServer();});
+  await p.evaluate(()=>{window.securityCloses=[];for(const ws of window.sceneSockets)ws.addEventListener('close',e=>window.securityCloses.push(e.code));});
+  await until(()=>p.evaluate(()=>window.securityCloses.includes(1013)),'server expiry security close',12000);
+  const check=()=>p.evaluate(async()=>{
+    const s=(await import('/src/state/store.ts')).useUi.getState(),stage=window.observedStage;
+    return {characters:Object.keys(s.characters),open:s.openCharacterId,selected:s.selected,messages:s.messages.length,combat:s.combat,
+      tokens:stage.tokens.size,walls:stage.walls.size,previews:stage.movementPreviews.size,media:stage.mediaResources.size,background:s.background};
+  });
+  const empty={characters:[],open:null,selected:null,messages:0,combat:null,tokens:0,walls:0,previews:0,media:0,background:null};
+  await until(async()=>JSON.stringify(await check())===JSON.stringify(empty),'immediate full security purge');
+  releaseRead();await p.evaluate(()=>window.delayedCatalog.settled);
+  assert.deepEqual(await check(),empty,'late authorized-before-expiry HTTP cannot restore private DTO');
+  const start=p.received.length;releaseReconnect();
+  await until(()=>p.received.slice(start).some(m=>m.type==='snapshot'),'authorized reconnect');
+  await until(()=>stageToken(p,token.id),'independently authorized token restored');
+  assert.equal(await p.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],privateChar.id),false);
+  await p.close();await command('token.remove',{id:token.id});await command('character.delete',{id:privateChar.id});
+});

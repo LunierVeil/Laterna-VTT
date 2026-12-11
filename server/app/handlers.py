@@ -282,8 +282,8 @@ async def player_delete(db: AsyncSession, campaign: Campaign, actor: Actor, payl
     _require_gm(actor)
     user = await _campaign_player(db, campaign, payload, "аккаунт мастера удалить нельзя")
     for model in (Token, Wall):
-        foreign = select(model.id).join(Scene, Scene.id == model.scene_id).where(
-            model.owner_id == user.id, Scene.campaign_id != campaign.id).limit(1)
+        foreign = select(model.id).outerjoin(Scene, Scene.id == model.scene_id).where(
+            model.owner_id == user.id, Scene.id.is_(None) | (Scene.campaign_id != campaign.id)).limit(1)
         if (await db.execute(foreign)).first():
             raise CommandError("повреждена принадлежность объектов кампании")
     if (await db.execute(select(Character.id).where(Character.owner_id == user.id,
@@ -813,8 +813,8 @@ async def character_reimport(db: AsyncSession, campaign: Campaign, actor: Actor,
 
 async def character_delete(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     character = await _own_character(db, campaign, actor, payload.get("id"))
-    if (await db.execute(select(Token.id).join(Scene, Scene.id == Token.scene_id).where(
-            Token.character_id == character.id, Scene.campaign_id != campaign.id).limit(1))).first():
+    if (await db.execute(select(Token.id).outerjoin(Scene, Scene.id == Token.scene_id).where(
+            Token.character_id == character.id, Scene.id.is_(None) | (Scene.campaign_id != campaign.id)).limit(1))).first():
         raise CommandError("повреждена принадлежность токена")
     acl_ids = await assert_character_deletion_integrity(db, campaign, character)
     before_audience = await character_audience_map(db, campaign.id, character)

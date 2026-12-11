@@ -29,7 +29,6 @@ from .access_policy import (
     character_audience_map,
     character_matches_query,
     clear_expired_grant_tracking,
-    collect_expired_temp_revocations,
     filter_readable_characters,
     project_character_for,
     resolve_character_access,
@@ -937,6 +936,7 @@ async def list_characters(
     result = [project_character_for(c, access) for c, access in readable]
     if q is not None and q.strip():
         result = [dto for dto in result if character_matches_query(dto, q)]
+    request.state.character_projections = result
     return result
 
 
@@ -958,7 +958,9 @@ async def get_character(
     access = await resolve_character_access(db, ctx, character)
     if access is None:
         raise HTTPException(404, "персонаж не найден", headers=headers)
-    return project_character_for(character, access)
+    dto = project_character_for(character, access)
+    request.state.character_projections = [dto]
+    return dto
 
 
 @app.get("/api/scenes")
@@ -1236,22 +1238,25 @@ async def publish_access_change(char_id: str, before_audience: dict, after_audie
 
 async def notify_expired_temp_grants() -> None:
     """Proactively notify connected clients of expired object_temp grants without sliding-window misses."""
-    transports = hub.transports()
-    non_gm_users = {actor.id for _, _, actor in transports if not actor.is_gm}
-    if not non_gm_users:
-        return
-    async with nested():
-        async with projection_session() as db:
-            campaign_id, _ = await active_pair(db)
-            revocations = await collect_expired_temp_revocations(db, campaign_id, non_gm_users)
-        if not revocations:
-            return
-        by_user: dict[str, list[str]] = {}
-        for uid, cid in revocations:
-            by_user.setdefault(uid, []).append(cid)
-        for _, ws, actor in hub.transports():
-            for cid in by_user.get(actor.id, ()):
-                await hub.send(ws, {"type": "character_revoked", "id": cid})
+    from .access_policy import expired_temp_batch
+    try:
+        async with nested():
+            for _, ws, actor in hub.transports():
+                delivery = hub._deliveries.get(ws)
+                if actor.is_gm or delivery is None or delivery.retired:
+                    continue
+                async with projection_session() as db:
+                    lost, cursor = await expired_temp_batch(db, actor.campaign_id, actor.id, delivery.expiry_cursor)
+                # No per-connection proof that a DTO reached this tab. Never send its ID.
+                # The existing fail-closed writer discards queued protected data and
+                # requests authorized reload. New transports start at the current time.
+                if lost:
+                    delivery.fail()
+                else:
+                    delivery.expiry_cursor = cursor
+    except BaseException:
+        hub.abort_publication()
+        raise
 
 
 async def kick_user(user_id: str) -> None:

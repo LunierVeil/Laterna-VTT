@@ -1345,6 +1345,28 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
     }
   }
 
+  /** Security resync removes confirmed geometry and private media immediately. */
+  purgePrivateProjections() {
+    this.handleDisconnect();
+    this.setSnapshot({id: this.sceneId ?? "", seq: 0, name: "", grid_type: "square", grid_size: 70, width: 0, height: 0,
+      background_url: null, tokens: [], walls: [], fog: [], combat: null, messages: []});
+    this.handleDisconnect();
+    this.clearSelection();
+    this.previewClosed.clear();
+    this.previewSteps.clear();
+    this.stats.clear();
+    this.myWallCmds.clear(); this.myWalls = [];
+    this.myFogCmds.clear(); this.myActions = [];
+    this.onPointerCancel();
+    for (const ping of this.pings) ping.node.destroy({children: true});
+    this.pings = [];
+    for (const [key, pending] of this.mediaResources) {
+      void pending.then(() => Assets.unload(key)).catch(() => {});
+    }
+    this.mediaResources.clear();
+    this.mediaView = uuidV4();
+  }
+
   /** Disconnect invalidates unfinished input, never confirmed geometry. */
   handleDisconnect() {
     this.disconnected = true;

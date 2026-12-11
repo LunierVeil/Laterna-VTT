@@ -210,12 +210,20 @@ def test_backup_and_restore_preserves_0004_acl_and_grants(tmp_path):
     source.mkdir()
     (source / "uploads").mkdir()
     (source / "gm_key.txt").write_text("test-secret-gm-key-123456\n", encoding="utf-8")
+    asset = "a" * 32 + ".png"
+    secret = "b" * 32 + ".png"
+    (source / "uploads" / asset).write_bytes(b"public fixture image")
+    (source / "uploads" / secret).write_bytes(b"private fixture image")
     db_path = source / "lanterna.db"
     engine = create_engine(f"sqlite:///{db_path}", poolclass=NullPool)
     try:
         with engine.connect() as conn:
             def seed(c):
                 _seed_campaign(c)
+                import json
+                c.exec_driver_sql("UPDATE characters SET owner_id='g1', data_json=? WHERE id='ch1'", (json.dumps({"portrait": "/uploads/" + asset, "gm_private": {"image": "/uploads/" + secret}}),))
+                for uid in ("u2", "u3"):
+                    c.exec_driver_sql("INSERT INTO users (id,campaign_id,name,password_hash,is_gm,created_at) VALUES (?, 'c1', ?, 'hash', 0, '2026-01-01 00:00:00')", (uid, uid))
                 c.exec_driver_sql("INSERT INTO instance_state VALUES (1, 'c1', 1)")
                 c.exec_driver_sql(
                     "INSERT INTO object_acls (id, campaign_id, object_kind, object_id, mode, revision, updated_at) "
@@ -227,8 +235,8 @@ def test_backup_and_restore_preserves_0004_acl_and_grants(tmp_path):
                 c.exec_driver_sql(
                     "INSERT INTO access_grants (id, campaign_id, user_id, grant_kind, target_kind, target_id, "
                     "source_type, can_transfer, created_by, created_at, expires_at) "
-                    "VALUES ('gr1', 'c1', 'u1', 'object_temp', 'character', 'ch1', 'gm_assigned', 0, 'g1', "
-                    "'2026-01-01 00:00:00', '2026-01-02 00:00:00')"
+                    "VALUES ('gr1', 'c1', 'u2', 'object_temp', 'character', 'ch1', 'gm_assigned', 0, 'g1', "
+                    "'2026-01-01 00:00:00', '2099-01-02 00:00:00')"
                 )
             initialize_empty_database(conn, seed=seed)
     finally:
@@ -247,3 +255,59 @@ def test_backup_and_restore_preserves_0004_acl_and_grants(tmp_path):
         assert db.execute("SELECT id, mode, revision FROM object_acls").fetchall() == [("acl1", "selected", 2)]
         assert db.execute("SELECT acl_id, user_id FROM object_acl_targets").fetchall() == [("acl1", "u1")]
         assert db.execute("SELECT id, grant_kind, target_id FROM access_grants").fetchall() == [("gr1", "object_temp", "ch1")]
+
+    assert (restored / "uploads" / asset).read_bytes() == b"public fixture image"
+    assert (restored / "uploads" / secret).read_bytes() == b"private fixture image"
+    async def effective_after_restore():
+        from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+        from app.campaign_context import CampaignContext
+        from app.roles import Actor
+        from app.models import Character
+        from app.access_policy import resolve_character_access, project_character_for
+        from app.media_access import can_read_media, can_attach_media
+        engine = create_async_engine(f"sqlite+aiosqlite:///{restored / 'lanterna.db'}")
+        try:
+            async with async_sessionmaker(engine)() as db:
+                char = await db.get(Character, "ch1")
+                for uid, tier in (("u1", "reader"), ("u2", "temp_reader"), ("u3", None)):
+                    ctx = CampaignContext(Actor(uid, uid, campaign_id="c1", generation=1), "c1", 1, "s1")
+                    access = await resolve_character_access(db, ctx, char)
+                    assert (access.tier if access else None) == tier
+                    if access:
+                        dto = project_character_for(char, access)
+                        assert dto["data"]["portrait"] == "/uploads/" + asset
+                        assert "gm_private" not in dto["data"]
+                    assert await can_read_media(db, ctx, asset) is (tier is not None)
+                    assert not await can_read_media(db, ctx, secret)
+                    assert not await can_attach_media(db, ctx, asset)
+        finally:
+            await engine.dispose()
+    import asyncio
+    asyncio.run(effective_after_restore())
+
+
+@pytest.mark.parametrize("table,columns,values", [
+    ("object_acls", "id,campaign_id,object_kind,object_id,mode,revision,updated_at", "'a','c','character','ch','all','bad','2026-01-01 00:00:00'"),
+    ("object_acls", "id,campaign_id,object_kind,object_id,mode,revision,updated_at", "'a','c','character','ch','all',1,'not-a-date'"),
+    ("object_acls", "id,campaign_id,object_kind,object_id,mode,revision,updated_at", "'a','c','character','ch','all',1,'2026-02-31 00:00:00'"),
+    ("campaign_permissions", "campaign_id,permission_key,enabled,updated_at", "'c','map.draw','bad','2026-01-01 00:00:00'"),
+    ("access_grants", "id,campaign_id,user_id,grant_kind,source_type,can_transfer,created_at", "'g','c','u','companion_once','forged',0,'2026-01-01 00:00:00'"),
+    ("access_grants", "id,campaign_id,user_id,grant_kind,source_type,can_transfer,created_at,expires_at", "'g','c','u','companion_once','gm_assigned',0,'2026-01-01 00:00:00','bad'"),
+])
+@pytest.mark.parametrize("orm", [False, True])
+def test_f06_strict_storage_types_dates_and_provenance(table, columns, values, orm):
+    """Real SQLite negatives for both independent DDL and ORM constraints."""
+    import importlib
+    from sqlalchemy.exc import IntegrityError
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            if orm:
+                Base.metadata.create_all(conn)
+            else:
+                for sql in importlib.import_module("app.migrations.versions.0004_access_policy").DDL:
+                    conn.exec_driver_sql(sql)
+            with pytest.raises(IntegrityError):
+                conn.exec_driver_sql(f"INSERT INTO {table} ({columns}) VALUES ({values})")
+    finally:
+        engine.dispose()

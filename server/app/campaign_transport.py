@@ -136,13 +136,19 @@ class CampaignTransport:
                                 valid = await allowed_upload(db, path.removeprefix("/uploads/"), context.actor.session)
                             except Exception:
                                 valid = False
-                        elif valid and path.startswith("/api/characters/") and len(path) > len("/api/characters/"):
-                            from .access_policy import resolve_character_access
+                        elif valid and path.startswith("/api/characters"):
+                            from .access_policy import resolve_character_access, project_character_for
                             from .models import Character
-                            char_id = path.removeprefix("/api/characters/")
+                            # Compare the complete issued projection, including effective
+                            # tier and fields. Expiry needs no DB commit; alternate grants
+                            # may still authorize exactly the same DTO.
                             try:
-                                char = await db.get(Character, char_id)
-                                valid = char is not None and await resolve_character_access(db, fresh, char) is not None
+                                for dto in getattr(request.state, "character_projections", ()):
+                                    char = await db.get(Character, dto["id"])
+                                    access = await resolve_character_access(db, fresh, char) if char is not None else None
+                                    if access is None or project_character_for(char, access) != dto:
+                                        valid = False
+                                        break
                             except Exception:
                                 valid = False
                     else:
@@ -159,8 +165,9 @@ class CampaignTransport:
                     scene = path.startswith("/api/scenes/")
                     character_item = path.startswith("/api/characters/") and len(path) > len("/api/characters/")
                     hidden = scene or character_item or path.startswith("/uploads/")
+                    character_list = path == "/api/characters"
                     detail = "scene not found" if scene else "персонаж не найден" if character_item else "Not Found" if hidden else "нужно войти"
-                    await JSONResponse({"detail": detail}, status_code=404 if hidden else 401,
+                    await JSONResponse({"detail": detail}, status_code=404 if hidden else 409 if character_list else 401,
                                        headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})(scope, receive, send)
                     return
             if message["type"] == "http.response.start":

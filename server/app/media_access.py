@@ -223,21 +223,23 @@ async def can_attach_media(db, ctx: CampaignContext, name: str) -> bool:
     if pending_allowed(name, actor, campaign_id, ctx.generation):
         return True
     url = '/uploads/' + name
-    # Player may reuse a file already attached to their own committed Token in this campaign.
+    # Ownership does not authorize reading a hidden or inactive source field.
     own_tokens = (
         await db.execute(
-            select(Token.id)
-            .join(Scene, Scene.id == Token.scene_id)
-            .where(
+            select(Token, Scene).join(Scene, Scene.id == Token.scene_id).where(
                 Scene.campaign_id == campaign_id,
+                Scene.id == ctx.active_scene_id,
                 Token.owner_id == actor.id,
                 Token.image_url == url,
-            )
-            .limit(1)
+            ).limit(MAX_MATCHES + 1)
         )
-    ).first()
-    if own_tokens is not None:
-        return True
+    ).all()
+    if len(own_tokens) > MAX_MATCHES:
+        return False
+    visibility = {}
+    for token, scene in own_tokens:
+        if await scene_token_visible(db, actor, token, json.loads(scene.fog_json or '[]'), cache=visibility):
+            return True
     # Player may reuse a file already present in a player-readable (non-gm_private)
     # field of a committed Character they own in this campaign.
     own_chars = (
@@ -254,7 +256,8 @@ async def can_attach_media(db, ctx: CampaignContext, name: str) -> bool:
     if len(own_chars) > MAX_MATCHES:
         return False
     for character in own_chars:
-        if await run_in_threadpool(_character_owned_readable_contains, character.data_json or '{}', url):
+        access = await resolve_character_access(db, ctx, character)
+        if access is not None and access.tier == 'owner' and await run_in_threadpool(_character_owned_readable_contains, character.data_json or '{}', url):
             return True
     return False
 

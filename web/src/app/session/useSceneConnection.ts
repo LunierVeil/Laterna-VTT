@@ -67,7 +67,14 @@ export function connectScene({
       ui.setConnected(false);
       // Security-related resync (1013): purge stale private DTOs immediately
       // before reconnect completes so revoked data does not linger in UI.
-      if (code === 1013) ui.purgePrivateProjections();
+      if (code === 1013) {
+        buffered.current.scene = null;
+        buffered.current.events = [];
+        seenRolls.current.clear();
+        setAnimatedRoll(null);
+        stageRef.current?.purgePrivateProjections();
+        ui.purgePrivateProjections();
+      }
     }
   });
 
