@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { contextualUrl } from "../../../shared/api/campaign-context";
 import { safeUpload } from "../../../shared/api/upload";
 import type { SheetActions } from "../../../entities/character/ui/sheet-port";
@@ -45,11 +45,25 @@ export function MobSpeedEditor({
   connected?: boolean;
   onChange: (next: string | null) => boolean | void;
 }) {
-  const parsed = parseSpeeds(speed);
+  const canonical = typeof speed === "string" ? speed : null;
+  const pending = useRef<(string | null)[]>([]);
+  const [draft, setDraft] = useState<string | null | undefined>();
+  useLayoutEffect(() => {
+    // Ordered server echoes acknowledge a prefix; an earlier echo must not
+    // overwrite a newer local field edit. Other authoritative changes and
+    // disconnect discard pending input, which is never replayed.
+    const acknowledged = pending.current.indexOf(canonical);
+    pending.current = connected && acknowledged >= 0 ? pending.current.slice(acknowledged + 1) : [];
+    setDraft(pending.current[pending.current.length - 1]);
+  }, [canonical, connected]);
+  const value = draft === undefined ? canonical : draft;
+  const parsed = parseSpeeds(value);
   const update = (patch: Partial<ParsedSpeeds>) => {
     if (!connected) return;
-    const next = formatSpeeds({ ...parsed, ...patch });
-    onChange(next || null);
+    const next = formatSpeeds({ ...parsed, ...patch }) || null;
+    if (next === value || onChange(next) === false) return;
+    pending.current.push(next);
+    setDraft(next);
   };
   const numField = (label: string, key: "walk" | "fly" | "swim" | "climb" | "burrow") => (
     <label className="sheet-field" key={key}>

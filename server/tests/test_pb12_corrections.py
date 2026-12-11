@@ -276,6 +276,15 @@ def test_f06_corrupt_acl_cannot_authorize_or_partially_mutate(client, column, va
             async with persistence.SessionLocal() as db:
                 return (await db.execute(text(f"SELECT {column} FROM object_acls WHERE object_id=:id"), {"id": cid})).scalar_one()
         original = client.portal.call(read_original)
+        async def drain_fixture_delivery():
+            # acl.set replies before its Character fanout finishes. Capture
+            # receipts after full publication under the existing admission,
+            # then release it so actual-send guards can drain before raw SQL.
+            async with operation():
+                receipts = [d.last_receipt for d in hub._deliveries.values() if d.last_receipt is not None]
+            async with asyncio.timeout(5):
+                assert all(await asyncio.gather(*receipts))
+        client.portal.call(drain_fixture_delivery)
         async def restore_injected_value():
             async with persistence.SessionLocal() as db:
                 await db.execute(text(f"UPDATE object_acls SET {column}=:value WHERE object_id=:id"), {"value": original, "id": cid})

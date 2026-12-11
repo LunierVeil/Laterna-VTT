@@ -155,6 +155,21 @@ test('PB21B2: unified creature editor, structured rolls, three independent insta
   const master = await pageFor(gm);
   const observer = await pageFor(player);
   let mobId = null;
+  let holdSpeedEcho = false;
+  const speedEchoes = [];
+  // Hold actual server projections, not saves: prove rapid edits compose
+  // correctly while earlier canonical acknowledgements are still in flight.
+  await master.routeWebSocket('**/ws/scene/**', ws => {
+    const server = ws.connectToServer();
+    server.onMessage(message => {
+      const dto = JSON.parse(String(message));
+      if (holdSpeedEcho && dto.type === 'character' && dto.character.id === mobId) {
+        speedEchoes.push({ws, message, speed:dto.character.data.speed});
+      } else ws.send(message);
+    });
+  });
+  await master.reload();
+  await until(()=>master.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().connected && window.observedStage?.isAlive),'instrumented sheet connection');
   const tokIds = [];
   try {
     // 1. Create author creature & configure via Unified Creature Editor
@@ -207,9 +222,27 @@ test('PB21B2: unified creature editor, structured rolls, three independent insta
 
     // Статблок: structured speeds (single source of truth) + server-ID template resources (turn & recharge)
     await sheet.getByRole('tab',{name:'Статблок',exact:true}).click();
+    await command('character.update',{id:mobId,set:{speed:'10 фт'}});
+    const projectedSpeed = () => master.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.data.speed,mobId);
+    await until(async()=>await projectedSpeed()==='10 фт','initial canonical speed');
+    await until(async()=>await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue()==='10','initial speed editor projection');
+    holdSpeedEcho = true;
     await sheet.getByLabel('Скорость: Ходьба',{exact:true}).fill('30');
+    await until(()=>speedEchoes.length===1,'walking save committed, echo held');
     await sheet.getByLabel('Скорость: Полёт',{exact:true}).fill('60');
+    await until(()=>speedEchoes.length===2,'flying save committed, echo held');
+    assert.equal(speedEchoes[1].speed,'30 фт, полёт 60 фт','pending walking edit survives flying save');
     await sheet.getByLabel('Парение',{exact:true}).check();
+    await until(()=>speedEchoes.length===3,'hover save committed, echo held');
+    assert.equal(speedEchoes[2].speed,'30 фт, полёт 60 фт (парение)');
+    for (const echo of speedEchoes.splice(0)) {
+      echo.ws.send(echo.message);
+      await until(async()=>await projectedSpeed()===echo.speed,'ordered canonical speed echo');
+      assert.equal(await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue(),'30');
+      assert.equal(await sheet.getByLabel('Скорость: Полёт',{exact:true}).inputValue(),'60');
+      assert.equal(await sheet.getByLabel('Парение',{exact:true}).isChecked(),true,'old echo cannot revert the pending hover');
+    }
+    holdSpeedEcho = false;
     await until(async()=> (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId)?.data?.speed==='30 фт, полёт 60 фт (парение)','canonical speed persisted');
 
     await sheet.getByLabel('Новый ресурс',{exact:true}).fill('Легендарные действия');
