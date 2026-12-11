@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useUi, uiActions, selectCombat, selectCombatOpen, selectIsGm, selectMe, selectSelected } from "../../../state/public";
+import { useUi, uiActions, selectCombat, selectCombatOpen, selectIsGm, selectSelected } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { CombatEntry } from "../../../shared/api/protocol";
 import type { CharacterPresentation } from "../../../entities/character/model/definition";
@@ -37,28 +37,26 @@ function InitInput({ entry, onCommit }: { entry: CombatEntry; onCommit: (v: numb
 
 /**
  * Трекер инициативы. Ничего не решает сам: все действия - команды combat.*,
- * порядок и чей ход считает сервер. Игрок правит и бросает только свою
- * строку и заканчивает только свой ход.
+ * порядок и чей ход считает сервер. Управление доступно только ГМ.
  */
 export function InitiativePanel({ socket, presentation }: { socket: SceneSocket; presentation: InitiativePresentation }) {
   const combat = useUi(selectCombat);
   const open = useUi(selectCombatOpen);
   const isGm = useUi(selectIsGm);
-  const me = useUi(selectMe);
   const selected = useUi(selectSelected);
   const [confirmEnd, setConfirmEnd] = useState(false);
 
   // Очередь видна в шапке; полный трекер - по кнопке или клику по очереди.
   if (!open) return null;
   const entries = combat?.entries ?? [];
-  const mine = (e: CombatEntry) => isGm || (!!me && e.owner_id === me.id);
+  const mine = (_e: CombatEntry) => isGm;
   const current = entries.find((e) => e.id === combat?.current);
   const started = !!current;
   // Добавить можно выбранный токен: ГМ - любой, игрок - свой.
   const canAdd =
     selected &&
     !entries.some((e) => e.token_id === selected.id) &&
-    (isGm || (!!me && selected.owner_id === me.id));
+    isGm;
 
   return (
     <div className="initiative">
@@ -115,11 +113,6 @@ export function InitiativePanel({ socket, presentation }: { socket: SceneSocket;
         {isGm && entries.length > 0 && (
           <button className="tool tool-active" onClick={() => socket.send("combat.next", {})}>
             {started ? "Следующий ход" : "Начать бой"}
-          </button>
-        )}
-        {!isGm && current && mine(current) && (
-          <button className="tool tool-active" onClick={() => socket.send("combat.next", {})}>
-            Закончить ход
           </button>
         )}
         {isGm &&

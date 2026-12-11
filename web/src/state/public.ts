@@ -15,6 +15,7 @@ function dataSnapshot(state: UiState): Readonly<UiData> {
       isGm: state.isGm,
       connected: state.connected,
       sessionEpoch: state.sessionEpoch,
+      myPermissions: state.myPermissions,
       accounts: state.accounts,
       invites: state.invites,
       lastInvite: state.lastInvite,

@@ -10,7 +10,9 @@ from pydantic import ValidationError
 
 from . import config, protocol, visual_lighting
 from .campaign_lookup import get_campaign
-from .campaign_context import current, scene_links_valid
+from .campaign_context import current, scene_links_valid, CampaignContext
+from .access_policy import gameplay_permissions
+from .command_support import _require_gm
 from .campaign_lifecycle import nested, operation, commit, scene_lock, publishing
 from .db import SessionLocal
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError
@@ -25,7 +27,7 @@ log = logging.getLogger("laterna")
 
 def create_command_dispatcher(
     *, hub: Hub, previews, can_see, recipient_current, scene_snapshot, prepare_token_views,
-    publish_scene_event, publish_campaign, publish_character, publish_access_change, before_access_removal, message_for,
+    publish_scene_event, publish_campaign, publish_character, publish_access_change, publish_permissions, before_access_removal, message_for,
 ):
     """Bind application projections and transport effects at composition time."""
     async def _handle_raw(websocket: WebSocket, scene_id: str, actor: Actor, raw: str) -> None:
@@ -97,8 +99,15 @@ def create_command_dispatcher(
             # Пинг и подобное: проверить и разослать, состояние сцены не трогаем.
             async with SessionLocal() as db:
                 scene = await db.get(Scene, scene_id)
-            if scene is None:
-                return
+                if scene is None:
+                    return
+                try:
+                    effective, _, _ = await gameplay_permissions(db, CampaignContext(actor, actor.campaign_id, actor.generation, scene_id))
+                    if not effective["map.ping"]:
+                        raise CommandError("пинг запрещён ГМ")
+                except CommandError as exc:
+                    await hub.send(websocket, protocol.error(str(exc), command.id))
+                    return
             try:
                 message = EPHEMERAL[command.name](scene, actor, command.payload)
             except CommandError as exc:
@@ -125,6 +134,8 @@ def create_command_dispatcher(
                     await hub.send(websocket, protocol.error("сцена не найдена", command.id))
                     return
                 try:
+                    if command.name.startswith("combat."):
+                        _require_gm(actor, "инициативой управляет только ГМ")
                     if config.EXPERIMENTAL_VISIBILITY and not await command_target_visible(db, scene, actor, command.name, command.payload):
                         raise CommandError("объект недоступен")
                     if scene.campaign_id != actor.campaign_id or not await scene_links_valid(db, scene):
@@ -179,7 +190,7 @@ def create_command_dispatcher(
                 try:
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
-                    name, payload = await handler(db, campaign, actor, command.payload)
+                    name, payload = await handler(db, campaign, actor, command.payload, **({"request_key": command.id} if command.name == "character.create" else {}))
                     if not await attachment_allowed(actor, name, payload):
                         raise CommandError("изображение недоступно")
                     if not await current(db, actor):
@@ -188,7 +199,7 @@ def create_command_dispatcher(
                     # still visible in a separate committed read. Drain expiry
                     # before evidence disappears; commit's existing delivery
                     # barrier then fences any in-flight protected payload.
-                    if name in {"grant.revoked", "character.deleted"}:
+                    if name == "character.deleted" or (name == "grant.revoked" and "__character_id" in payload):
                         char_id = payload["__character_id"] if name == "grant.revoked" else payload["id"]
                         await before_access_removal(char_id)
                     publishing()
@@ -208,13 +219,17 @@ def create_command_dispatcher(
                     message = payload["message"]
                     await hub.broadcast_all_each(lambda a: protocol.chat(message_for(message, a)))
                     return
-                if name in ("acl.updated", "grant.created", "grant.revoked"):
+                if name in ("acl.updated", "grant.created", "grant.revoked", "character.ownership_transferred", "permissions.updated"):
                     char_id = payload.pop("__character_id", None)
                     before_audience = payload.pop("__before", {})
                     after_audience = payload.pop("__after", {})
                     await hub.send(websocket, protocol.reply(name, payload, command.id))
                     if char_id:
                         await publish_access_change(char_id, before_audience, after_audience)
+                    if name == "character.ownership_transferred":
+                        await publish_character("character.saved", {"character": {"id": char_id}})
+                    if name == "permissions.updated" or name.startswith("grant."):
+                        await publish_permissions()
                     return
                 if name.startswith("character."):
                     if name == "character.created":
@@ -236,6 +251,8 @@ def create_command_dispatcher(
                         or "token_image" in set_fields
                     )
                     await publish_character(name, payload, refresh_tokens)
+                    if command.name == "character.create" and command.payload.get("system") == "mob":
+                        await publish_permissions()
                     return
                 if name == "scene.deleted":
                     visual_lighting.forget(command.payload.get("id"))

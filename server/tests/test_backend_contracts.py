@@ -49,4 +49,6 @@ def test_command_registry_unchanged():
     assert commands["CAMPAIGN_HANDLERS"].pop("acl.set") == "acl_set"
     assert commands["CAMPAIGN_HANDLERS"].pop("grant.create") == "grant_create"
     assert commands["CAMPAIGN_HANDLERS"].pop("grant.revoke") == "grant_revoke"
+    assert commands["CAMPAIGN_HANDLERS"].pop("permission.set") == "set_permission"
+    assert commands["CAMPAIGN_HANDLERS"].pop("character.transfer_ownership") == "character_transfer_ownership"
     assert fingerprint(commands) == "b17c77e872c9b0752f1260032c1be30a2cfbbf034cd639af992927b88eb7ed6c"

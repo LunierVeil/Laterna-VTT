@@ -608,7 +608,7 @@ def test_origin_loopback_any_port():
 
 def test_ping_rate_limit_unit():
     scene = SimpleNamespace(width=1000, height=800)
-    actor = SimpleNamespace(id="u-ping-test", name="Тест")
+    actor = SimpleNamespace(id="u-ping-test", name="Тест", campaign_id="ping-campaign", generation=0)
     first = handlers.ping(scene, actor, {"x": 5000, "y": -3}, now=100.0)
     assert first["x"] == 1000 and first["y"] == 0 and first["author"] == "Тест" and first["color"].startswith("#")
     assert handlers.ping(scene, actor, {"x": 1, "y": 1}, now=100.5) is None  # чаще 700 мс - мимо
@@ -764,15 +764,19 @@ def test_portrait_and_delete_refresh_tokens(client, gm, sockets, scene_id):
     grant_uploaded(client, gm, "b" * 32 + ".png")
     g.send_text(json.dumps({"id": "portrait-sheet", "name": "character.create", "payload": {"name": "Portrait", "system": "mob"}}))
     char = recv_until(g, lambda m: m.get("cmd_id") == "portrait-sheet")["payload"]["character"]
+    recv_until(g, lambda m: m.get("type") == "character" and m["character"]["id"] == char["id"])
     tok = run(g, "portrait-token", "token.add", {"x": 175, "y": 175, "character_id": char["id"]})["payload"]["token"]
+    # Drain the accepted token publication before changing its projection.
+    recv_until(p, lambda m: m.get("type") == "event" and m.get("cmd_id") == "portrait-token")
     g.send_text(json.dumps({"name": "character.update", "payload": {"id": char["id"], "set": {"portrait": "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"}}}))
-    recv_until(g, lambda m: m.get("type") == "character")
+    recv_until(g, lambda m: m.get("type") == "character" and m["character"]["data"].get("portrait") == "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")
     recv_until(p, lambda m: m.get("type") == "tokens_refresh")
     snap = {"scene": client.get(f"/api/scenes/{scene_id}", headers=gm).json()}
     linked = next(t for t in snap["scene"]["tokens"] if t["id"] == tok["id"])
     assert linked["image_url"] is None
     assert linked["portrait_url"] == "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
     run(g, "portrait-own", "token.update", {"id": tok["id"], "image_url": "/uploads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"})
+    recv_until(p, lambda m: m.get("type") == "event" and m.get("cmd_id") == "portrait-own")
     g.send_text(json.dumps({"name": "character.delete", "payload": {"id": char["id"]}}))
     recv_until(g, lambda m: m.get("type") == "character_deleted")
     recv_until(p, lambda m: m.get("type") == "tokens_refresh")

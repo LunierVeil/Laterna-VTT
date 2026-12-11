@@ -4,7 +4,7 @@ import type { UiState } from "./model";
 let projectionEpoch = 0;
 
 /** App/session-only projection writer and identity/scene lifecycle boundary. */
-export const projectionActions: Pick<UiState, "beginScene" | "setMe" | "setConnected" | "setCampaign" | "setUsers" | "setLastInvite" | "setMessages" | "pushMessage" | "setScene" | "setCharacters" | "putCharacter" | "dropCharacter" | "purgePrivateProjections" | "setCombat" | "setSelected" | "setChaining" | "flashError" | "flashNotice" | "openCharacter"> & {
+export const projectionActions: Pick<UiState, "setPermissions" | "beginScene" | "setMe" | "setConnected" | "setCampaign" | "setUsers" | "setLastInvite" | "setMessages" | "pushMessage" | "setScene" | "setCharacters" | "putCharacter" | "dropCharacter" | "purgePrivateProjections" | "setCombat" | "setSelected" | "setChaining" | "flashError" | "flashNotice" | "openCharacter"> & {
   captureSession: () => () => boolean;
   captureProjections: () => () => boolean;
   onSessionChange: (listener: () => void) => () => void;
@@ -23,6 +23,7 @@ export const projectionActions: Pick<UiState, "beginScene" | "setMe" | "setConne
   beginScene: () => store.getState().beginScene(),
   setMe: (...args) => store.getState().setMe(...args),
   setConnected: (...args) => store.getState().setConnected(...args),
+  setPermissions: (...args) => store.getState().setPermissions(...args),
   setCampaign: (...args) => store.getState().setCampaign(...args),
   setUsers: (...args) => store.getState().setUsers(...args),
   setLastInvite: (...args) => store.getState().setLastInvite(...args),

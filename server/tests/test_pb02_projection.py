@@ -177,7 +177,8 @@ def test_known_ids_do_not_allow_mutating_hidden_tokens(client, world):
                                   ('token.remove', {'id': token_id}),
                                   ('combat.add', {'token_id': token_id})]:
                 response = run(ws, f'pb02-denied-{token_id}-{name}', name, payload)
-                assert response['type'] == 'error' and response['message'] == 'объект недоступен'
+                expected = 'инициативой управляет только ГМ' if name == 'combat.add' else 'объект недоступен'
+                assert response['type'] == 'error' and response['message'] == expected
     assert client.get(f'/api/scenes/{world.scene}', headers=headers).json() == before
 
 
@@ -198,7 +199,7 @@ def test_combat_snapshot_and_event_do_not_leak_obscured_token(client, gm, world)
                 assert rest.json()['combat']['entries'] == []
                 assert world.obscured not in rest.text
             denied = run(p, 'pb02-hidden-combat-roll', 'combat.roll', {'entry_id': entry, 'bonus': 0})
-            assert denied['type'] == 'error' and denied['message'] == 'объект недоступен'
+            assert denied['type'] == 'error' and denied['message'] == 'инициативой управляет только ГМ'
         finally:
             run(g, 'pb02-combat-clean', 'combat.end', {})
 

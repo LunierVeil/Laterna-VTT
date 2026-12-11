@@ -13,6 +13,7 @@ seq и рассылка - снаружи, в main.py, под локом сцен
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import math
@@ -38,6 +39,7 @@ from .access_policy import (
     revoke_object_temp_grant,
     set_character_acl,
     strip_gm_private,
+    set_permission, companion_retry, companion_basis, consume_companion, create_gameplay_grant,
 )
 from .importers import lss
 from .config import MAX_SCENE_SIDE, UPLOAD_DIR
@@ -573,7 +575,13 @@ async def character_from_srd(db: AsyncSession, campaign: Campaign, actor: Actor,
 _MOB_ROLES = {"", "monster", "npc", "companion"}
 
 
-async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict, *, request_key=None):
+    if not actor.is_gm and "owner_id" in payload:
+        raise CommandError("владельца назначает только ГМ")
+    replay = await companion_retry(db, campaign, actor, request_key)
+    if replay is not None:
+        return "character.created", {"character": replay.to_dict()}
+    grant = None
     # Свой лист заводит любой. Чужим (NPC для игрока) владельца ставит ГМ.
     owner_id = actor.id
     if actor.is_gm and "owner_id" in payload:
@@ -583,7 +591,10 @@ async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, p
         raise CommandError("нет такой системы листа")
     initial_data: dict[str, object] = {}
     if system == MOB:
-        _require_gm(actor, "мобов заводит ГМ")
+        if not actor.is_gm and payload.get("role") != "companion":
+            raise CommandError("мобов заводит ГМ; игроку доступен только спутник")
+        if not actor.is_gm:
+            grant = await companion_basis(db, campaign, actor, request_key)
         if "role" in payload and payload["role"] is not None:
             raw_role = payload["role"]
             if not isinstance(raw_role, str) or raw_role not in _MOB_ROLES:
@@ -599,6 +610,8 @@ async def character_create(db: AsyncSession, campaign: Campaign, actor: Actor, p
     )
     db.add(character)
     await db.flush()
+    if grant is not None:
+        await consume_companion(db, campaign, actor, grant, character, request_key)
     return "character.created", {"character": character.to_dict()}
 
 
@@ -613,6 +626,8 @@ async def character_update(db: AsyncSession, campaign: Campaign, actor: Actor, p
     changes = payload.get("set")
     if isinstance(changes, dict):
         for path in changes:
+            if character.system == MOB and isinstance(path, str) and path.split(".")[0] == "role" and not actor.is_gm:
+                raise CommandError("роль существа меняет только ГМ")
             check_character_path_access(actor, path)
             _check_mob_path(character, path, allow_root_list=True)
     if "name" in payload:
@@ -645,6 +660,8 @@ async def character_list(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     не знает - проверяет только форму (sheet_data)."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
     path = payload.get("path")
+    if character.system == MOB and isinstance(path, str) and path.split(".")[0] == "role" and not actor.is_gm:
+        raise CommandError("роль существа меняет только ГМ")
     check_character_path_access(actor, path)
     _check_mob_path(character, path, allow_root_list=True)
     if character.system == MOB and str(path).split(".")[0] == "abilities":
@@ -688,6 +705,8 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
     сколько осталось, считает сервер, а не клиент."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
     path = payload.get("path")
+    if character.system == MOB and isinstance(path, str) and path.split(".")[0] == "role" and not actor.is_gm:
+        raise CommandError("роль существа меняет только ГМ")
     check_character_path_access(actor, path)
     if payload.get("max_path") is not None:
         check_character_path_access(actor, payload.get("max_path"))
@@ -773,6 +792,8 @@ def _parse_lss(raw: object) -> tuple[str, dict, dict]:
 
 async def character_import(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
     """Новый лист из файла Long Story Short. Файл хранится целиком."""
+    if not actor.is_gm and "owner_id" in payload:
+        raise CommandError("владельца назначает только ГМ")
     raw = payload.get("source")
     name, data, report = _parse_lss(raw)
     owner_id = actor.id
@@ -864,6 +885,8 @@ async def grant_create(db: AsyncSession, campaign: Campaign, actor: Actor, paylo
     from .campaign_context import CampaignContext
     from .media_access import can_share_media
 
+    if payload.get("grant_kind") != "object_temp":
+        return await create_gameplay_grant(db, campaign, actor, payload)
     grant, character, before, after = await create_object_temp_grant(
         db,
         campaign,
@@ -893,6 +916,16 @@ async def grant_create(db: AsyncSession, campaign: Campaign, actor: Actor, paylo
 
 
 async def grant_revoke(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    from .access_policy import _assert_grants_integrity, _now_utc
+    from .models import AccessGrant
+    _require_gm(actor, "гранты отзывает только ГМ")
+    row = await db.get(AccessGrant, payload.get("grant_id")) if isinstance(payload.get("grant_id"), str) else None
+    if row is not None and row.campaign_id == campaign.id and row.grant_kind in {"companion_once", "class_entitlement"}:
+        await _assert_grants_integrity(db, campaign, AccessGrant.id == row.id)
+        if row.revoked_at is None:
+            row.revoked_at = _now_utc()
+        await db.flush()
+        return "grant.revoked", {"id": row.id}
     grant, character, before, after = await revoke_object_temp_grant(
         db,
         campaign,
@@ -915,7 +948,15 @@ async def grant_revoke(db: AsyncSession, campaign: Campaign, actor: Actor, paylo
 
 PING_INTERVAL = 0.7  # не чаще раза в 700 мс на пользователя, лишнее - молча мимо
 PING_COLORS = ["#f0b14a", "#6fa8dc", "#7fb37a", "#c75c5c", "#b38fd6", "#4fa3a5", "#d98e48", "#c46fb0"]
-_last_ping: dict[str, float] = {}
+_last_ping: OrderedDict[tuple[str, int, str], float] = OrderedDict()
+MAX_PING_ENTRIES = 1024
+
+
+def clear_ping_state(campaign_id: str):
+    for key in list(_last_ping):
+        if key[0] == campaign_id:
+            del _last_ping[key]
+
 
 
 def ping(scene: Scene, actor: Actor, payload: dict, now: float | None = None) -> dict | None:
@@ -923,15 +964,54 @@ def ping(scene: Scene, actor: Actor, payload: dict, now: float | None = None) ->
     x = _clamp(_num(payload, "x"), 0, scene.width)
     y = _clamp(_num(payload, "y"), 0, scene.height)
     now = time.monotonic() if now is None else now
-    if now - _last_ping.get(actor.id, float("-inf")) < PING_INTERVAL:
+    key = (actor.campaign_id, actor.generation, actor.id)
+    for expired in [k for k, t in _last_ping.items() if now - t >= PING_INTERVAL]:
+        del _last_ping[expired]
+    if key in _last_ping:
         return None
-    _last_ping[actor.id] = now
+    if len(_last_ping) >= MAX_PING_ENTRIES:
+        return None
+    _last_ping[key] = now
     # Цвет - от id пользователя: у каждого свой и не меняется между пингами.
     color = PING_COLORS[int(hashlib.sha1(actor.id.encode()).hexdigest(), 16) % len(PING_COLORS)]
     return {"type": "ping", "x": x, "y": y, "author": actor.name, "color": color}
 
 
 EPHEMERAL = {"ping": ping}
+
+
+async def character_transfer_ownership(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    _require_gm(actor, "владельца меняет только ГМ")
+    scope = payload.get("token_scope", "owned_by_previous")
+    if scope not in ("owned_by_previous", "none") or "owner_id" not in payload:
+        raise CommandError("неверный token_scope или owner_id")
+    character = await _own_character(db, campaign, actor, payload.get("id"))
+    await assert_character_deletion_integrity(db, campaign, character)
+    if payload["owner_id"] is not None and not isinstance(payload["owner_id"], str):
+        raise CommandError("неверный owner_id")
+    owner = await _campaign_user(db, campaign.id, payload["owner_id"])
+    from .campaign_context import scene_links_valid
+    # Validate every linked row before writing, including other scenes/owners.
+    links = (await db.execute(select(Token, Scene).outerjoin(Scene, Scene.id == Token.scene_id).where(Token.character_id == character.id))).all()
+    checked_scenes = set()
+    for token, scene in links:
+        if scene is None or scene.campaign_id != campaign.id:
+            raise CommandError("повреждена принадлежность токена")
+        await _campaign_user(db, campaign.id, token.owner_id)
+        if scene.id not in checked_scenes:
+            if not await scene_links_valid(db, scene):
+                raise CommandError("повреждены связи сцены")
+            checked_scenes.add(scene.id)
+    before = await character_audience_map(db, campaign.id, character)
+    previous = character.owner_id
+    character.owner_id = owner
+    if scope == "owned_by_previous":
+        for token, _ in links:
+            if token.owner_id == previous:
+                token.owner_id = owner if owner is not None else actor.id
+    await db.flush()
+    after = await character_audience_map(db, campaign.id, character)
+    return "character.ownership_transferred", {"__character_id": character.id, "__before": before, "__after": after}
 
 
 HANDLERS = {
@@ -984,6 +1064,8 @@ CAMPAIGN_HANDLERS = {
     "character.import": character_import,
     "character.reimport": character_reimport,
     "acl.set": acl_set,
+    "permission.set": set_permission,
+    "character.transfer_ownership": character_transfer_ownership,
     "grant.create": grant_create,
     "grant.revoke": grant_revoke,
 }

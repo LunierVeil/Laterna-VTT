@@ -1,5 +1,5 @@
 import { request } from "../../../shared/api/campaign-context";
-import { useUi, uiActions, selectCombat, selectIsGm, selectMe } from "../../../state/public";
+import { useUi, uiActions, selectCombat, selectIsGm } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import { Icon, Logo } from "../../../shared/ui/icons/icons";
 
@@ -10,11 +10,9 @@ import { Icon, Logo } from "../../../shared/ui/icons/icons";
 function InitiativeStrip({ socket }: { socket: SceneSocket }) {
   const combat = useUi(selectCombat);
   const isGm = useUi(selectIsGm);
-  const me = useUi(selectMe);
   if (!combat || combat.entries.length === 0) return <div className="initiative-strip" />;
 
   const current = combat.entries.find((e) => e.id === combat.current);
-  const myTurn = !!current && !!me && current.owner_id === me.id;
   return (
     <nav className="initiative-strip" aria-label="Инициатива">
       <button className="strip-round" title="открыть трекер" onClick={() => uiActions.setCombatOpen(true)}>
@@ -39,17 +37,12 @@ function InitiativeStrip({ socket }: { socket: SceneSocket }) {
           {current ? "Следующий ход" : "Начать бой"}
         </button>
       )}
-      {!isGm && myTurn && (
-        <button className="btn btn-accent" onClick={() => socket.send("combat.next", {})}>
-          Закончить ход
-        </button>
-      )}
     </nav>
   );
 }
 
 export function TopBar({ socket, sceneId, onOpenCampaigns }: { socket: SceneSocket; sceneId: string; onOpenCampaigns: () => void }) {
-  const { users, connected, sceneName, isGm, activeSceneId, me } = useUi();
+  const { users, connected, sceneName, isGm, activeSceneId, me, myPermissions } = useUi();
   const hidden = isGm && activeSceneId !== null && sceneId !== activeSceneId;
   // Себя видно рядом, в списке - остальные. Убираем одно вхождение: у
   // тёзки-игрока имя то же.
@@ -81,6 +74,7 @@ export function TopBar({ socket, sceneId, onOpenCampaigns }: { socket: SceneSock
             {others.join(", ")}
           </span>
         )}
+        {!isGm && myPermissions && <span className="permissions-summary" aria-label="Мои разрешения">Пинг: {myPermissions["map.ping"] ? "да" : "нет"} · Рисование: {myPermissions["map.draw"] ? "да" : "нет"} · Спутники: {myPermissions["companion.create"] ? "да" : "нет"}</span>}
         <span className="me">{me?.name}</span>
         {isGm && (
           <span className="gm-badge" title="ты ведёшь игру">
