@@ -51,7 +51,7 @@ export function MobSheet(props: CharacterSheetProps) {
         statblock: (
           <>
             <div className="sheet-cell">
-              <MobSpeedEditor speed={data.speed} connected={props.connected} onChange={(next) => props.actions.set("speed", next)} />
+              <MobSpeedEditor speed={data.speed} connected={props.connected} onChange={(next, revert) => props.actions.set("speed", next, revert)} />
             </div>
             <div className="sheet-cell">
               <MobResourcesEditor resources={data.resources} connected={props.connected} actions={props.actions} />

@@ -43,17 +43,17 @@ export function MobSpeedEditor({
 }: {
   speed: unknown;
   connected?: boolean;
-  onChange: (next: string | null) => boolean | void;
+  onChange: (next: string | null, revert?: () => void) => boolean | void;
 }) {
   const canonical = typeof speed === "string" ? speed : null;
   const pending = useRef<(string | null)[]>([]);
   const [draft, setDraft] = useState<string | null | undefined>();
   useLayoutEffect(() => {
-    // Ordered server echoes acknowledge a prefix; an earlier echo must not
-    // overwrite a newer local field edit. Other authoritative changes and
-    // disconnect discard pending input, which is never replayed.
-    const acknowledged = pending.current.indexOf(canonical);
-    pending.current = connected && acknowledged >= 0 ? pending.current.slice(acknowledged + 1) : [];
+    // Canonical DTOs reconcile display, not command acceptance. The transport
+    // retains cmd_id-bound rollback callbacks even when values coincide.
+    // Earlier projections preserve later input; disconnect never replays it.
+    const projected = pending.current.indexOf(canonical);
+    pending.current = connected && projected >= 0 ? pending.current.slice(projected + 1) : [];
     setDraft(pending.current[pending.current.length - 1]);
   }, [canonical, connected]);
   const value = draft === undefined ? canonical : draft;
@@ -61,7 +61,12 @@ export function MobSpeedEditor({
   const update = (patch: Partial<ParsedSpeeds>) => {
     if (!connected) return;
     const next = formatSpeeds({ ...parsed, ...patch }) || null;
-    if (next === value || onChange(next) === false) return;
+    if (next === value) return;
+    const revert = () => {
+      pending.current = [];
+      setDraft(undefined);
+    };
+    if (onChange(next, revert) === false) return;
     pending.current.push(next);
     setDraft(next);
   };

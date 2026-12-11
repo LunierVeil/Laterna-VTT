@@ -152,17 +152,43 @@ test('Final NPC equipment: shared card editor CRUD, document, reload and player 
 });
 
 test('PB21B2: unified creature editor, structured rolls, three independent instances, Temp HP bar, rest/recharge, reload and privacy',{timeout:180000},async()=>{
-  const master = await pageFor(gm);
+  const master = await pageFor(gm, {trackSockets:true});
   const observer = await pageFor(player);
   let mobId = null;
   let holdSpeedEcho = false;
   const speedEchoes = [];
+  const speedCommands = [], speedErrors = [], heldSpeedErrors = [], speedRoutes = [];
+  let rejectNextSpeed = false, holdSpeedError = false, dropNextSpeed = false;
+  let speedReconnectGate = null, releaseSpeedReconnect = () => {};
   // Hold actual server projections, not saves: prove rapid edits compose
   // correctly while earlier canonical acknowledgements are still in flight.
-  await master.routeWebSocket('**/ws/scene/**', ws => {
+  await master.routeWebSocket('**/ws/scene/**', async ws => {
+    if (speedReconnectGate) await speedReconnectGate;
     const server = ws.connectToServer();
+    speedRoutes.push({ws,server});
+    ws.onMessage(message => {
+      const cmd = JSON.parse(String(message));
+      if (cmd.name === 'character.update' && cmd.payload.id === mobId && Object.hasOwn(cmd.payload.set ?? {}, 'speed')) {
+        speedCommands.push(cmd);
+        if (dropNextSpeed) {dropNextSpeed=false;return;}
+        if (rejectNextSpeed) {
+          rejectNextSpeed=false;
+          // Real server validation rejects the whole speed mutation, with its
+          // original cmd_id; the production backend is not modified or mocked.
+          cmd.payload.set['slots.1.left']=1;
+          server.send(JSON.stringify(cmd));return;
+        }
+      }
+      server.send(message);
+    });
     server.onMessage(message => {
       const dto = JSON.parse(String(message));
+      if (dto.type === 'error') {
+        speedErrors.push(dto);
+        if (holdSpeedError && speedCommands.some(cmd=>cmd.id===dto.cmd_id)) {
+          heldSpeedErrors.push({ws,message});return;
+        }
+      }
       if (holdSpeedEcho && dto.type === 'character' && dto.character.id === mobId) {
         speedEchoes.push({ws, message, speed:dto.character.data.speed});
       } else ws.send(message);
@@ -244,6 +270,51 @@ test('PB21B2: unified creature editor, structured rolls, three independent insta
     }
     holdSpeedEcho = false;
     await until(async()=> (await(await gm.request.get(`${api}/api/characters`)).json()).find(c=>c.id===mobId)?.data?.speed==='30 фт, полёт 60 фт (парение)','canonical speed persisted');
+
+    // F07: an actual rejected command while connected must not survive as a
+    // saved-looking draft or become the basis of the next legitimate edit.
+    const canonicalSpeed = '30 фт, полёт 60 фт (парение)';
+    const persistedSpeed = async () => (await(await gm.request.get(`${api}/api/characters/${mobId}`)).json()).data.speed;
+    holdSpeedError = true;rejectNextSpeed = true;
+    await sheet.getByLabel('Скорость: Ходьба',{exact:true}).fill('90');
+    await until(()=>heldSpeedErrors.length===1,'real server speed rejection held');
+    const rejectedId = speedCommands[speedCommands.length-1].id;
+    assert.ok(speedErrors.some(msg=>msg.cmd_id===rejectedId));
+    assert.equal(await persistedSpeed(),canonicalSpeed,'rejected mutation did not change server state');
+    assert.equal(await master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected),true);
+    assert.equal(await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue(),'90','draft waits for its own rejection');
+    speedRoutes[speedRoutes.length-1].ws.send(JSON.stringify({type:'error',cmd_id:'unrelated-F07-command',message:'unrelated F07 error'}));
+    await until(()=>master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().error==='unrelated F07 error'),'unrelated error handled');
+    const unrelatedFrame = master.received.length;
+    await command('character.update',{id:mobId,name:'Огненный страж'});
+    await until(()=>master.received.slice(unrelatedFrame).some(msg=>msg.type==='character'&&msg.character.id===mobId),'unrelated canonical DTO delivered');
+    assert.equal(await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue(),'90','unrelated error/DTO is not acceptance or rejection');
+    holdSpeedError=false;
+    const refusal=heldSpeedErrors.shift();refusal.ws.send(refusal.message);
+    await until(async()=>await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue()==='30','matching error rolls back pending speed');
+    assert.equal(await master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected),true,'rollback does not require disconnect');
+    await sheet.getByLabel('Скорость: Полёт',{exact:true}).fill('70');
+    await until(async()=>await persistedSpeed()==='30 фт, полёт 70 фт (парение)','legitimate edit excludes rejected walking speed');
+    await until(async()=>await projectedSpeed()==='30 фт, полёт 70 фт (парение)','legitimate projection delivered');
+    await sheet.getByLabel('Скорость: Полёт',{exact:true}).fill('60');
+    await until(async()=>await projectedSpeed()===canonicalSpeed,'restore original canonical speed');
+
+    // Hold reconnect and drop one outgoing mutation before the server sees it.
+    // Disconnect must clear its local draft; a new socket never replays it.
+    dropNextSpeed=true;
+    await sheet.getByLabel('Скорость: Ходьба',{exact:true}).fill('80');
+    await until(()=>speedCommands[speedCommands.length-1]?.payload.set.speed==='80 фт, полёт 60 фт (парение)','unsent pending draft recorded');
+    speedReconnectGate=new Promise(resolve=>{releaseSpeedReconnect=resolve;});
+    await master.evaluate(()=>new Promise(resolve=>{
+      const ws=window.sceneSockets.find(s=>s.readyState===1);ws.addEventListener('close',()=>resolve(),{once:true});ws.close();
+    }));
+    await until(()=>master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected===false),'transport disconnected');
+    await until(async()=>await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue()==='30','disconnect clears pending draft');
+    releaseSpeedReconnect();speedReconnectGate=null;
+    await until(()=>master.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected),'authorized reconnect');
+    assert.equal(await persistedSpeed(),canonicalSpeed);
+    assert.equal(await sheet.getByLabel('Скорость: Ходьба',{exact:true}).inputValue(),'30');
+    assert.equal(speedCommands.filter(cmd=>cmd.payload.set.speed==='80 фт, полёт 60 фт (парение)').length,1,'pending mutation never replayed');
 
     await sheet.getByLabel('Новый ресурс',{exact:true}).fill('Легендарные действия');
     await sheet.getByLabel('Максимум нового ресурса',{exact:true}).fill('3');
@@ -375,6 +446,7 @@ test('PB21B2: unified creature editor, structured rolls, three independent insta
     const persistedT1 = (await scene(master)).tokens.find(t=>t.id===t1Id);
     assert.equal(persistedT1.hp,33);assert.equal(persistedT1.instance_state.slots['1'],2);
   } finally {
+    releaseSpeedReconnect();
     await master.setViewportSize({width:1280,height:900}).catch(()=>{});
     for (const id of tokIds) await command('token.remove',{id}).catch(()=>{});
     if (mobId) await command('character.delete',{id:mobId}).catch(()=>{});

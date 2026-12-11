@@ -13,12 +13,12 @@ export function CharacterSheet({ character, socket, sheet }: { character: Charac
   const selected = useUi(selectSelected);
   const connected = useUi(selectConnected);
   const canEdit = character.can_edit !== false;
-  const actions = createSheetActions(character.id, (name, payload) => {
+  const actions = createSheetActions(character.id, (name, payload, revert) => {
     if (!canEdit && name.startsWith("character.")) {
       uiActions.flashError("Лист открыт только для чтения");
-      return;
+      return false;
     }
-    return socket.isOpen() ? socket.send(name, payload) : "";
+    return socket.isOpen() ? socket.send(name, payload, revert ? {apply: () => {}, revert} : undefined) : "";
   },
     () => useUi.getState().isGm && useUi.getState().hiddenRolls, {
       close: () => uiActions.openCharacter(null),

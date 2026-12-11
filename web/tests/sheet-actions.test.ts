@@ -26,3 +26,17 @@ test("sheet host preserves command shapes and reads hidden rolls at invocation",
   ]);
   assert.equal(a.close, local.close); assert.equal(a.uploadPortrait, local.uploadPortrait);
 });
+
+test("speed set forwards rollback without equating dispatch with server acceptance", () => {
+  let reject: (() => void) | undefined, reverted = 0;
+  const local = {close() {}, error() {}, uploadPortrait: async (_: File) => "/uploads/x"};
+  const actions = createSheetActions("mob", (name, payload, revert) => {
+    assert.equal(name, "character.update"); assert.deepEqual(payload, {id:"mob",set:{speed:"90 фт"}});
+    reject = revert; return "command-id";
+  }, () => false, local);
+  assert.equal(actions.set("speed", "90 фт", () => reverted++), true);
+  assert.equal(reverted, 0); reject!(); assert.equal(reverted, 1);
+  const denied = createSheetActions("mob", () => false, () => false, local);
+  assert.equal(denied.set("speed", "90 фт", () => reverted++), false);
+  assert.equal(reverted, 1);
+});

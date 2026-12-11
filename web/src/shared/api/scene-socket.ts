@@ -4,6 +4,8 @@ import type { ServerMessage } from "./protocol";
 
 type Listener = (msg: ServerMessage) => void;
 
+const MAX_PENDING_CHARACTER_EDITS = 64;
+
 interface Pending {
   revert: () => void;
 }
@@ -189,6 +191,13 @@ export class SceneSocket {
       return "";
     }
     if (this.ws?.readyState !== WebSocket.OPEN) return id;
+    // Character DTOs have no command ID. Never treat an unrelated projection
+    // as acceptance: keep rejection callbacks until an authoritative reset,
+    // bounding them with the existing authorized resync (without replay).
+    if (optimistic && name === "character.update" && this.pending.size >= MAX_PENDING_CHARACTER_EDITS) {
+      void this.resync();
+      return "";
+    }
     if (optimistic) {
       optimistic.apply();
       this.pending.set(id, { revert: optimistic.revert });
