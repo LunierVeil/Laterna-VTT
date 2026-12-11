@@ -152,6 +152,19 @@ test('PB12B2 F01: drained ownership transfer purges private instances before rec
 
 test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeout:120000},async()=>{
   const master=await pageFor(gm,{trackSockets:true}),tab=await pageFor(gm),reader=await pageFor(player);
+  let hold=null, held=[], acks=[], sent=[], reconnectGate=null;
+  await master.routeWebSocket('**/ws/scene/**',async ws=>{
+    if(reconnectGate)await reconnectGate;
+    const server=ws.connectToServer();
+    ws.onMessage(raw=>{sent.push(JSON.parse(String(raw)));server.send(raw);});
+    server.onMessage(raw=>{
+      const msg=JSON.parse(String(raw));
+      if(msg.type==='reply'||msg.type==='error')acks.push(msg);
+      if((hold==='permissions'&&msg.type==='permissions.updated')||(hold==='character'&&msg.type==='character'))held.push(()=>ws.send(raw));
+      else ws.send(raw);
+    });
+  });
+  await master.reload();await master.locator('canvas').waitFor();
   try{
     const user=await (await player.request.get(`${api}/api/me`)).json();
     for(const p of [master,tab])await p.getByRole('tab',{name:'Игроки',exact:true}).click();
@@ -160,12 +173,31 @@ test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeou
     const controls=master.locator('section[aria-label="Управление доступом"]');
     const toggle=controls.getByLabel('Кампания: Пинг',{exact:true});
     await until(()=>toggle.isEnabled(),'authoritative management loaded');
-    await toggle.click();await until(()=>tab.getByLabel('Кампания: Пинг',{exact:true}).isChecked().then(v=>!v),'GM second tab update');
+    hold='permissions';const beforeAck=acks.length;
+    await toggle.click();await until(()=>acks.length>beforeAck,'real successful reply before held projection');
+    assert.equal(acks.at(-1).type,'reply');
+    await until(()=>held.length>0,'authoritative permissions publication held');
+    // Real unrelated Character publication cannot reconcile this permission command.
+    const unrelated=(await command('character.create',{name:'B3 unrelated projection'})).payload.character;
+    await until(()=>controls.getByLabel(`ACL ${unrelated.name}`).count(),'unrelated projection delivered');
+    const unrelatedError=acks.length;
+    await master.evaluate(()=>window.sceneSockets.find(s=>s.readyState===1).send(JSON.stringify({id:crypto.randomUUID(),name:'permission.set',payload:{permission_key:'invalid.permission',enabled:true}})));
+    await until(()=>acks.length>unrelatedError,'unrelated real server rejection');
+    assert.equal(acks.at(-1).type,'error');
+    assert.equal(await toggle.isEnabled(),false,'ACK alone must not enable stale controls');
+    assert.equal(await toggle.isChecked(),true,'saved value remains canonical before projection');
+    hold=null;held.splice(0).forEach(release=>release());
+    await until(()=>toggle.isEnabled(),'relevant canonical projection reconciled');
+    await until(()=>tab.getByLabel('Кампания: Пинг',{exact:true}).isChecked().then(v=>!v),'GM second tab update');
     await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).selectOption('allow');
     await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: да')),'individual allow');
     await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).selectOption('inherit');
     await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: нет')),'inherit removes override');
+    hold='permissions';const issueAck=acks.length;
     await controls.getByRole('button',{name:`Разовый спутник: ${user.name}`,exact:true}).click();
+    await until(()=>acks.length>issueAck&&held.length>0,'issued grant ACK before projection');
+    assert.equal(await controls.getByRole('button',{name:`Разовый спутник: ${user.name}`,exact:true}).isEnabled(),false,'cannot issue twice from stale grant view');
+    hold=null;held.splice(0).forEach(release=>release());
     await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count(),'authoritative grant identity');
     await controls.getByLabel(`Отозвать разовый доступ ${user.name}`).click();
     await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count().then(n=>n===0),'grant revoked');
@@ -184,8 +216,38 @@ test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeou
     assert.equal(await toggle.isChecked(),false,'rejected change never becomes saved');
     const c=(await command('character.create',{name:'B3 managed sheet'})).payload.character;
     await until(()=>controls.getByLabel(`ACL ${c.name}`).count(),'character management appears');
+    // A true no-op ownership command is accepted without requiring a changed DTO.
+    hold='character';const noopAck=acks.length;
+    await controls.getByRole('button',{name:`Передать ${c.name}`,exact:true}).click();
+    await controls.getByRole('button',{name:`Подтвердить передачу ${c.name}`,exact:true}).click();
+    await until(()=>acks.length>noopAck&&held.length>0,'no-op committed with Character echo held');
+    await until(()=>toggle.isEnabled(),'no-op reconciles against unchanged authoritative owner');
+    hold=null;held.splice(0).forEach(release=>release());
+    // Lose the projection after a real commit, with an unrelated unsaved ACL draft.
+    await controls.getByLabel(`ACL ${c.name}`).selectOption('selected');
+    hold='permissions';const disconnectAck=acks.length,commandCount=sent.length;
+    await toggle.click();
+    await until(()=>acks.length>disconnectAck&&held.length>0,'committed permission before disconnect');
+    let releaseReconnect;reconnectGate=new Promise(r=>releaseReconnect=r);
+    await master.evaluate(()=>window.sceneSockets.find(s=>s.readyState===1).close());
+    await until(()=>master.evaluate(async()=>!(await import('/src/state/store.ts')).useUi.getState().connected),'real socket disconnect');
+    assert.equal(await controls.getByRole('status').count(),0,'disconnect clears pending');
+    assert.equal(await controls.getByLabel(`ACL ${c.name}`).count(),0,'disconnect clears stale management and drafts');
+    assert.equal(await toggle.isEnabled(),false);
+    held=[];hold=null;reconnectGate=null;releaseReconnect();
+    await until(()=>toggle.isEnabled(),'authorized reconnect management');
+    await until(()=>controls.getByLabel(`ACL ${c.name}`).count(),'fresh canonical character catalog');
+    assert.equal(await controls.getByLabel(`ACL ${c.name}`).inputValue(),'gm_only','unsaved ACL draft discarded');
+    assert.equal(await toggle.isChecked(),true,'read committed permission after reconnect');
+    assert.equal(sent.slice(commandCount).filter(m=>m.name==='permission.set').length,1,'no automatic mutation replay');
+    await toggle.click();await until(()=>toggle.isEnabled().then(async enabled=>enabled&&!await toggle.isChecked()),'restore canonical ping');
+    hold='character';const aclAck=acks.length;
     await controls.getByLabel(`ACL ${c.name}`).selectOption('all');
     await controls.getByRole('button',{name:`Сохранить доступ ${c.name}`,exact:true}).click();
+    await until(()=>acks.length>aclAck&&held.length>0,'ACL ACK before Character publication');
+    assert.equal(await toggle.isEnabled(),false,'ACL reply does not authorize stale editing');
+    hold=null;held.splice(0).forEach(release=>release());
+    await until(()=>toggle.isEnabled(),'matching Character ACL revision');
     await until(()=>reader.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],c.id),'ACL all delivered');
     const access=controls.getByRole('group',{name:`Доступ: ${c.name}`,exact:true});
     await access.getByLabel(`ACL ${c.name}`).selectOption('selected');
@@ -202,10 +264,24 @@ test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeou
     await until(()=>reader.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.access_tier==='owner',c.id),'real ownership transfer');
     assert.equal(await reader.locator('[aria-label="Управление доступом"]').count(),0);
     const playerView=await (await player.request.get(`${api}/api/campaign`)).json();assert.equal(playerView.permissions,undefined);
+    // A lost projection is bounded by the local workflow deadline, using
+    // controlled browser time and the existing read-only reconnect mechanism.
+    await master.clock.install();hold='permissions';const timeoutAck=acks.length;
+    await toggle.click();await until(()=>acks.length>timeoutAck&&held.length>0,'projection deliberately lost after commit');
+    let releaseTimeout;reconnectGate=new Promise(r=>releaseTimeout=r);
+    await master.clock.fastForward(10001);
+    await until(()=>master.evaluate(async()=>!(await import('/src/state/store.ts')).useUi.getState().connected),'deadline authorized resync');
+    assert.equal(await controls.getByRole('status').count(),0,'deadline clears bounded pending');
+    assert.equal(await toggle.isEnabled(),false);
+    held=[];hold=null;reconnectGate=null;releaseTimeout();await master.clock.resume();
+    await until(()=>toggle.isEnabled(),'deadline recovers canonical management');
+    assert.equal(await toggle.isChecked(),true);
+    await toggle.click();await until(()=>toggle.isEnabled().then(async ok=>ok&&!await toggle.isChecked()),'restore after lost publication');
     await master.reload();await master.locator('canvas').waitFor();await master.getByRole('tab',{name:'Игроки',exact:true}).click();
     await until(()=>master.getByLabel('Кампания: Пинг',{exact:true}).isEnabled(),'reconnect management');
     assert.equal(await master.getByLabel('Кампания: Пинг',{exact:true}).isChecked(),false);
     await command('permission.set',{permission_key:'map.ping',enabled:true});
     await command('character.delete',{id:c.id});
+    await command('character.delete',{id:unrelated.id});
   }finally{await master.close();await tab.close();await reader.close();}
 });
