@@ -44,7 +44,7 @@ class WorkflowContracts(unittest.TestCase):
             names = re.findall(r"^test\('([^']+)'", source, re.M)
             self.assertEqual(len(names), len(set(names)), suite)
             self.assertCountEqual(names, inventory['suites'][suite], suite)
-        self.assertEqual(sum(gate.GROUP_COUNTS[group] for group in mapping), 43)
+        self.assertEqual(sum(gate.GROUP_COUNTS[group] for group in mapping), 44)
 
     def test_backend_keeps_one_complete_pytest_schedule_and_service_checks(self):
         for workflow in (self.fast, self.full):

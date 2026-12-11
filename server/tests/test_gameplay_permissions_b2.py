@@ -448,10 +448,13 @@ def test_transfer_multitab_revoke_and_no_id_leak(client):
                 msg=ws.receive_json()
                 if msg['type']=='chat' and msg['message']['text']==key:return result
                 result.append(msg)
+        from starlette.websockets import WebSocketDisconnect
         for ws in (a,b):
-            frames=collect(ws)
-            assert any(m['type']=='character_revoked' and m['id']==cid for m in frames)
-            assert not any(m['type']=='character' and m['character']['id']==cid for m in frames)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                while True:
+                    msg=ws.receive_json()
+                    assert msg['type']!='character'
+            assert closed.value.code==1013
         assert any(m['type']=='character' and m['character']['id']==cid and m['character']['access_tier']=='owner' for m in collect(new))
         assert cid not in json.dumps(collect(never))
     assert client.get(f'/api/characters/{cid}',headers=player).status_code==404

@@ -1247,7 +1247,7 @@ async def publish_character(name: str, payload: dict, refresh_tokens: bool = Tru
         await hub.broadcast_all({"type": "tokens_refresh"})
 
 
-async def publish_access_change(char_id: str, before_audience: dict, after_audience: dict) -> None:
+async def publish_access_change(char_id: str, before_audience: dict, after_audience: dict, *, security_downgrade: bool = False) -> None:
     """Targeted publication after ACL/grant change without leaking IDs to unauthorized peers."""
     from .campaign_lifecycle import publishing
     publishing()
@@ -1258,6 +1258,13 @@ async def publish_access_change(char_id: str, before_audience: dict, after_audie
     for _, ws, actor in hub.transports():
         before_access = before_audience.get(actor.id)
         after_access = after_audience.get(actor.id)
+        if security_downgrade and before_access is not None and before_access.tier == "owner" and (after_access is None or after_access.tier != "owner"):
+            # Even a fully drained queue can leave private instance/stage data
+            # in this tab. The accepted 1013 path purges before reconnect.
+            delivery = hub._deliveries.get(ws)
+            if delivery is not None:
+                delivery.fail(1013)
+            continue
         if after_access is not None:
             if before_access is None or before_access.stamp(char) != after_access.stamp(char):
                 dto = project_character_for(char, after_access)
@@ -1300,6 +1307,18 @@ async def notify_expired_temp_grants(*, character_id: str | None = None) -> None
                     delivery.fail()
                 else:
                     delivery.expiry_cursor = cursor
+                    if character_id is None and delivery.permissions_stamp is not None:
+                        from .campaign_context import resolve
+                        async with projection_session() as db:
+                            ctx = await resolve(db, actor.session)
+                            if ctx is None:
+                                continue
+                            view = await permissions_view(db, ctx)
+                            stamp = permission_view_stamp(ctx, view)
+                        if stamp != delivery.permissions_stamp:
+                            # Compare current effective state, not a time window.
+                            # enqueue records one witness; repeated ticks coalesce.
+                            await hub.send(ws, Witnessed({"type": "permissions.updated", **view}, None, access_stamp=stamp))
     except BaseException:
         hub.abort_publication()
         raise

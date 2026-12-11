@@ -225,7 +225,7 @@ def create_command_dispatcher(
                     after_audience = payload.pop("__after", {})
                     await hub.send(websocket, protocol.reply(name, payload, command.id))
                     if char_id:
-                        await publish_access_change(char_id, before_audience, after_audience)
+                        await publish_access_change(char_id, before_audience, after_audience, **({"security_downgrade": True} if name == "character.ownership_transferred" else {}))
                     if name == "character.ownership_transferred":
                         await publish_character("character.saved", {"character": {"id": char_id}})
                     if name == "permissions.updated" or name.startswith("grant."):

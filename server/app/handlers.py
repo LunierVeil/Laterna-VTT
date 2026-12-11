@@ -1009,6 +1009,12 @@ async def character_transfer_ownership(db: AsyncSession, campaign: Campaign, act
         for token, _ in links:
             if token.owner_id == previous:
                 token.owner_id = owner if owner is not None else actor.id
+    # Refresh only metadata, without sorting, rolling, advancing or recreating.
+    for scene in {scene.id: scene for _, scene in links}.values():
+        if scene.combat_json:
+            combat = _combat(scene)
+            await _refresh_entries(db, combat)
+            scene.combat_json = json.dumps(combat, ensure_ascii=False)
     await db.flush()
     after = await character_audience_map(db, campaign.id, character)
     return "character.ownership_transferred", {"__character_id": character.id, "__before": before, "__after": after}

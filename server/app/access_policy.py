@@ -1025,8 +1025,9 @@ async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None, char
 PERMISSION_DEFAULTS = {"map.ping": True, "map.draw": False, "companion.create": False}
 
 
-async def gameplay_permissions(db: AsyncSession, ctx: CampaignContext) -> tuple[dict, dict, list[AccessGrant]]:
+async def gameplay_permissions(db: AsyncSession, ctx: CampaignContext, *, now: datetime | None = None) -> tuple[dict, dict, list[AccessGrant]]:
     """Fresh trusted context, strict storage validation; never use client principal fields."""
+    moment = now if now is not None else _now_utc()
     from sqlalchemy import Integer, cast, func
     from .campaign_context import current
     if ctx.actor.campaign_id != ctx.campaign_id or not await current(db, ctx.actor):
@@ -1056,7 +1057,7 @@ async def gameplay_permissions(db: AsyncSession, ctx: CampaignContext) -> tuple[
         AccessGrant.user_id == ctx.actor.id, AccessGrant.grant_kind.in_(["companion_once", "class_entitlement"]))
         .order_by(AccessGrant.created_at, AccessGrant.id)))
     effective = {key: own.get(key, "allow" if enabled else "deny") == "allow" for key, enabled in campaign.items()}
-    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > _now_utc())]
+    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
     if own.get("companion.create") != "deny" and any(g.grant_kind == "class_entitlement" or g.consumed_at is None for g in active):
         effective["companion.create"] = True
     if ctx.actor.is_gm:
@@ -1122,14 +1123,18 @@ async def companion_basis(db: AsyncSession, campaign: Campaign, actor: Actor, re
     if not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 64:
         raise CommandError("нужен command.id длиной 1–64")
     ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
-    effective, detail, grants = await gameplay_permissions(db, ctx)
+    moment = _now_utc()
+    effective, detail, grants = await gameplay_permissions(db, ctx, now=moment)
     if not effective["companion.create"]:
         raise CommandError("создание спутников запрещено")
     own = next((o["effect"] for o in detail["overrides"] if o["user_id"] == actor.id and o["permission_key"] == "companion.create"), None)
-    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > _now_utc())]
+    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
     if actor.is_gm or own == "allow" or detail["campaign"]["companion.create"] or any(g.grant_kind == "class_entitlement" for g in active):
         return None
-    return next(g for g in active if g.grant_kind == "companion_once" and g.consumed_at is None)
+    grant = next((g for g in active if g.grant_kind == "companion_once" and g.consumed_at is None), None)
+    if grant is None:
+        raise CommandError("создание спутников запрещено")
+    return grant
 
 
 async def consume_companion(db: AsyncSession, campaign: Campaign, actor: Actor, grant: AccessGrant, character: Character, request_key: str):

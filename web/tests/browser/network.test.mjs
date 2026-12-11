@@ -107,3 +107,45 @@ test('PB12 REG-28: real expiry 1013 purges sheet, scene, caches and delayed HTTP
   assert.equal(await p.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],privateChar.id),false);
   await p.close();await command('token.remove',{id:token.id});await command('character.delete',{id:privateChar.id});
 });
+
+test('PB12B2 F01: drained ownership transfer purges private instances before reconnect',{timeout:120000},async()=>{
+  const uid=(await (await player.request.get(`${api}/api/me`)).json()).id;
+  for(const scope of ['owned_by_previous','none'])for(const reader of [false,true]){
+    const c=(await command('character.create',{system:'mob',role:'companion',owner_id:uid,name:`Purge ${scope} ${reader}`})).payload.character;
+    await command('character.update',{id:c.id,set:{'hp.max':20,slots:{'1':{total:2}},notes:'former owner private'}});
+    const resource=(await command('character.list',{id:c.id,path:'resources',op:'add',item:{name:'Charge',max:3}})).character.data.resources.find(r=>r.name==='Charge').id;
+    if(reader)await command('acl.set',{object_kind:'character',object_id:c.id,mode:'all'});
+    const token=(await command('token.add',{x:735,y:735,character_id:c.id})).payload.token;
+    for(const payload of [{op:'damage',amount:3},{op:'temp_hp',amount:4},{op:'resource',resource_id:resource,value:2},{op:'slot',level:1,value:1}])await command('token.state',{id:token.id,...payload});
+    const pages=[await pageFor(player,{trackSockets:true}),await pageFor(player,{trackSockets:true})];
+    let release;const reconnectGate=new Promise(r=>release=r);
+    try{
+      for(const p of pages){
+        await until(()=>stageToken(p,token.id),'private instance rendered');await openSheet(p,c.id);
+        await p.evaluate(id=>window.observedStage.select(id),token.id);
+        const state=(await scene(p)).tokens.find(t=>t.id===token.id);
+        assert.equal(state.hp,17);assert.equal(state.instance_state.temp_hp,4);
+        assert.equal(state.instance_state.resources[resource],2);assert.equal(state.instance_state.slots['1'],1);
+        const text=randomUUID();
+        await p.evaluate(text=>window.sceneSockets.find(s=>s.readyState===1).send(JSON.stringify({name:'chat.say',payload:{text}})),text);
+        await until(()=>p.received.some(m=>m.type==='chat'&&m.message.text===text),'all accepted publications drained');
+        await p.routeWebSocket('**/ws/scene/**',async ws=>{await reconnectGate;ws.connectToServer();});
+        await p.evaluate(()=>{window.transferClose=[];for(const ws of window.sceneSockets)ws.addEventListener('close',e=>window.transferClose.push(e.code));});
+      }
+      const gmId=(await (await gm.request.get(`${api}/api/me`)).json()).id;
+      await command('character.transfer_ownership',{id:c.id,owner_id:gmId,token_scope:scope});
+      for(const p of pages){
+        await until(()=>p.evaluate(()=>window.transferClose.length>0),'transfer closes drained transport');
+        assert.equal(await p.evaluate(()=>window.transferClose[0]),1013,'authorization downgrade requires security purge');
+        await until(()=>p.evaluate(async()=>{const s=(await import('/src/state/store.ts')).useUi.getState(),stage=window.observedStage;return !s.connected&&Object.keys(s.characters).length===0&&s.selected===null&&s.openCharacterId===null&&s.combat===null&&stage.tokens.size===0&&stage.movementPreviews.size===0&&stage.mediaResources.size===0;}),'private state purged before reconnect');
+      }
+      release();
+      for(const p of pages){
+        await until(()=>p.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().connected),'fresh authorized reconnect');
+        await until(()=>stageToken(p,token.id),'fresh token projection');
+        const t=(await scene(p)).tokens.find(t=>t.id===token.id);assert.equal(t.hp,null);assert.equal(t.instance_state,null);
+        await until(()=>p.evaluate(async({id,reader})=>{const c=(await import('/src/state/store.ts')).useUi.getState().characters[id];return reader?c?.access_tier==='reader'&&!('notes' in c.data):!c;},{id:c.id,reader}),'current character access restored');
+      }
+    }finally{release();for(const p of pages)await p.close();await command('token.remove',{id:token.id});await command('character.delete',{id:c.id});}
+  }
+});
