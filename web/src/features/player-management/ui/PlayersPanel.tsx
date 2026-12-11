@@ -1,3 +1,4 @@
+import { AccessControls } from "./AccessControls";
 import { useEffect, useState } from "react";
 import { useUi, uiActions, selectAccounts, selectInvites, selectLastInvite } from "../../../state/public";
 import type { SceneSocket } from "../../../shared/api/scene-socket";
@@ -17,6 +18,7 @@ const inviteUrl = (token: string, base = useUi.getState().me?.public_url ?? loca
  * только по ссылке от мастера, но имя и пароль игрок придумывает сам.
  */
 export function PlayersPanel({ socket }: { socket: SceneSocket }) {
+  const epoch = useUi(s=>s.sessionEpoch);
   const accounts = useUi(selectAccounts);
   const invites = useUi(selectInvites);
   const lastInvite = useUi(selectLastInvite);
@@ -51,6 +53,7 @@ export function PlayersPanel({ socket }: { socket: SceneSocket }) {
 
   return (
     <div className="side-panel">
+      <AccessControls key={epoch} socket={socket}/>
       <section className="invite-box" aria-label="Общая ссылка кампании">
         <h3 className="side-heading">Одна ссылка для всей партии</h3>
         <label>Адрес сервера для игроков<input className="invite-link" aria-label="Адрес сервера для игроков" type="url" value={base} onChange={e => setBase(e.target.value)} /></label>

@@ -1296,7 +1296,7 @@ async def notify_expired_temp_grants(*, character_id: str | None = None) -> None
         async with nested():
             for _, ws, actor in hub.transports():
                 delivery = hub._deliveries.get(ws)
-                if actor.is_gm or delivery is None or delivery.retired:
+                if delivery is None or delivery.retired:
                     continue
                 async with projection_session() as db:
                     lost, cursor = await expired_temp_batch(db, actor.campaign_id, actor.id, delivery.expiry_cursor, character_id=character_id)

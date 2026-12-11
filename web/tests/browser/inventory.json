@@ -39,7 +39,8 @@
     "network": [
       "B06: portrait edits and mob deletion update both live scenes after automatic reconnect",
       "PB12 REG-28: real expiry 1013 purges sheet, scene, caches and delayed HTTP before authorized reconnect",
-      "PB12B2 F01: drained ownership transfer purges private instances before reconnect"
+      "PB12B2 F01: drained ownership transfer purges private instances before reconnect",
+      "PB12B3: authoritative GM permissions, grants, ACL and transfer UI"
     ],
     "scenes": [
       "B01/B02: live player renders fog events and the correct snapshot when GM changes scene",

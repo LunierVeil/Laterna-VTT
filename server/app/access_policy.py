@@ -1056,18 +1056,39 @@ async def gameplay_permissions(db: AsyncSession, ctx: CampaignContext, *, now: d
     grants = list(await db.scalars(select(AccessGrant).where(AccessGrant.campaign_id == ctx.campaign_id,
         AccessGrant.user_id == ctx.actor.id, AccessGrant.grant_kind.in_(["companion_once", "class_entitlement"]))
         .order_by(AccessGrant.created_at, AccessGrant.id)))
-    effective = {key: own.get(key, "allow" if enabled else "deny") == "allow" for key, enabled in campaign.items()}
-    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
-    if own.get("companion.create") != "deny" and any(g.grant_kind == "class_entitlement" or g.consumed_at is None for g in active):
-        effective["companion.create"] = True
-    if ctx.actor.is_gm:
-        effective = {key: True for key in campaign}
+    effective = _effective_gameplay(campaign, own, grants, moment, gm=ctx.actor.is_gm)
     detail = {"campaign": campaign, "overrides": [{"user_id": o.user_id, "permission_key": o.permission_key, "effect": o.effect} for o in overrides]}
     return effective, detail, grants
 
 
+def _effective_gameplay(campaign, own, grants, moment, *, gm=False):
+    effective = {key: own.get(key, "allow" if enabled else "deny") == "allow" for key, enabled in campaign.items()}
+    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
+    if own.get("companion.create") != "deny" and any(g.grant_kind == "class_entitlement" or g.consumed_at is None for g in active):
+        effective["companion.create"] = True
+    if gm:
+        effective = {key: True for key in campaign}
+    return effective
+
+
 async def permissions_view(db: AsyncSession, ctx: CampaignContext) -> dict:
     effective, detail, _ = await gameplay_permissions(db, ctx)
+    if ctx.actor.is_gm:
+        detail["players"] = {}
+        detail["companion_grants"] = []
+        now = _now_utc()
+        campaign = await db.get(Campaign, ctx.campaign_id)
+        condition = (AccessGrant.campaign_id == ctx.campaign_id) & AccessGrant.grant_kind.in_(["companion_once", "class_entitlement"])
+        await _assert_grants_integrity(db, campaign, condition)
+        all_grants = list(await db.scalars(select(AccessGrant).where(condition).order_by(AccessGrant.created_at, AccessGrant.id)))
+        for uid in await db.scalars(select(User.id).where(User.campaign_id == ctx.campaign_id, User.is_gm.is_(False))):
+            grants = [g for g in all_grants if g.user_id == uid]
+            own = {o["permission_key"]: o["effect"] for o in detail["overrides"] if o["user_id"] == uid}
+            detail["players"][uid] = _effective_gameplay(detail["campaign"], own, grants, now)
+            detail["companion_grants"].extend({"id": g.id, "user_id": g.user_id,
+                "expires_at": g.expires_at.isoformat() if g.expires_at else None}
+                for g in grants if g.grant_kind == "companion_once" and g.consumed_at is None and g.revoked_at is None
+                and (g.expires_at is None or assume_utc(g.expires_at) > now))
     return {"my_permissions": effective, **({"permissions": detail} if ctx.actor.is_gm else {})}
 
 

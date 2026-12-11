@@ -149,3 +149,63 @@ test('PB12B2 F01: drained ownership transfer purges private instances before rec
     }finally{release();for(const p of pages)await p.close();await command('token.remove',{id:token.id});await command('character.delete',{id:c.id});}
   }
 });
+
+test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeout:120000},async()=>{
+  const master=await pageFor(gm,{trackSockets:true}),tab=await pageFor(gm),reader=await pageFor(player);
+  try{
+    const user=await (await player.request.get(`${api}/api/me`)).json();
+    for(const p of [master,tab])await p.getByRole('tab',{name:'Игроки',exact:true}).click();
+    const panel=master.getByRole('region',{name:'Управление доступом'});
+    // section has no implicit region without accessible name in older Chromium; locate directly.
+    const controls=master.locator('section[aria-label="Управление доступом"]');
+    const toggle=controls.getByLabel('Кампания: Пинг',{exact:true});
+    await until(()=>toggle.isEnabled(),'authoritative management loaded');
+    await toggle.click();await until(()=>tab.getByLabel('Кампания: Пинг',{exact:true}).isChecked().then(v=>!v),'GM second tab update');
+    await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).selectOption('allow');
+    await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: да')),'individual allow');
+    await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).selectOption('inherit');
+    await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: нет')),'inherit removes override');
+    await controls.getByRole('button',{name:`Разовый спутник: ${user.name}`,exact:true}).click();
+    await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count(),'authoritative grant identity');
+    await controls.getByLabel(`Отозвать разовый доступ ${user.name}`).click();
+    await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count().then(n=>n===0),'grant revoked');
+    await controls.getByRole('button',{name:`Разовый спутник: ${user.name}`,exact:true}).click();
+    await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count(),'second once issued');
+    await probe(reader,sceneId);
+    const companion=(await command('character.create',{name:'B3 consumed companion',system:'mob',role:'companion'},reader)).payload.character;
+    await until(()=>controls.getByLabel(`Отозвать разовый доступ ${user.name}`).count().then(n=>n===0),'consumption removes active grant');
+    const reconnectCount=master.received.filter(m=>m.type==='snapshot').length;
+    await command('character.delete',{id:companion.id});
+    await until(()=>master.received.filter(m=>m.type==='snapshot').length>reconnectCount,'delete authorized resync complete');
+    await until(()=>toggle.isEnabled(),'management ready after resync');
+    await master.evaluate(()=>{const ws=window.sceneSockets.find(s=>s.readyState===1),send=ws.send.bind(ws);ws.send=raw=>{const m=JSON.parse(raw);if(m.name==='permission.set'){m.payload.permission_key='invalid.permission';ws.send=send;}send(JSON.stringify(m));};});
+    await toggle.click();
+    await controls.getByRole('alert').waitFor();
+    assert.equal(await toggle.isChecked(),false,'rejected change never becomes saved');
+    const c=(await command('character.create',{name:'B3 managed sheet'})).payload.character;
+    await until(()=>controls.getByLabel(`ACL ${c.name}`).count(),'character management appears');
+    await controls.getByLabel(`ACL ${c.name}`).selectOption('all');
+    await controls.getByRole('button',{name:`Сохранить доступ ${c.name}`,exact:true}).click();
+    await until(()=>reader.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],c.id),'ACL all delivered');
+    const access=controls.getByRole('group',{name:`Доступ: ${c.name}`,exact:true});
+    await access.getByLabel(`ACL ${c.name}`).selectOption('selected');
+    await access.getByLabel(user.name,{exact:true}).check();
+    await access.getByRole('button',{name:`Сохранить доступ ${c.name}`,exact:true}).click();
+    await until(async()=> (await (await player.request.get(`${api}/api/characters/${c.id}`)).json()).access_tier==='reader','selected reader');
+    assert.equal(JSON.stringify(await (await player.request.get(`${api}/api/characters/${c.id}`)).json()).includes('user_ids'),false);
+    await access.getByLabel(`ACL ${c.name}`).selectOption('gm_only');
+    await access.getByRole('button',{name:`Сохранить доступ ${c.name}`,exact:true}).click();
+    await until(()=>reader.evaluate(async id=>!(await import('/src/state/store.ts')).useUi.getState().characters[id],c.id),'ACL revoke purges player catalog');
+    await controls.getByLabel(`Новый владелец ${c.name}`).selectOption(user.id);
+    await controls.getByRole('button',{name:`Передать ${c.name}`,exact:true}).click();
+    await controls.getByRole('button',{name:`Подтвердить передачу ${c.name}`,exact:true}).click();
+    await until(()=>reader.evaluate(async id=>(await import('/src/state/store.ts')).useUi.getState().characters[id]?.access_tier==='owner',c.id),'real ownership transfer');
+    assert.equal(await reader.locator('[aria-label="Управление доступом"]').count(),0);
+    const playerView=await (await player.request.get(`${api}/api/campaign`)).json();assert.equal(playerView.permissions,undefined);
+    await master.reload();await master.locator('canvas').waitFor();await master.getByRole('tab',{name:'Игроки',exact:true}).click();
+    await until(()=>master.getByLabel('Кампания: Пинг',{exact:true}).isEnabled(),'reconnect management');
+    assert.equal(await master.getByLabel('Кампания: Пинг',{exact:true}).isChecked(),false);
+    await command('permission.set',{permission_key:'map.ping',enabled:true});
+    await command('character.delete',{id:c.id});
+  }finally{await master.close();await tab.close();await reader.close();}
+});
