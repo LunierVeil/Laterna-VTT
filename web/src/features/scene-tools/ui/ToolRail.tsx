@@ -90,8 +90,9 @@ function ToolOptions({ tool, socket, stageRef }: { tool: Tool; socket: SceneSock
 export function ToolRail({ socket, stageRef }: { socket: SceneSocket; stageRef: React.MutableRefObject<FogUndoPort | null> }) {
   const tool = useUi(selectTool);
   const isGm = useUi(selectIsGm);
+  const canPing = useUi(s => s.connected && (s.isGm || !!s.myPermissions?.["map.ping"]));
   const touch = useTouchInput();
-  useEffect(() => { if (!touch && tool === "ping") uiActions.setTool("select"); }, [touch, tool]);
+  useEffect(() => { if ((!touch || !canPing) && tool === "ping") uiActions.setTool("select"); }, [touch, canPing, tool]);
   const combat = useUi(selectCombat);
   const combatOpen = useUi(selectCombatOpen);
   const diceOpen = useUi(selectDiceOpen);
@@ -107,6 +108,7 @@ export function ToolRail({ socket, stageRef }: { socket: SceneSocket; stageRef: 
               className={active ? "rail-btn rail-btn-on" : "rail-btn"}
               title={`${t.label}. ${t.hint}`}
               aria-label={t.label}
+              disabled={t.id === "ping" && !canPing}
               aria-pressed={active}
               onClick={() => uiActions.setTool(t.id)}
             >

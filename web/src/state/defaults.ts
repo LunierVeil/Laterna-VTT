@@ -2,9 +2,9 @@ import type { CampaignSlice, GameplaySlice, UiSlice } from "./model";
 
 // Fresh containers for initialization and identity reset; device preferences are separate.
 export const campaignDefaults = () => ({
-  accounts: [], invites: [], lastInvite: null, activeSceneId: null,
+  myPermissions: null, accounts: [], invites: [], lastInvite: null, activeSceneId: null,
   scenes: [], folders: [], users: [],
-}) satisfies Pick<CampaignSlice, "accounts" | "invites" | "lastInvite" | "activeSceneId" | "scenes" | "folders" | "users">;
+}) satisfies Pick<CampaignSlice, "myPermissions" | "accounts" | "invites" | "lastInvite" | "activeSceneId" | "scenes" | "folders" | "users">;
 export const gameplayDefaults = () => ({
   characters: {}, combat: null, messages: [], sceneName: "", gridSize: 70, background: null,
 }) satisfies Pick<GameplaySlice, "characters" | "combat" | "messages" | "sceneName" | "gridSize" | "background">;

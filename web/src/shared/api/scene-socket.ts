@@ -138,7 +138,7 @@ export class SceneSocket {
     if (
       msg.type === "presence" ||
       msg.type === "chat" ||
-      msg.type === "campaign" ||
+      msg.type === "permissions.updated" || msg.type === "campaign" ||
       msg.type === "reply" ||
       msg.type === "character" ||
       msg.type === "character_deleted" ||

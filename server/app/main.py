@@ -30,6 +30,9 @@ from .access_policy import (
     character_matches_query,
     clear_expired_grant_tracking,
     filter_readable_characters,
+    permissions_view,
+    permissions_stamp,
+    permission_view_stamp,
     project_character_for,
     resolve_character_access,
 )
@@ -235,6 +238,7 @@ def can_see(actor: Actor, campaign: Campaign, scene_id: str) -> bool:
     return actor.is_gm or scene_id == campaign.active_scene_id
 
 
+
 async def recipient_current(scene_id: str, actor: Actor, message: dict, *, require_scene: bool = False) -> bool:
     # Campaign controls must reach players leaving an inactive/deleted scene.
     controls = not require_scene and message.get("type") in ("campaign", "presence", "auth_required")
@@ -251,6 +255,12 @@ async def recipient_current(scene_id: str, actor: Actor, message: dict, *, requi
                     row = await db.get(Character, access_stamp[1])
                     access = await resolve_character_access(db, ctx, row) if row is not None else None
                     if row is None or access is None or access.stamp(row) != access_stamp:
+                        return False
+                if isinstance(access_stamp, tuple) and access_stamp[0] == 'permissions':
+                    try:
+                        if await permissions_stamp(db, ctx) != access_stamp:
+                            return False
+                    except CommandError:
                         return False
             character = message.get('character')
             if message.get('type') == 'reply':
@@ -468,6 +478,16 @@ async def campaign_users(db: AsyncSession, campaign: Campaign) -> list[dict]:
 
 
 async def campaign_view(db: AsyncSession, campaign: Campaign, actor: Actor) -> dict:
+    data = await _campaign_view(db, campaign, actor)
+    if not actor.id:  # internal scene catalog composition only
+        return data
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    view = await permissions_view(db, ctx)
+    data.update(view)
+    return Witnessed(data, None, access_stamp=permission_view_stamp(ctx, view))
+
+
+async def _campaign_view(db: AsyncSession, campaign: Campaign, actor: Actor) -> dict:
     # Список игроков видят все: имена и так видны в чате и присутствии, а
     # клиенту он нужен, чтобы показать, чей это токен.
     active = await db.get(Scene, campaign.active_scene_id) if campaign.active_scene_id else None
@@ -523,16 +543,17 @@ async def publish_campaign(db: AsyncSession, campaign: Campaign) -> None:
     alive = {u["id"] for u in gm_view["users"]}
     for scene_id, ws, actor in hub.transports():
         # Удалённого игрока выгоняем сразу, а не когда он сам отключится.
+        view = await campaign_view(db, campaign, actor) if actor.id in alive else (gm_view if actor.is_gm else player_view)
         gone = actor.id not in alive
         if gone or scene_id not in existing or not can_see(actor, campaign, scene_id):
             hub.leave(scene_id, ws)
             try:
-                await hub.send(ws, gm_view if actor.is_gm else player_view, actor=actor)
+                await hub.send(ws, view, actor=actor)
                 await hub.close(ws, code=4000)
             except Exception:
                 pass
         else:
-            await hub.send(ws, gm_view if actor.is_gm else player_view)
+            await hub.send(ws, view)
 
 
 def message_for(message: dict, actor: Actor) -> dict:
@@ -888,6 +909,8 @@ async def clear_campaign_transient(campaign_id, scene_ids):
         if grant[2] == campaign_id:
             _pending.pop(name, None)
     clear_expired_grant_tracking(campaign_id)
+    from .handlers import clear_ping_state
+    clear_ping_state(campaign_id)
 
 
 app.include_router(create_campaign_router(
@@ -901,6 +924,7 @@ async def get_campaign_view(request: Request, response: Response, db: AsyncSessi
     response.headers["Cache-Control"] = "no-store"
     actor = await require_actor(request, db)
     data = await campaign_view(db, await get_campaign(db), actor)
+    request.state.permissions_stamp = getattr(data, "access_stamp", None)
     return dict(data, campaign_id=actor.campaign_id, generation=actor.generation)
 
 
@@ -1106,6 +1130,13 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
         await hub.close(websocket, code=4413)
     except (WebSocketDisconnect, WebSocketDisconnected):
         pass
+    except CommandError:
+        # Permission projection recapture may race session retirement outside
+        # admission (e.g. expiry). Use the existing auth/resync refusal path.
+        access = await initial_access(scene_id, actor) if actor is not None else 'auth'
+        if access in {'auth', 'context'}:
+            await hub.send(websocket, {"type": "auth_required"})
+        await hub.close(websocket, code={'auth': 4401, 'context': 4409}.get(access, 1013))
     except Exception:
         log.exception('не удалось обслужить игровой WebSocket')
         await hub.close(websocket, code=1011)
@@ -1216,7 +1247,7 @@ async def publish_character(name: str, payload: dict, refresh_tokens: bool = Tru
         await hub.broadcast_all({"type": "tokens_refresh"})
 
 
-async def publish_access_change(char_id: str, before_audience: dict, after_audience: dict) -> None:
+async def publish_access_change(char_id: str, before_audience: dict, after_audience: dict, *, security_downgrade: bool = False) -> None:
     """Targeted publication after ACL/grant change without leaking IDs to unauthorized peers."""
     from .campaign_lifecycle import publishing
     publishing()
@@ -1227,6 +1258,13 @@ async def publish_access_change(char_id: str, before_audience: dict, after_audie
     for _, ws, actor in hub.transports():
         before_access = before_audience.get(actor.id)
         after_access = after_audience.get(actor.id)
+        if security_downgrade and before_access is not None and before_access.tier == "owner" and (after_access is None or after_access.tier != "owner"):
+            # Even a fully drained queue can leave private instance/stage data
+            # in this tab. The accepted 1013 path purges before reconnect.
+            delivery = hub._deliveries.get(ws)
+            if delivery is not None:
+                delivery.fail(1013)
+            continue
         if after_access is not None:
             if before_access is None or before_access.stamp(char) != after_access.stamp(char):
                 dto = project_character_for(char, after_access)
@@ -1234,6 +1272,21 @@ async def publish_access_change(char_id: str, before_audience: dict, after_audie
                 await hub.send(ws, msg)
         elif before_access is not None:
             await hub.send(ws, {"type": "character_revoked", "id": char_id})
+
+
+async def publish_permissions() -> None:
+    from .campaign_lifecycle import publishing
+    publishing()
+    for _, ws, actor in hub.transports():
+        async with projection_session() as db:
+            from .campaign_context import resolve
+            ctx = await resolve(db, actor.session)
+            if ctx is None:
+                continue
+            view = await permissions_view(db, ctx)
+            data = {"type": "permissions.updated", **view}
+            msg = Witnessed(data, None, access_stamp=permission_view_stamp(ctx, view))
+        await hub.send(ws, msg)
 
 
 async def notify_expired_temp_grants(*, character_id: str | None = None) -> None:
@@ -1254,6 +1307,18 @@ async def notify_expired_temp_grants(*, character_id: str | None = None) -> None
                     delivery.fail()
                 else:
                     delivery.expiry_cursor = cursor
+                    if character_id is None and delivery.permissions_stamp is not None:
+                        from .campaign_context import resolve
+                        async with projection_session() as db:
+                            ctx = await resolve(db, actor.session)
+                            if ctx is None:
+                                continue
+                            view = await permissions_view(db, ctx)
+                            stamp = permission_view_stamp(ctx, view)
+                        if stamp != delivery.permissions_stamp:
+                            # Compare current effective state, not a time window.
+                            # enqueue records one witness; repeated ticks coalesce.
+                            await hub.send(ws, Witnessed({"type": "permissions.updated", **view}, None, access_stamp=stamp))
     except BaseException:
         hub.abort_publication()
         raise
@@ -1290,6 +1355,7 @@ handle_raw, handle_campaign = create_command_dispatcher(
     publish_campaign=publish_campaign,
     publish_character=publish_character,
     publish_access_change=publish_access_change,
+    publish_permissions=publish_permissions,
     before_access_removal=lambda char_id: notify_expired_temp_grants(character_id=char_id),
     message_for=message_for,
 )

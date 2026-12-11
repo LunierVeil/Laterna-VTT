@@ -136,6 +136,13 @@ class CampaignTransport:
                                 valid = await allowed_upload(db, path.removeprefix("/uploads/"), context.actor.session)
                             except Exception:
                                 valid = False
+                        elif valid and path == "/api/campaign":
+                            from .access_policy import permissions_stamp
+                            try:
+                                stamp = getattr(request.state, "permissions_stamp", None)
+                                valid = stamp is not None and stamp == await permissions_stamp(db, fresh)
+                            except Exception:
+                                valid = False
                         elif valid and path.startswith("/api/characters"):
                             from .access_policy import resolve_character_access, project_character_for
                             from .models import Character

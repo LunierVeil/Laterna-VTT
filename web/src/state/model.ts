@@ -1,4 +1,4 @@
-import type { Character, Combat, InviteInfo, Message, SceneFolder, SceneInfo, UserInfo } from "../shared/api/protocol";
+import type { GameplayPermissions, Character, Combat, InviteInfo, Message, SceneFolder, SceneInfo, UserInfo } from "../shared/api/protocol";
 import type { Tool, WallKind } from "../entities/scene/model/tool";
 import type { SelectedToken } from "../entities/token/model/selection";
 import type { StateCreator } from "zustand";
@@ -17,6 +17,8 @@ export interface SessionSlice {
 }
 
 export interface CampaignSlice {
+  myPermissions: GameplayPermissions | null;
+  setPermissions: (value: GameplayPermissions | null) => void;
   /** Аккаунты кампании: показать, чей токен, и список игроков у ГМ. */
   accounts: UserInfo[];
   /** Ожидающие приглашения - знает только ГМ. */
@@ -113,7 +115,7 @@ export interface UiSlice {
 
 export type UiState = SessionSlice & CampaignSlice & GameplaySlice & UiSlice;
 export type UiData = Pick<UiState,
-  "sessionEpoch" |
+  "myPermissions" | "sessionEpoch" |
   "me" | "isGm" | "accounts" | "invites" | "lastInvite" | "characters" | "openCharacterId" | "combat" | "combatOpen" | "placeHidden" | "fogMode" | "wallKind" | "hiddenRolls" | "sideTab" | "zoom" | "tool" | "messages" | "users" | "connected" | "error" | "notice" | "sceneName" | "gridSize" | "background" | "chaining" | "selected" | "selectionCount" | "selectionEditable" | "activeSceneId" | "scenes" | "folders" | "diceOpen" | "diceAnimation"
 >;
 export type SliceCreator<T> = StateCreator<UiState, [], [], T>;

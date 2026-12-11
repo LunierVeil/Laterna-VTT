@@ -223,3 +223,23 @@ test("catalog cannot resurrect an absent→created→deleted sheet while its res
   read.reply([character]);await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(raw.getState().characters,{},"live tombstone wins even when both reference maps are empty");
 });
+
+test("B2 permissions are authoritative, unsequenced and reset across disconnect/identity", t => {
+  const h = harness(t), c = h.connect();
+  c.peer.receive({type: "snapshot", seq: 1, scene: scene(), you: gm});
+  const allowed = {"map.ping": true, "map.draw": false, "companion.create": false};
+  c.peer.receive({type: "campaign", active_scene_id: "a", users: [gm], my_permissions: allowed});
+  assert.deepEqual(raw.getState().myPermissions, allowed);
+  c.peer.receive({type: "permissions.updated", my_permissions: {...allowed, "map.ping": false}});
+  assert.equal(raw.getState().myPermissions?.["map.ping"], false);
+  assert.equal(c.socket.sequence, 1);
+  c.peer.close(); assert.equal(raw.getState().myPermissions, null);
+  t.mock.timers.tick(1000);
+  const peer = h.peers.at(-1)!;
+  peer.receive({type: "snapshot", seq: 1, scene: scene(), you: gm});
+  peer.receive({type: "campaign", active_scene_id: "a", users: [gm], my_permissions: allowed});
+  assert.deepEqual(raw.getState().myPermissions, allowed);
+  uiActions.endSession(); assert.equal(raw.getState().myPermissions, null);
+  peer.receive({type: "permissions.updated", my_permissions: allowed});
+  assert.equal(raw.getState().myPermissions, null);
+});

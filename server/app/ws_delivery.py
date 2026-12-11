@@ -44,6 +44,7 @@ class Delivery:
         self.refusal_code = 1013
         self.bootstrap_recaptures = 0
         self.external_close = False
+        self.permissions_stamp = None  # one bounded witness per transport
         self.queued_tokens = None
         self.queued_visuals = None
         self.task = asyncio.create_task(self.run(), name="laterna-ws-writer")
@@ -73,6 +74,9 @@ class Delivery:
         if self.retired or count >= QUEUE_FRAMES or (count and self.bytes + size > QUEUE_BYTES):
             self.fail()
             return None
+        stamp = getattr(message, "access_stamp", None)
+        if isinstance(stamp, tuple) and stamp[0] == "permissions":
+            self.permissions_stamp = stamp
         message = deepcopy(message)
         receipt = asyncio.get_running_loop().create_future()
         self.last_receipt = receipt

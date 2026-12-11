@@ -22,6 +22,7 @@ from .command_support import CommandError, _UPLOAD_URL
 from .models import (
     AccessGrant,
     Campaign,
+    CampaignPermission,
     Character,
     ObjectAcl,
     ObjectAclTarget,
@@ -138,6 +139,7 @@ def grant_row_valid(grant: AccessGrant) -> bool:
         and bool(grant.consumed_by_object_id.strip())
         and isinstance(grant.consumed_request_key, str)
         and bool(grant.consumed_request_key.strip())
+        and len(grant.consumed_request_key) <= 64
     )
 
 
@@ -1017,3 +1019,179 @@ async def expired_temp_batch(db, campaign_id, user_id, cursor, *, now=None, char
     if len(grants) == MAX_EXPIRED_TRACKING:
         return False, (assume_utc(grants[-1].expires_at), grants[-1].id)
     return False, (moment, "")
+
+
+# PB-12B2 gameplay capabilities use only the canonical 0004 tables.
+PERMISSION_DEFAULTS = {"map.ping": True, "map.draw": False, "companion.create": False}
+
+
+async def gameplay_permissions(db: AsyncSession, ctx: CampaignContext, *, now: datetime | None = None) -> tuple[dict, dict, list[AccessGrant]]:
+    """Fresh trusted context, strict storage validation; never use client principal fields."""
+    moment = now if now is not None else _now_utc()
+    from sqlalchemy import Integer, cast, func
+    from .campaign_context import current
+    if ctx.actor.campaign_id != ctx.campaign_id or not await current(db, ctx.actor):
+        raise CommandError("сессия больше не действует")
+    try:
+        rows = (await db.execute(select(CampaignPermission.permission_key,
+            cast(CampaignPermission.enabled, Integer), func.typeof(CampaignPermission.enabled), CampaignPermission.updated_at).where(
+            CampaignPermission.campaign_id == ctx.campaign_id))).all()
+        overrides = (await db.scalars(select(UserPermissionOverride).where(
+            UserPermissionOverride.campaign_id == ctx.campaign_id))).all()
+    except (ValueError, TypeError):
+        raise CommandError("повреждены разрешения") from None
+    campaign = dict(PERMISSION_DEFAULTS)
+    for key, enabled, storage, updated in rows:
+        if storage != "integer" or key not in campaign or type(enabled) is not int or enabled not in (0, 1) or not _is_ts(updated):
+            raise CommandError("повреждены разрешения")
+        campaign[key] = bool(enabled)
+    users = set(await db.scalars(select(User.id).where(User.campaign_id == ctx.campaign_id)))
+    for o in overrides:
+        if o.user_id not in users or o.permission_key not in campaign or o.effect not in {"allow", "deny"} or not _is_ts(o.updated_at):
+            raise CommandError("повреждены индивидуальные разрешения")
+    own = {o.permission_key: o.effect for o in overrides if o.user_id == ctx.actor.id}
+    campaign_row = await db.get(Campaign, ctx.campaign_id)
+    await _assert_grants_integrity(db, campaign_row, (AccessGrant.campaign_id == ctx.campaign_id) &
+        (AccessGrant.user_id == ctx.actor.id) & AccessGrant.grant_kind.in_(["companion_once", "class_entitlement"]))
+    grants = list(await db.scalars(select(AccessGrant).where(AccessGrant.campaign_id == ctx.campaign_id,
+        AccessGrant.user_id == ctx.actor.id, AccessGrant.grant_kind.in_(["companion_once", "class_entitlement"]))
+        .order_by(AccessGrant.created_at, AccessGrant.id)))
+    effective = {key: own.get(key, "allow" if enabled else "deny") == "allow" for key, enabled in campaign.items()}
+    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
+    if own.get("companion.create") != "deny" and any(g.grant_kind == "class_entitlement" or g.consumed_at is None for g in active):
+        effective["companion.create"] = True
+    if ctx.actor.is_gm:
+        effective = {key: True for key in campaign}
+    detail = {"campaign": campaign, "overrides": [{"user_id": o.user_id, "permission_key": o.permission_key, "effect": o.effect} for o in overrides]}
+    return effective, detail, grants
+
+
+async def permissions_view(db: AsyncSession, ctx: CampaignContext) -> dict:
+    effective, detail, _ = await gameplay_permissions(db, ctx)
+    return {"my_permissions": effective, **({"permissions": detail} if ctx.actor.is_gm else {})}
+
+
+def permission_view_stamp(ctx: CampaignContext, view: dict) -> tuple:
+    import hashlib
+    digest = hashlib.sha256(json.dumps(view, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return ("permissions", ctx.actor.id, digest)
+
+
+async def permissions_stamp(db: AsyncSession, ctx: CampaignContext) -> tuple:
+    return permission_view_stamp(ctx, await permissions_view(db, ctx))
+
+
+async def set_permission(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    if not actor.is_gm:
+        raise CommandError("разрешения меняет только ГМ")
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    await gameplay_permissions(db, ctx)
+    key = payload.get("permission_key")
+    if not isinstance(key, str) or key not in PERMISSION_DEFAULTS:
+        raise CommandError("неизвестное разрешение")
+    if "user_id" in payload:
+        uid = payload["user_id"]
+        user = await db.get(User, uid) if isinstance(uid, str) else None
+        if user is None or user.campaign_id != campaign.id or user.is_gm:
+            raise CommandError("нет такого игрока")
+        effect = payload.get("effect")
+        if "effect" not in payload or (effect is not None and (not isinstance(effect, str) or effect not in ("allow", "deny"))) or "enabled" in payload:
+            raise CommandError("effect должен быть allow, deny или null")
+        row = await db.get(UserPermissionOverride, (campaign.id, uid, key))
+        if effect is None:
+            if row is not None:
+                await db.delete(row)
+        elif row is None:
+            db.add(UserPermissionOverride(campaign_id=campaign.id, user_id=uid, permission_key=key, effect=effect, updated_at=_now_utc()))
+        else:
+            row.effect, row.updated_at = effect, _now_utc()
+    else:
+        enabled = payload.get("enabled")
+        if type(enabled) is not bool or "effect" in payload:
+            raise CommandError("enabled должен быть boolean")
+        row = await db.get(CampaignPermission, (campaign.id, key))
+        if row is None:
+            db.add(CampaignPermission(campaign_id=campaign.id, permission_key=key, enabled=enabled, updated_at=_now_utc()))
+        else:
+            row.enabled, row.updated_at = enabled, _now_utc()
+    await db.flush()
+    return "permissions.updated", {}
+
+
+async def companion_basis(db: AsyncSession, campaign: Campaign, actor: Actor, request_key: object):
+    """Evaluate creation after companion_retry checked the durable request identity."""
+    if not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 64:
+        raise CommandError("нужен command.id длиной 1–64")
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    moment = _now_utc()
+    effective, detail, grants = await gameplay_permissions(db, ctx, now=moment)
+    if not effective["companion.create"]:
+        raise CommandError("создание спутников запрещено")
+    own = next((o["effect"] for o in detail["overrides"] if o["user_id"] == actor.id and o["permission_key"] == "companion.create"), None)
+    active = [g for g in grants if g.revoked_at is None and (g.expires_at is None or assume_utc(g.expires_at) > moment)]
+    if actor.is_gm or own == "allow" or detail["campaign"]["companion.create"] or any(g.grant_kind == "class_entitlement" for g in active):
+        return None
+    grant = next((g for g in active if g.grant_kind == "companion_once" and g.consumed_at is None), None)
+    if grant is None:
+        raise CommandError("создание спутников запрещено")
+    return grant
+
+
+async def consume_companion(db: AsyncSession, campaign: Campaign, actor: Actor, grant: AccessGrant, character: Character, request_key: str):
+    now = _now_utc()
+    result = await db.execute(update(AccessGrant).where(AccessGrant.id == grant.id,
+        AccessGrant.campaign_id == campaign.id, AccessGrant.user_id == actor.id,
+        AccessGrant.grant_kind == "companion_once", AccessGrant.consumed_at.is_(None), AccessGrant.revoked_at.is_(None),
+        AccessGrant.expires_at.is_(None) | (AccessGrant.expires_at > now)).values(
+        consumed_at=now, consumed_by_object_id=character.id, consumed_request_key=request_key))
+    if result.rowcount != 1:
+        raise CommandError("разрешение на спутника уже использовано")
+
+
+async def create_gameplay_grant(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    if not actor.is_gm:
+        raise CommandError("гранты выдаёт только ГМ")
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    await gameplay_permissions(db, ctx)
+    user = await db.get(User, payload.get("user_id")) if isinstance(payload.get("user_id"), str) else None
+    kind = payload.get("grant_kind")
+    if user is None or user.campaign_id != campaign.id or user.is_gm or not isinstance(kind, str) or kind not in {"companion_once", "class_entitlement"}:
+        raise CommandError("неверный получатель или вид гранта")
+    # WS is a GM assignment, never an automatic class/ruleset attestation.
+    if payload.get("source_type", "gm_assigned") != "gm_assigned" or payload.get("target_kind") is not None or payload.get("target_id") is not None or payload.get("can_transfer", False) is not False:
+        raise CommandError("недопустимый источник или цель гранта")
+    if any(key in payload for key in ("consumed_at", "consumed_by_object_id", "consumed_request_key", "revoked_at", "created_by")):
+        raise CommandError("поля lifecycle задаёт сервер")
+    source = payload.get("source_ref")
+    if source is not None and (not isinstance(source, str) or not source.strip() or len(source) > 120):
+        raise CommandError("неверный source_ref")
+    if kind == "class_entitlement" and source is None:
+        raise CommandError("class_entitlement требует source_ref")
+    seconds = payload.get("expires_in_seconds")
+    if seconds is not None and (type(seconds) is not int or not 1 <= seconds <= MAX_TEMP_GRANT_SECONDS):
+        raise CommandError("неверный срок гранта")
+    now = _now_utc()
+    grant = AccessGrant(campaign_id=campaign.id, user_id=user.id, grant_kind=kind,
+        source_type="gm_assigned", source_ref=source, can_transfer=False, created_by=actor.id,
+        created_at=now, expires_at=now + timedelta(seconds=seconds) if seconds else None)
+    db.add(grant)
+    await db.flush()
+    return "grant.created", {"grant": {"id": grant.id, "user_id": user.id, "grant_kind": kind, "source_type": grant.source_type, "source_ref": source}}
+
+
+async def companion_retry(db: AsyncSession, campaign: Campaign, actor: Actor, request_key: object):
+    if not isinstance(request_key, str):
+        return None
+    try:
+        grant = (await db.scalars(select(AccessGrant).where(AccessGrant.campaign_id == campaign.id,
+            AccessGrant.user_id == actor.id, AccessGrant.consumed_request_key == request_key))).one_or_none()
+    except (ValueError, TypeError):
+        raise CommandError("повреждён результат создания") from None
+    if grant is None:
+        return None
+    await _assert_grants_integrity(db, campaign, AccessGrant.id == grant.id)
+    row = await db.get(Character, grant.consumed_by_object_id)
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    if row is None or row.campaign_id != campaign.id or row.owner_id != actor.id or await resolve_character_access(db, ctx, row) is None:
+        raise CommandError("создание уже обработано; обновите список персонажей")
+    return row

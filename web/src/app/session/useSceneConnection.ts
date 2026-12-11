@@ -65,6 +65,7 @@ export function connectScene({
     needsCatalog = true;
     if (isActive()) {
       ui.setConnected(false);
+      ui.setPermissions(null);
       // Security-related resync (1013): purge stale private DTOs immediately
       // before reconnect completes so revoked data does not linger in UI.
       if (code === 1013) {
@@ -142,7 +143,12 @@ export function connectScene({
       if (seenRolls.current.size > 512) seenRolls.current.delete(seenRolls.current.values().next().value!);
       return;
     }
+    if (msg.type === "permissions.updated") {
+      ui.setPermissions(msg.my_permissions);
+      return;
+    }
     if (msg.type === "campaign") {
+      ui.setPermissions(msg.my_permissions ?? null);
       ui.setCampaign(msg.active_scene_id, msg.scenes, msg.users, msg.invites, msg.folders);
       const currentName = msg.scenes?.find(s => s.id === sceneId)?.name ?? (msg.active_scene_id === sceneId ? msg.active_scene_name : undefined);
       if (currentName) ui.setScene(currentName, useUi.getState().gridSize, useUi.getState().background);

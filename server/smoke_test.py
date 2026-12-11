@@ -256,10 +256,12 @@ async def main() -> int:
             await combat(gm, "b3", "combat.add", {"token_id": tokens[0]})
             err = await combat(pl, "b4", "combat.add", {"token_id": tokens[0]})
             assert err["type"] == "error", err  # чужой токен в бой не добавить
-            ev = await combat(pl, "b5", "combat.add", {"token_id": tokens[1]})
+            assert (await combat(pl, "b5-denied", "combat.add", {"token_id": tokens[1]}))["type"] == "error"
+            ev = await combat(gm, "b5", "combat.add", {"token_id": tokens[1]})
             entries = {e["token_id"]: e["id"] for e in ev["payload"]["combat"]["entries"]}
             await combat(gm, "b6", "combat.set", {"entry_id": entries[tokens[0]], "init": 20})
-            await combat(pl, "b7", "combat.roll", {"entry_id": entries[tokens[1]], "bonus": -15})
+            assert (await combat(pl, "b7-denied", "combat.roll", {"entry_id": entries[tokens[1]], "bonus": -15}))["type"] == "error"
+            await combat(gm, "b7", "combat.roll", {"entry_id": entries[tokens[1]], "bonus": -15})
             err = await combat(pl, "b8", "combat.set", {"entry_id": entries[tokens[0]], "init": 1})
             assert err["type"] == "error", err  # чужую инициативу не поправить
             ev = await combat(gm, "b9", "combat.next", {})
@@ -268,13 +270,14 @@ async def main() -> int:
             assert err["type"] == "error", err  # чужой ход не закончить
             ev = await combat(gm, "b11", "combat.next", {})
             assert ev["payload"]["combat"]["current"] == entries[tokens[1]], ev
-            ev = await combat(pl, "b12", "combat.next", {})
-            assert ev["type"] == "event" and ev["payload"]["combat"]["round"] == 2, ev  # свой ход - можно
+            assert (await combat(pl, "b12-denied", "combat.next", {}))["type"] == "error"
+            ev = await combat(gm, "b12", "combat.next", {})
+            assert ev["type"] == "event" and ev["payload"]["combat"]["round"] == 2, ev
         finally:
             await combat(gm, "b13", "combat.end", {})
             for i, t in enumerate(tokens):
                 await combat(gm, f"b14{i}", "token.remove", {"id": t})
-    print("бой: чужой токен, чужую инициативу и чужой ход игрок не трогает; свой ход заканчивает")
+    print("бой: инициативой управляет только ГМ, включая токен игрока и завершение его хода")
 
     # Слой ГМ: скрытый токен игроку не уходит - ни в событиях, ни в снапшоте.
     async with connect(f"{WS}/ws/scene/{scene_id}", additional_headers=gm_auth) as gm, \

@@ -65,6 +65,7 @@ async def _require_entry_rights(db: AsyncSession, actor: Actor, entry: dict) -> 
 
 
 async def combat_add(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     token = await db.get(Token, payload.get("token_id")) if payload.get("token_id") else None
     if token is None or token.scene_id != scene.id:
         raise CommandError("токен не найден")
@@ -82,6 +83,7 @@ async def combat_add(db: AsyncSession, scene: Scene, actor: Actor, payload: dict
 
 
 async def combat_set(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     combat = _combat(scene)
     entry = _entry(combat, payload.get("entry_id"))
     await _require_entry_rights(db, actor, entry)
@@ -93,6 +95,7 @@ async def combat_set(db: AsyncSession, scene: Scene, actor: Actor, payload: dict
 
 
 async def combat_roll(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     """Бросок инициативы: 1d20 + бонус. Бросает сервер, клиент шлёт бонус."""
     combat = _combat(scene)
     entry = _entry(combat, payload.get("entry_id"))
@@ -108,6 +111,7 @@ async def combat_roll(db: AsyncSession, scene: Scene, actor: Actor, payload: dic
 
 
 async def combat_remove(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     combat = _combat(scene)
     entry = _entry(combat, payload.get("entry_id"))
     await _require_entry_rights(db, actor, entry)
@@ -123,6 +127,7 @@ async def combat_remove(db: AsyncSession, scene: Scene, actor: Actor, payload: d
 
 
 async def combat_next(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     """Следующий ход. ГМ - всегда; игрок - только закончить свой ход."""
     combat = _combat(scene)
     if not combat["entries"]:
@@ -145,5 +150,6 @@ async def combat_next(db: AsyncSession, scene: Scene, actor: Actor, payload: dic
 
 
 async def combat_end(db: AsyncSession, scene: Scene, actor: Actor, payload: dict):
+    _require_gm(actor, "инициативой управляет только ГМ")
     _require_gm(actor, "закончить бой может только ГМ")
     return _save_combat(scene, None)

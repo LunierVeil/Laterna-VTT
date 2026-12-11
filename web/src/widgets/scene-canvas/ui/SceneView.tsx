@@ -83,7 +83,7 @@ export function SceneView({
         if (t.character_id && ui.characters[t.character_id]) uiActions.openCharacter(t.character_id);
       },
       onZoom: (scale) => uiActions.setZoom(scale),
-      onPing: (x, y) => socket.send("ping", { x, y }),
+      onPing: (x, y) => {const state = useUi.getState(); if (state.connected && (state.isGm || state.myPermissions?.["map.ping"])) socket.send("ping", { x, y });},
       onFog: (mode, x, y, w, h) => socket.send(mode === "cover" ? "fog.cover" : "fog.reveal", { x, y, w, h }),
       onFogUndo: () => {
         socket.send("fog.undo", {});

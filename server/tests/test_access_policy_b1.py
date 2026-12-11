@@ -211,9 +211,9 @@ def test_temp_grant_expiry_revocation_no_id_leak_and_alternative_access(client, 
             ws.receive_json()
             ws.receive_json()
 
-        # Scope guard: non-object_temp grant_kind rejected in B1
+        # Unknown grant kinds remain rejected; companion_once is qualified in B2.
         assert _ws_send(gm_ws, "grant.create", {
-            "user_id": p1_id, "grant_kind": "companion_once", "expires_in_seconds": 60
+            "user_id": p1_id, "grant_kind": "unknown_grant", "expires_in_seconds": 60
         })["type"] == "error"
 
         created = _ws_send(gm_ws, "character.create", {"name": "Private Mob", "system": "mob"})

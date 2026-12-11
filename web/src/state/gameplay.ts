@@ -6,7 +6,7 @@ export const createGameplaySlice: SliceCreator<GameplaySlice> = (set) => ({
   ...gameplayDefaults(),
   beginScene: () => set({
     combat: null, sceneName: "", gridSize: 70, background: null,
-    users: [], connected: false, selected: null, selectionCount: 0,
+    users: [], connected: false, myPermissions: null, selected: null, selectionCount: 0,
     selectionEditable: 0, chaining: false, zoom: 1,
   }),
   setMessages: (messages) => set({ messages }),

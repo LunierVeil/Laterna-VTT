@@ -159,18 +159,21 @@ def test_raw_two_socket_combat_sequence_survives_bootstrap_mutation(worlds, monk
                 break
         gm_entry = command(gm, 'b3', 'combat.add', {'token_id': gm_token})['payload']['combat']['entries'][0]['id']
         assert command(player, 'b4', 'combat.add', {'token_id': gm_token})['type'] == 'error'
-        event = command(player, 'b5', 'combat.add', {'token_id': player_token})
+        assert command(player, 'b5-denied', 'combat.add', {'token_id': player_token})['type'] == 'error'
+        event = command(gm, 'b5', 'combat.add', {'token_id': player_token})
         entries = {e['token_id']: e['id'] for e in event['payload']['combat']['entries']}
         # Experimental own-only vision can hide the GM entry from the player.
         # Its ID is known from the GM's actual authoritative response.
         entries[gm_token] = gm_entry
         command(gm, 'b6', 'combat.set', {'entry_id': entries[gm_token], 'init': 20})
-        command(player, 'b7', 'combat.roll', {'entry_id': entries[player_token], 'bonus': -15})
+        assert command(player, 'b7-denied', 'combat.roll', {'entry_id': entries[player_token], 'bonus': -15})['type'] == 'error'
+        command(gm, 'b7', 'combat.roll', {'entry_id': entries[player_token], 'bonus': -15})
         assert command(player, 'b8', 'combat.set', {'entry_id': entries[gm_token], 'init': 1})['type'] == 'error'
         assert command(gm, 'b9', 'combat.next', {})['payload']['combat']['current'] == entries[gm_token]
         assert command(player, 'b10', 'combat.next', {})['type'] == 'error'
         assert command(gm, 'b11', 'combat.next', {})['payload']['combat']['current'] == entries[player_token]
-        assert command(player, 'b12', 'combat.next', {})['payload']['combat']['round'] == 2
+        assert command(player, 'b12-denied', 'combat.next', {})['type'] == 'error'
+        assert command(gm, 'b12', 'combat.next', {})['payload']['combat']['round'] == 2
         command(gm, 'b13', 'combat.end', {})
         for index, token in enumerate((gm_token, player_token)):
             assert command(gm, f'b14{index}', 'token.remove', {'id': token})['type'] == 'event'

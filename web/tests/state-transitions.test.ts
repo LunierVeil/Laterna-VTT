@@ -37,7 +37,7 @@ const invites = [{id: "invite", user_id: null, expires_at: "later"}];
 test("state defaults preserve the complete flat data contract and stable actions", () => {
   const data = Object.fromEntries(Object.entries(initial).filter(([, v]) => typeof v !== "function"));
   assert.deepEqual(data, {
-    me: null, isGm: false, sessionEpoch: 0, accounts: [], invites: [], lastInvite: null, characters: {},
+    me: null, isGm: false, sessionEpoch: 0, myPermissions: null, accounts: [], invites: [], lastInvite: null, characters: {},
     openCharacterId: null, combat: null, combatOpen: false, placeHidden: false,
     fogMode: "cover", wallKind: "wall", hiddenRolls: false, sideTab: "chat", zoom: 1,
     tool: "select", messages: [], users: [], connected: false, error: null, notice: null,
