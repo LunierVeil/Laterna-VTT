@@ -27,6 +27,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
 
 from . import auth, dice, fog, sheet_data
+from .access_policy import (
+    assert_character_deletion_integrity,
+    assert_user_deletion_integrity,
+    character_audience_map,
+    check_character_path_access,
+    cleanup_character_access,
+    cleanup_user_access,
+    create_object_temp_grant,
+    revoke_object_temp_grant,
+    set_character_acl,
+    strip_gm_private,
+)
 from .importers import lss
 from .config import MAX_SCENE_SIDE, UPLOAD_DIR
 from .geometry import path_blocked
@@ -280,6 +292,8 @@ async def player_delete(db: AsyncSession, campaign: Campaign, actor: Actor, payl
     if (await db.execute(select(Invite.token_hash).where(Invite.user_id == user.id,
                                                        Invite.campaign_id != campaign.id).limit(1))).first():
         raise CommandError("повреждена принадлежность приглашения")
+    await assert_user_deletion_integrity(db, campaign, user)
+    await cleanup_user_access(db, campaign, user)
     # Токены и стены ушедшего игрока переходят мастеру, а не становятся
     # общими: общий токен может двигать и удалять кто угодно.
     for model in (Token, Wall, Character):
@@ -599,6 +613,7 @@ async def character_update(db: AsyncSession, campaign: Campaign, actor: Actor, p
     changes = payload.get("set")
     if isinstance(changes, dict):
         for path in changes:
+            check_character_path_access(actor, path)
             _check_mob_path(character, path, allow_root_list=True)
     if "name" in payload:
         character.name = _character_name(payload["name"])
@@ -630,6 +645,7 @@ async def character_list(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     не знает - проверяет только форму (sheet_data)."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
     path = payload.get("path")
+    check_character_path_access(actor, path)
     _check_mob_path(character, path, allow_root_list=True)
     if character.system == MOB and str(path).split(".")[0] == "abilities":
         raise CommandError("abilities моба является объектом, а не списком")
@@ -672,6 +688,9 @@ async def character_counter(db: AsyncSession, campaign: Campaign, actor: Actor, 
     сколько осталось, считает сервер, а не клиент."""
     character = await _own_character(db, campaign, actor, payload.get("id"))
     path = payload.get("path")
+    check_character_path_access(actor, path)
+    if payload.get("max_path") is not None:
+        check_character_path_access(actor, payload.get("max_path"))
     _check_mob_path(character, path, allow_root_list=False)
     if character.system == MOB and payload.get("max_path") is not None:
         _check_mob_path(character, payload.get("max_path"), allow_root_list=False)
@@ -716,6 +735,9 @@ async def character_copy(db: AsyncSession, campaign: Campaign, actor: Actor, pay
     data = json.loads(source.data_json or "{}")
     if not isinstance(data, dict):
         raise CommandError("повреждённые данные листа")
+    if not actor.is_gm:
+        # F02a/F04a: player copy never copies GM-only fields or hidden GM attachments.
+        data = strip_gm_private(data)
     if source.system == MOB:
         _strip_mob_derived_modifiers(data)
         _strip_mob_legacy_slot_left(data)
@@ -794,12 +816,95 @@ async def character_delete(db: AsyncSession, campaign: Campaign, actor: Actor, p
     if (await db.execute(select(Token.id).join(Scene, Scene.id == Token.scene_id).where(
             Token.character_id == character.id, Scene.campaign_id != campaign.id).limit(1))).first():
         raise CommandError("повреждена принадлежность токена")
+    acl_ids = await assert_character_deletion_integrity(db, campaign, character)
+    before_audience = await character_audience_map(db, campaign.id, character)
     owner_id = character.owner_id
+    await cleanup_character_access(db, campaign, character, acl_ids)
     # Токены остаются, просто без листа. FK в SQLite не включены - явно.
     await db.execute(update(Token).where(Token.character_id == character.id, Token.scene_id.in_(select(Scene.id).where(Scene.campaign_id == campaign.id))).values(character_id=None, hp=None, state_json=None))
     await db.delete(character)
     await db.flush()
-    return "character.deleted", {"id": character.id, "owner_id": owner_id}
+    return "character.deleted", {"id": character.id, "owner_id": owner_id, "__audience": sorted(before_audience.keys())}
+
+
+async def acl_set(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    from .campaign_context import CampaignContext
+    from .media_access import can_share_media
+
+    character, before, after = await set_character_acl(
+        db,
+        campaign,
+        actor,
+        object_kind=payload.get("object_kind"),
+        object_id=payload.get("object_id"),
+        mode=payload.get("mode"),
+        user_ids=payload.get("user_ids"),
+    )
+    if payload.get("mode") != "gm_only":
+        ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+        if not await can_share_media(db, ctx, character):
+            raise CommandError("вложения листа недоступны для предоставления доступа")
+    gm_access = after.get(actor.id)
+    access_dto = {
+        "mode": gm_access.acl_mode if gm_access else "gm_only",
+        "user_ids": list(gm_access.selected_user_ids) if gm_access else [],
+        "revision": gm_access.acl_revision if gm_access else 1,
+    }
+    return "acl.updated", {
+        "object_kind": "character",
+        "object_id": character.id,
+        "access": access_dto,
+        "__character_id": character.id,
+        "__before": before,
+        "__after": after,
+    }
+
+
+async def grant_create(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    from .campaign_context import CampaignContext
+    from .media_access import can_share_media
+
+    grant, character, before, after = await create_object_temp_grant(
+        db,
+        campaign,
+        actor,
+        user_id=payload.get("user_id"),
+        grant_kind=payload.get("grant_kind"),
+        target_kind=payload.get("target_kind"),
+        target_id=payload.get("target_id"),
+        expires_in_seconds=payload.get("expires_in_seconds"),
+    )
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    if not await can_share_media(db, ctx, character):
+        raise CommandError("вложения листа недоступны для временного доступа")
+    return "grant.created", {
+        "grant": {
+            "id": grant.id,
+            "user_id": grant.user_id,
+            "grant_kind": grant.grant_kind,
+            "target_kind": grant.target_kind,
+            "target_id": grant.target_id,
+            "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
+        },
+        "__character_id": character.id,
+        "__before": before,
+        "__after": after,
+    }
+
+
+async def grant_revoke(db: AsyncSession, campaign: Campaign, actor: Actor, payload: dict):
+    grant, character, before, after = await revoke_object_temp_grant(
+        db,
+        campaign,
+        actor,
+        grant_id=payload.get("grant_id"),
+    )
+    return "grant.revoked", {
+        "id": grant.id,
+        "__character_id": character.id,
+        "__before": before,
+        "__after": after,
+    }
 
 
 # --- пинг: не состояние сцены ---------------------------------------------
@@ -878,4 +983,7 @@ CAMPAIGN_HANDLERS = {
     "character.delete": character_delete,
     "character.import": character_import,
     "character.reimport": character_reimport,
+    "acl.set": acl_set,
+    "grant.create": grant_create,
+    "grant.revoke": grant_revoke,
 }

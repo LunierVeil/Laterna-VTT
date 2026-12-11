@@ -14,7 +14,8 @@ from sqlalchemy.pool import NullPool
 from app import models  # noqa: F401
 from app.db import Base
 from app.schema_catalog import (
-    CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, INITIAL_REVISION, SchemaState, inspect_schema,
+    CAMPAIGN_CONTEXT_REVISION, CURRENT_REVISION, INITIAL_REVISION,
+    TOKEN_INSTANCE_STATE_REVISION, SchemaState, inspect_schema,
 )
 from app.schema_migrations import initialize_empty_database
 
@@ -34,7 +35,7 @@ def test_graph_has_one_initial_head():
     assert graph.get_heads() == [CURRENT_REVISION]
     assert graph.get_bases() == [INITIAL_REVISION]
     assert [revision.revision for revision in graph.walk_revisions()] == [
-        CURRENT_REVISION, CAMPAIGN_CONTEXT_REVISION, INITIAL_REVISION,
+        CURRENT_REVISION, TOKEN_INSTANCE_STATE_REVISION, CAMPAIGN_CONTEXT_REVISION, INITIAL_REVISION,
     ]
 
 

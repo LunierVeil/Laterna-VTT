@@ -25,6 +25,15 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, selectinload
 
 from . import auth, config, fog, protocol, roles, visual_lighting
+from .access_policy import (
+    character_audience_map,
+    character_matches_query,
+    clear_expired_grant_tracking,
+    collect_expired_temp_revocations,
+    filter_readable_characters,
+    project_character_for,
+    resolve_character_access,
+)
 from .recipient_projection import command_target_visible, projection_session, read_snapshot, recipient, token_visible, visible_state
 from .media_access import RecipientUploads, attachment_allowed, remember_upload
 from .gameplay_visibility import Witnessed, capture_scene, calculate_bounded
@@ -44,7 +53,7 @@ from .config import (
 )
 from .command_dispatch import create_command_dispatcher
 from .campaign_lookup import get_campaign
-from .campaign_context import active_pair, current as context_current, scene_links_valid, same_principal
+from .campaign_context import CampaignContext, active_pair, current as context_current, scene_links_valid, same_principal
 from .campaign_lifecycle import operation, nested, scene_lock
 from .campaign_http import create_campaign_router
 from .campaign_transport import CampaignTransport
@@ -118,6 +127,16 @@ async def lifespan(app: FastAPI):
                             await previews.expire()
                     except HTTPException:
                         pass
+
+            async def expire_temp_grants():
+                while True:
+                    await asyncio.sleep(2.0)
+                    try:
+                        await notify_expired_temp_grants()
+                    except HTTPException:
+                        pass
+                    except Exception:
+                        log.exception("ошибка проверки истёкших временных грантов")
             backup = OnlineBackup(config.STORAGE_PATHS, schema, external_key=roles.GM_KEY_SOURCE == "env")
             app.state.instance_backup = backup
             control = None
@@ -139,6 +158,7 @@ async def lifespan(app: FastAPI):
                 else:
                     automatic = asyncio.create_task(serve_automatic_backups(backup, policy, automatic_stop))
             expiry = asyncio.create_task(expire_previews())
+            grant_expiry = asyncio.create_task(expire_temp_grants())
             try:
                 yield
             finally:
@@ -155,9 +175,12 @@ async def lifespan(app: FastAPI):
                             log.error("Автоматическое копирование остановлено: %s", type(result).__name__)
                     await backup.close()
                 expiry.cancel()
+                grant_expiry.cancel()
                 from contextlib import suppress
                 with suppress(asyncio.CancelledError):
                     await expiry
+                with suppress(asyncio.CancelledError):
+                    await grant_expiry
                 with anyio.CancelScope(shield=True):
                     await hub.shutdown()
                     await previews.clear_scene()
@@ -222,12 +245,21 @@ async def recipient_current(scene_id: str, actor: Actor, message: dict, *, requi
             if witness:
                 await read_snapshot(db)
             subject = await recipient(db, actor.session, scene_id=None if controls else scene_id)
+            access_stamp = getattr(message, 'access_stamp', None)
+            if subject is not None and access_stamp is not None:
+                ctx = CampaignContext(subject[0], subject[1], subject[0].generation, subject[2])
+                if isinstance(access_stamp, tuple) and len(access_stamp) >= 2 and access_stamp[0] == 'character':
+                    row = await db.get(Character, access_stamp[1])
+                    access = await resolve_character_access(db, ctx, row) if row is not None else None
+                    if row is None or access is None or access.stamp(row) != access_stamp:
+                        return False
             character = message.get('character')
             if message.get('type') == 'reply':
                 character = message.get('payload', {}).get('character')
-            if isinstance(character, dict):
+            if subject is not None and isinstance(character, dict) and access_stamp is None:
+                ctx = CampaignContext(subject[0], subject[1], subject[0].generation, subject[2])
                 row = await db.get(Character, character.get('id'))
-                if row is None or row.campaign_id != actor.campaign_id or (not actor.is_gm and row.owner_id != actor.id):
+                if row is None or await resolve_character_access(db, ctx, row) is None:
                     return False
             if subject is not None and witness:
                 frame = await capture_scene(db, scene_id, actor.id)
@@ -856,6 +888,7 @@ async def clear_campaign_transient(campaign_id, scene_ids):
     for name, grant in list(_pending.items()):
         if grant[2] == campaign_id:
             _pending.pop(name, None)
+    clear_expired_grant_tracking(campaign_id)
 
 
 app.include_router(create_campaign_router(
@@ -883,21 +916,49 @@ async def get_bestiary(request: Request, response: Response, db: AsyncSession = 
 
 
 @app.get("/api/characters")
-async def list_characters(request: Request, response: Response, db: AsyncSession = Depends(get_session)) -> list[dict]:
-    # Игрок получает только свои листы, ГМ - все. Чужие игроку не уходят
-    # вовсе: прятать на клиенте бесполезно, всё пришедшее видно в DevTools.
+async def list_characters(
+    request: Request,
+    response: Response,
+    q: str | None = None,
+    db: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    # Фильтрация через AccessPolicy до формирования DTO и поиска.
     actor = await require_actor(request, db)
-    if config.EXPERIMENTAL_VISIBILITY:
-        response.headers["Cache-Control"] = "private, no-store"
-        response.headers["Vary"] = "Cookie"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
     campaign = await get_campaign(db)
-    owners = select(User.id).where(User.campaign_id == campaign.id)
-    query = select(Character).where(Character.campaign_id == campaign.id,
-        Character.owner_id.is_(None) | Character.owner_id.in_(owners))
-    if not actor.is_gm:
-        query = query.where(Character.owner_id == actor.id)
-    rows = await db.execute(query.order_by(Character.created_at))
-    return [c.to_dict() for c in rows.scalars()]
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    rows = (
+        await db.execute(
+            select(Character).where(Character.campaign_id == campaign.id).order_by(Character.created_at)
+        )
+    ).scalars().all()
+    readable = await filter_readable_characters(db, ctx, rows)
+    result = [project_character_for(c, access) for c, access in readable]
+    if q is not None and q.strip():
+        result = [dto for dto in result if character_matches_query(dto, q)]
+    return result
+
+
+@app.get("/api/characters/{character_id}")
+async def get_character(
+    character_id: str,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = await require_actor(request, db)
+    headers = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
+    response.headers.update(headers)
+    campaign = await get_campaign(db)
+    ctx = CampaignContext(actor, campaign.id, actor.generation, campaign.active_scene_id)
+    character = await db.get(Character, character_id)
+    if character is None or character.campaign_id != campaign.id:
+        raise HTTPException(404, "персонаж не найден", headers=headers)
+    access = await resolve_character_access(db, ctx, character)
+    if access is None:
+        raise HTTPException(404, "персонаж не найден", headers=headers)
+    return project_character_for(character, access)
 
 
 @app.get("/api/scenes")
@@ -1123,21 +1184,74 @@ async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
 
 
 async def publish_character(name: str, payload: dict, refresh_tokens: bool = True) -> None:
-    """Лист - только владельцу и мастерам. Остальным не уходит ни байта."""
+    """Лист - только авторизованным получателям в их проекции. Остальным - 0 байт."""
     from .campaign_lifecycle import publishing
     publishing()
     if name == "character.deleted":
-        owner_id = payload["owner_id"]
+        owner_id = payload.get("owner_id")
+        audience_ids = set(payload.pop("__audience", []))
+        if owner_id:
+            audience_ids.add(owner_id)
         msg = {"type": "character_deleted", "id": payload["id"]}
+        for _, ws, actor in hub.transports():
+            if actor.is_gm or actor.id in audience_ids:
+                await hub.send(ws, msg)
     else:
-        owner_id = payload["character"]["owner_id"]
-        msg = {"type": "character", "character": payload["character"]}
-    for _, ws, actor in hub.transports():
-        if actor.is_gm or actor.id == owner_id:
-            await hub.send(ws, msg)
+        char_id = payload["character"]["id"]
+        async with projection_session() as db:
+            char = await db.get(Character, char_id)
+            audience = await character_audience_map(db, char.campaign_id, char) if char is not None else {}
+        if char is not None and audience:
+            for _, ws, actor in hub.transports():
+                access = audience.get(actor.id)
+                if access is None:
+                    continue
+                dto = project_character_for(char, access)
+                msg = Witnessed({"type": "character", "character": dto}, None, access_stamp=access.stamp(char))
+                await hub.send(ws, msg)
 
     if refresh_tokens and name != "character.created":
         await hub.broadcast_all({"type": "tokens_refresh"})
+
+
+async def publish_access_change(char_id: str, before_audience: dict, after_audience: dict) -> None:
+    """Targeted publication after ACL/grant change without leaking IDs to unauthorized peers."""
+    from .campaign_lifecycle import publishing
+    publishing()
+    async with projection_session() as db:
+        char = await db.get(Character, char_id)
+    if char is None:
+        return
+    for _, ws, actor in hub.transports():
+        before_access = before_audience.get(actor.id)
+        after_access = after_audience.get(actor.id)
+        if after_access is not None:
+            if before_access is None or before_access.stamp(char) != after_access.stamp(char):
+                dto = project_character_for(char, after_access)
+                msg = Witnessed({"type": "character", "character": dto}, None, access_stamp=after_access.stamp(char))
+                await hub.send(ws, msg)
+        elif before_access is not None:
+            await hub.send(ws, {"type": "character_revoked", "id": char_id})
+
+
+async def notify_expired_temp_grants() -> None:
+    """Proactively notify connected clients of expired object_temp grants without sliding-window misses."""
+    transports = hub.transports()
+    non_gm_users = {actor.id for _, _, actor in transports if not actor.is_gm}
+    if not non_gm_users:
+        return
+    async with nested():
+        async with projection_session() as db:
+            campaign_id, _ = await active_pair(db)
+            revocations = await collect_expired_temp_revocations(db, campaign_id, non_gm_users)
+        if not revocations:
+            return
+        by_user: dict[str, list[str]] = {}
+        for uid, cid in revocations:
+            by_user.setdefault(uid, []).append(cid)
+        for _, ws, actor in hub.transports():
+            for cid in by_user.get(actor.id, ()):
+                await hub.send(ws, {"type": "character_revoked", "id": cid})
 
 
 async def kick_user(user_id: str) -> None:
@@ -1170,6 +1284,7 @@ handle_raw, handle_campaign = create_command_dispatcher(
     publish_scene_event=publish_scene_event,
     publish_campaign=publish_campaign,
     publish_character=publish_character,
+    publish_access_change=publish_access_change,
     message_for=message_for,
 )
 

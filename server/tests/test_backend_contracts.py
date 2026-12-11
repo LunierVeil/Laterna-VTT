@@ -11,7 +11,8 @@ PB10_PATHS = {"/api/bootstrap", "/api/instance/session", "/api/instance/login",
               "/api/instance/logout", "/api/instance/revoke", "/api/campaigns",
               "/api/campaigns/{campaign_id}/select"}
 PB20_PATHS = {"/api/bestiary"}
-ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS
+PB12_PATHS = {"/api/characters/{character_id}"}
+ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS | PB12_PATHS
 
 
 def fingerprint(value):
@@ -23,6 +24,11 @@ def test_openapi_contract_unchanged():
     assert ADDITIVE_PATHS <= schema["paths"].keys()
     for path in ADDITIVE_PATHS:
         del schema["paths"][path]
+    # PB-12B1 adds optional safe search query parameter `q` to GET /api/characters.
+    chars_get = schema["paths"]["/api/characters"]["get"]
+    params = chars_get.pop("parameters", [])
+    assert [p["name"] for p in params] == ["q"]
+    chars_get["responses"].pop("422", None)
     for name in ("NewCampaign", "OwnerLogin"):
         del schema["components"]["schemas"][name]
     assert fingerprint(schema) == "0a303c226656fe439608b12d6a6d65fee9a1e624c0f039a664b21fbc366948cf"
@@ -40,4 +46,7 @@ def test_command_registry_unchanged():
                 for name in ("HANDLERS", "CAMPAIGN_HANDLERS", "EPHEMERAL")}
     assert commands["HANDLERS"].pop("token.state") == "token_state"
     assert commands["CAMPAIGN_HANDLERS"].pop("character.from_srd") == "character_from_srd"
+    assert commands["CAMPAIGN_HANDLERS"].pop("acl.set") == "acl_set"
+    assert commands["CAMPAIGN_HANDLERS"].pop("grant.create") == "grant_create"
+    assert commands["CAMPAIGN_HANDLERS"].pop("grant.revoke") == "grant_revoke"
     assert fingerprint(commands) == "b17c77e872c9b0752f1260032c1be30a2cfbbf034cd639af992927b88eb7ed6c"

@@ -57,7 +57,9 @@ export function SheetRow({
   const me = useUi(selectMe);
   const isGm = useUi(selectIsGm);
   const [confirm, setConfirm] = useState<{ tokens: number | null } | null>(null);
-  const canDelete = isGm || (!!me && character.owner_id === me.id);
+  const canDelete = character.can_edit !== undefined
+    ? character.can_edit
+    : (isGm || (!!me && character.owner_id === me.id));
   const open = () => uiActions.openCharacter(character.id);
 
   const askDelete = async () => {

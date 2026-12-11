@@ -56,6 +56,7 @@ export interface GameplaySlice {
   setCharacters: (list: Character[]) => void;
   putCharacter: (c: Character) => void;
   dropCharacter: (id: string) => void;
+  purgePrivateProjections: () => void;
   setCombat: (c: Combat | null) => void;
 }
 

@@ -130,6 +130,21 @@ class CampaignTransport:
                     if hasattr(context, "actor"):
                         fresh = await resolve(db, context.actor.session)
                         valid = fresh is not None and same_principal(fresh.actor, context.actor)
+                        if valid and path.startswith("/uploads/"):
+                            from .media_access import allowed_upload
+                            try:
+                                valid = await allowed_upload(db, path.removeprefix("/uploads/"), context.actor.session)
+                            except Exception:
+                                valid = False
+                        elif valid and path.startswith("/api/characters/") and len(path) > len("/api/characters/"):
+                            from .access_policy import resolve_character_access
+                            from .models import Character
+                            char_id = path.removeprefix("/api/characters/")
+                            try:
+                                char = await db.get(Character, char_id)
+                                valid = char is not None and await resolve_character_access(db, fresh, char) is not None
+                            except Exception:
+                                valid = False
                     else:
                         fresh = await owner(db, request.cookies.get(OWNER_COOKIE))
                         valid = fresh is not None and fresh.token_hash == context.token_hash
@@ -142,8 +157,9 @@ class CampaignTransport:
                     blocked = True
                     started = True
                     scene = path.startswith("/api/scenes/")
-                    hidden = scene or path.startswith("/uploads/")
-                    detail = "scene not found" if scene else "Not Found" if hidden else "нужно войти"
+                    character_item = path.startswith("/api/characters/") and len(path) > len("/api/characters/")
+                    hidden = scene or character_item or path.startswith("/uploads/")
+                    detail = "scene not found" if scene else "персонаж не найден" if character_item else "Not Found" if hidden else "нужно войти"
                     await JSONResponse({"detail": detail}, status_code=404 if hidden else 401,
                                        headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})(scope, receive, send)
                     return
