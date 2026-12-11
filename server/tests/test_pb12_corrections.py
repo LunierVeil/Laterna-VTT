@@ -109,6 +109,15 @@ def test_f04_corrupt_chain_ws_delete_rolls_back_every_row(client, command, corru
         cid = _ws_send(ws, "character.create", {"name": "Protected cleanup", "owner_id": uid})["payload"]["character"]["id"]
         _ws_send(ws, "acl.set", {"object_kind": "character", "object_id": cid, "mode": "selected", "user_ids": [uid]})
         gid = _ws_send(ws, "grant.create", {"user_id": uid, "grant_kind": "object_temp", "target_kind": "character", "target_id": cid, "expires_in_seconds": 60})["payload"]["grant"]["id"]
+        async def drain_fixture_delivery():
+            # grant.create replies before Character/permissions fanout finishes.
+            # Capture complete publication tails under admission; wait outside
+            # it so actual-send guards finish before raw SQLite corruption.
+            async with operation():
+                receipts = [d.last_receipt for d in hub._deliveries.values() if d.last_receipt is not None]
+            async with asyncio.timeout(5):
+                assert all(await asyncio.gather(*receipts))
+        client.portal.call(drain_fixture_delivery)
         original = {}
         async def inject():
             async with persistence.SessionLocal() as db:
