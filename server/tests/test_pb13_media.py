@@ -260,3 +260,105 @@ def test_background_alternative_reference_and_no_read_grant_laundering(client, r
         assert client.get(path, headers=player).status_code == 200
         assert ask(ws, 'scene.update', {'background_url': None})['type'] == 'event'
         assert client.get(path, headers=player).status_code == 404
+
+
+@pytest.mark.parametrize('representation', ['original', 'thumbnail', 'preview'])
+def test_acl_matrix_and_serialized_revoke(client, representation):
+    from .test_access_policy_b1 import _create_player
+    gm, gid, sid, player, uid = setup(client)
+    other, oid = _create_player(client, gm, sid, 'PB13 nonselected '+representation)
+    url, _ = upload(client, gm)
+    path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
+    with client.websocket_connect(f'/ws/scene/{sid}', headers=gm) as ws:
+        ws.receive_json(); ws.receive_json()
+        cid = _ws_send(ws, 'character.create', {'name': 'PB13 ACL matrix'})['payload']['character']['id']
+        _ws_send(ws, 'character.update', {'id': cid, 'set': {'portrait': url}})
+        for mode, targets, expected in [('gm_only', [], (404,404)), ('all', [], (200,200)), ('selected', [uid], (200,404)), ('gm_only', [], (404,404))]:
+            assert ask(ws, 'acl.set', {'object_kind':'character','object_id':cid,'mode':mode,'user_ids':targets})['type'] == 'reply'
+            # ACK alone is not the publication barrier.
+            drain(client)
+            assert client.get(path, headers=gm).status_code == 200
+            assert tuple(client.get(path, headers=h).status_code for h in (player,other)) == expected
+        # All HTTP bodies above completed before the admitted WS revoke; new
+        # requests after its committed publication must fail. Concurrent WS
+        # revoke cannot interleave with a response holding operation admission.
+        assert client.get(path, headers=player).status_code == 404
+
+
+@pytest.mark.parametrize('representation', ['original', 'thumbnail', 'preview'])
+def test_pending_http_scope_and_retirement(client, monkeypatch, representation):
+    from app import media_access as media
+    from collections import OrderedDict
+    from .test_access_policy_b1 import _create_player
+    gm, gid, sid, player, uid = setup(client)
+    second, _ = _create_player(client, gm, sid, 'PB13 other uploader '+representation)
+    login = client.post('/api/login', json={'name':client.get('/api/me',headers=player).json()['name'],'password':'player-password-123'})
+    assert login.status_code == 200
+    same_actor_new_session = {'cookie':login.headers['set-cookie'].split(';',1)[0]}
+    clock = [100.0]
+    monkeypatch.setattr(media, 'monotonic', lambda:clock[0])
+    monkeypatch.setattr(media, '_pending', OrderedDict())
+    monkeypatch.setattr(media, 'PENDING_LIMIT', 2)
+    url, _ = upload(client, player)
+    path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
+    assert client.get(path,headers=player).status_code == 200
+    for headers in (gm, second, same_actor_new_session):
+        assert client.get(path,headers=headers).status_code == 404
+    for headers in ({'X-Laterna-Campaign-Id':'foreign'}, {'X-Laterna-Campaign-Generation':'999999'}):
+        assert client.get(path,headers={**player,**headers}).status_code == 409
+    clock[0] += media.PENDING_TTL
+    assert client.get(path,headers=player).status_code == 404
+    clock[0] = 100.0
+    url, _ = upload(client, player)
+    path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
+    upload(client,player); upload(client,player)
+    assert client.get(path,headers=player).status_code == 404
+    url, _ = upload(client,player)
+    path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
+    assert client.get(path,headers=player).status_code == 200
+    media._pending.clear() # controlled transient-state reset, not OS restart
+    assert client.get(path,headers=player).status_code == 404
+
+
+@pytest.mark.parametrize('representation', ['original', 'thumbnail', 'preview'])
+def test_ws_revoke_waits_for_admitted_media_response(client, monkeypatch, representation):
+    import threading
+    import anyio
+    from uuid import uuid4
+    from starlette.responses import FileResponse
+    gm, gid, sid, player, uid = setup(client)
+    url, _ = upload(client, gm)
+    path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
+    with client.websocket_connect(f'/ws/scene/{sid}', headers=gm) as ws:
+        ws.receive_json(); ws.receive_json()
+        cid = _ws_send(ws,'character.create',{'name':'PB13 ordered revoke'})['payload']['character']['id']
+        _ws_send(ws,'character.update',{'id':cid,'set':{'portrait':url}})
+        ask(ws,'acl.set',{'object_kind':'character','object_id':cid,'mode':'all'}); drain(client)
+        queued, done = threading.Event(), threading.Event()
+        result = []
+        def revoke():
+            key = str(uuid4())
+            ws.send_json({'id':key,'name':'acl.set','payload':{'object_kind':'character','object_id':cid,'mode':'gm_only'}})
+            queued.set()
+            while True:
+                message=ws.receive_json()
+                if message.get('cmd_id') == key:
+                    result.append(message);done.set();return
+        original = FileResponse.__call__
+        worker = threading.Thread(target=revoke,daemon=True)
+        async def held(self,scope,receive,send):
+            if scope['path'] != path:return await original(self,scope,receive,send)
+            worker.start()
+            assert await anyio.to_thread.run_sync(queued.wait,2)
+            async def checked(message):
+                assert not done.is_set(), 'WS mutation crossed admitted HTTP delivery'
+                await send(message)
+            await original(self,scope,receive,checked)
+        with monkeypatch.context() as patch:
+            patch.setattr(FileResponse,'__call__',held)
+            patch.setattr(FileResponse,'chunk_size',16)
+            assert client.get(path,headers=player).status_code == 200
+        worker.join(timeout=3)
+        assert done.is_set() and result[0]['type'] == 'reply'
+        drain(client)
+        assert client.get(path,headers=player).status_code == 404

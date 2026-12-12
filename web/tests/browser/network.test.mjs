@@ -80,6 +80,35 @@ test('B06: portrait edits and mob deletion update both live scenes after automat
   assert.ok(frames.some(m=>m.type==='snapshot'&&m.scene.tokens.some(t=>t.id===plain.id&&t.character_id===null&&t.hp===null)));
   assert.equal(await master.evaluate(i=>window.sceneSockets[i].readyState,firstSocket),3,'old connection closed after resync');
   assert.equal(await master.evaluate(()=>window.sceneSockets.filter(s=>s.readyState===1).length),1,'reconnect leaves one live connection');
+  // PB13 acceptance: isolated, unplaced Character; no token/background alternative.
+  const secret=(await command('character.create',{name:'PB13 revoke portrait'})).payload.character;
+  const mediaUpload=await gm.request.post(`${api}/api/uploads`,{data:await master.locator('canvas').screenshot(),headers:{'Content-Type':'image/png'}});
+  assert.equal(mediaUpload.status(),200);const source=(await mediaUpload.json()).url;
+  await command('character.update',{id:secret.id,set:{portrait:source}});
+  const thumb=`/api/media/${source.split('/').pop()}/thumbnail`,preview=thumb.replace('/thumbnail','/preview');
+  assert.equal((await player.request.get(`${api}${thumb}`)).status(),404);
+  const uid=(await(await player.request.get(`${api}/api/me`)).json()).id;
+  await command('acl.set',{object_kind:'character',object_id:secret.id,mode:'selected',user_ids:[uid]});
+  await until(()=>observer.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],secret.id),'selected authoritative Character');
+  // Existing player portrait UI retains its canonical src. Test transport uses
+  // the protected thumbnail bytes, since production thumbnail catalog is GM-only.
+  await observer.route(`**${source}*`,async route=>{
+    const response=await observer.request.get(`${api}${thumb}`);
+    await route.fulfill({response});
+  });
+  await openSheet(observer,secret.id);
+  await until(()=>observer.locator(`img[src*="${source}"]`).evaluateAll(es=>es.some(e=>e.complete&&e.naturalWidth>0)),'player decoded protected thumbnail in portrait UI');
+  assert.equal((await player.request.get(`${api}${preview}`)).status(),200);
+  await command('acl.set',{object_kind:'character',object_id:secret.id,mode:'gm_only'});
+  await until(()=>observer.evaluate(async id=>{const s=(await import('/src/state/store.ts')).useUi.getState();return !s.characters[id]&&s.openCharacterId!==id;},secret.id),'authoritative final-basis revoke purges sheet');
+  assert.equal(await observer.locator(`img[src*="${source}"]`).count(),0);
+  for(const path of [thumb,preview])assert.equal((await player.request.get(`${api}${path}`)).status(),404);
+  await observer.reload();
+  await until(()=>observer.evaluate(async()=>(await import('/src/state/store.ts')).useUi.getState().connected),'authorized reload/reconnect');
+  assert.equal(await observer.evaluate(async id=>!!(await import('/src/state/store.ts')).useUi.getState().characters[id],secret.id),false);
+  assert.equal(await observer.locator(`img[src*="${source}"]`).count(),0);
+  for(const path of [thumb,preview])assert.equal((await player.request.get(`${api}${path}`)).status(),404);
+  await command('character.delete',{id:secret.id});
   await master.close();await observer.close();
 });
 

@@ -110,3 +110,54 @@ No dependencies, migrations, production DataHome, AccessPolicy redesign or futur
 material/asset/handout models. Cached/client-downloaded bytes cannot be revoked;
 server denies new unauthorized requests and terminates stale transfers. PB-13
 completion/Issue closure is not claimed before independent review and Full CI.
+
+## Correction 01 — acceptance coverage
+
+Reviewed HEAD: `9f324311541e5c11c3328a5873bd77f0b3e3ea12`.
+Production files unchanged; F01/F02 accepted contracts preserved.
+
+F03 additions in `server/tests/test_pb13_media.py`:
+
+- `test_acl_matrix_and_serialized_revoke[original|thumbnail|preview]`: actual
+  HTTP GM-only → All → Selected → GM-only, selected/nonselected players,
+  receipt drain after each real WS mutation. Last basis removed: all three URLs 404.
+- `test_pending_http_scope_and_retirement[original|thumbnail|preview]`: real
+  upload/read routes; same valid session 200, other actor and same actor's new
+  session 404; explicit foreign campaign/stale generation 409; controlled TTL,
+  bounded capacity eviction and transient map reset deny old URLs. Existing pure
+  metadata test retained. Reset is explicitly not an OS process restart claim.
+- `test_ws_revoke_waits_for_admitted_media_response[original|thumbnail|preview]`:
+  real WS revoke queued while HTTP response holds campaign admission; the ACK
+  cannot arrive before any headers/body emission completes. After completion,
+  revoke replies, receipts drain, next HTTP request is 404. No lock changes,
+  sleeps, direct DB mutation or timeout extension. Thread events provide ordering;
+  bounded waits fail the test rather than hiding a refusal. Expiry is distinct:
+  clock expiry can happen within the admitted response and existing per-chunk
+  expiry tests still require immediate denial/abort. Existing scene-source DB
+  mutation test is **defensive fault injection**, not a reachable concurrent WS
+  ordering through the production admission lock.
+
+Execution: focused existing PB13 files **38 PASS** (18.91 s); added admission
+ordering parametrizations **3 PASS** (3.04 s). Initial 34 PASS / 4 setup failures
+were duplicate fixture account names across parametrizations (`400 такое имя уже
+есть`); fixed unique names. These setup failures were not counted as coverage.
+No production RED/defect is claimed by this test-only correction.
+
+F04 extends the existing B06 identity, without inventory changes (45 + 9).
+It creates an isolated unplaced Character with a unique source and no alternate
+token/background reference. Actual player requests deny before Selected access,
+load thumbnail/preview after authoritative Character publication, then deny after
+final-basis revoke, purge the sheet image and remain denied after authenticated
+reload/reconnect. The existing player portrait UI retains canonical original src;
+a **test transport fixture** fulfills that image request using the actual protected
+thumbnail response. Production thumbnail catalog remains GM-only; this is not a
+claim that a new native player thumbnail consumer was implemented. Existing PB12
+purge/reconnect assertions are retained; store projection and connected-state
+barriers are explicit. Browser result and fresh Fast CI are recorded in the PR.
+
+Correction 01 Chromium auth complete group: **7/7 PASS**, 102.37 s; extended
+B06 **PASS**, 13.55 s. `git diff --check`: PASS. Only three files changed:
+this report, `server/tests/test_pb13_media.py`, `web/tests/browser/network.test.mjs`.
+F03/F04 correction evidence is ready for independent acceptance; no production
+vulnerability or production change is claimed. Native player thumbnail UI remains
+outside this test-only correction, as explicitly described above.
