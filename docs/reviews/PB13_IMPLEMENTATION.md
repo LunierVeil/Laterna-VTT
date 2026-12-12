@@ -161,3 +161,53 @@ this report, `server/tests/test_pb13_media.py`, `web/tests/browser/network.test.
 F03/F04 correction evidence is ready for independent acceptance; no production
 vulnerability or production change is claimed. Native player thumbnail UI remains
 outside this test-only correction, as explicitly described above.
+
+## Correction 02 — revoke ordering fixture
+
+Previous HEAD: `42c02fe2c06c7b6af090958fc798d78e2e47c984`.
+F01/F02/F04 remain accepted. Only the ordering test and this report change.
+
+Correction 01 Fast push 49023138829 / Fast PR 49023138685 both failed:
+1547 passed, 1 failed, 2 skipped. The original representation timed out waiting
+for the worker reply (`done=False`); its worker raised WebSocketDisconnect.
+Those historical runs did not record close code or per-response timing.
+
+Controlled causal reproduction (temporary instrumentation, not shipped): keep
+16-byte chunks and hold admitted delivery until the real admission timer fires.
+Actual server receipt was observed before the command attempted admission.
+Admission wait **2.001779 s**, HTTP admission error **409**, actual server-originated
+WS close **4413**, HTTP response **3.275665 s / 175 chunks**, commit attempts **0**,
+persisted ACL **all**. Worker exception `WebSocketDisconnect` was captured before
+WS context teardown. This reproduces the failure mechanism: the fixture assumed
+an eventual ACK although campaign admission intentionally rejects a command when
+the response outlasts its 2-second bound. It confirms the timeout mechanism;
+the exact elapsed time/close code of historical CI failures cannot be recovered
+from their existing logs. No production defect or timeout increase is proposed.
+
+Permanent correction retains all three representations and real HTTP/WS:
+
+- Warm the derivative, size the FileResponse for three data chunks (at most one
+  additional terminal empty body), rather than hundreds of 16-byte chunks.
+- Observe the exact command ID at `handle_raw`, then its real operation boundary
+  in the same asyncio task while HTTP owns campaign admission. Wrappers delegate
+  to unchanged production operation/commit; no lock is replaced or bypassed.
+- Before each emitted header/body, query persisted ACL `all` and assert no target
+  commit attempt. Target commit wrapper requires final body emission first.
+- After delivery require matching successful ACK, exactly one commit, canonical
+  persisted ACL `gm_only`, receipt drain and subsequent HTTP **404**.
+- Capture worker exceptions and raise them in the main test; bounded join/close/
+  final join prevents an owned worker surviving teardown. Disconnect cannot PASS.
+- Existing separate 16-byte per-chunk expiry regressions remain byte-for-byte
+  unchanged. Clock expiry differs from serialized WS revoke.
+
+Corrected ordering run: **3 PASS**, 1.86 s. Measured response/admission waits:
+original **0.028862 / 0.028714 s**, thumbnail **0.023851 / 0.023864 s**, preview
+**0.015116 / 0.014989 s**. Each had one post-final-body commit, no worker errors,
+and the required ACK/DB/404 assertions. These are execution evidence, not SLA.
+Focused/full backend and exact new HEAD/Fast CI evidence follow in the PR.
+
+Correction 02 qualification on the final test diff: focused PB13 **41 PASS**
+(17.69 s); full backend `python -m pytest server/tests -q -n 4 --dist loadfile`:
+**1548 passed, 2 skipped**, 70.52 s. `git diff --check`: PASS. No retries,
+timeout extensions, browser changes or production changes. Fresh Fast push/PR
+run IDs, exact HEAD and final results are registered in the PR conversation.

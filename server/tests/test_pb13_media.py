@@ -322,10 +322,20 @@ def test_pending_http_scope_and_retirement(client, monkeypatch, representation):
 
 @pytest.mark.parametrize('representation', ['original', 'thumbnail', 'preview'])
 def test_ws_revoke_waits_for_admitted_media_response(client, monkeypatch, representation):
+    import asyncio
+    import json
+    import math
+    from pathlib import Path
     import threading
-    import anyio
+    from contextlib import asynccontextmanager
+    from time import monotonic
     from uuid import uuid4
     from starlette.responses import FileResponse
+    from starlette.websockets import WebSocketDisconnect
+    from sqlalchemy import select
+    from app import main, command_dispatch, campaign_lifecycle, db as persistence
+    from app.models import ObjectAcl
+
     gm, gid, sid, player, uid = setup(client)
     url, _ = upload(client, gm)
     path = url if representation == 'original' else f'/api/media/{url.rsplit("/",1)[1]}/{representation}'
@@ -333,32 +343,101 @@ def test_ws_revoke_waits_for_admitted_media_response(client, monkeypatch, repres
         ws.receive_json(); ws.receive_json()
         cid = _ws_send(ws,'character.create',{'name':'PB13 ordered revoke'})['payload']['character']['id']
         _ws_send(ws,'character.update',{'id':cid,'set':{'portrait':url}})
-        ask(ws,'acl.set',{'object_kind':'character','object_id':cid,'mode':'all'}); drain(client)
-        queued, done = threading.Event(), threading.Event()
-        result = []
+        assert ask(ws,'acl.set',{'object_kind':'character','object_id':cid,'mode':'all'})['type'] == 'reply'
+        drain(client)
+        assert client.get(path,headers=player).status_code == 200 # warm derivative cache
+        key = str(uuid4())
+        evidence = {'chunks':0, 'final':False, 'commits':0}
+        boundary = asyncio.Event()
+        done = threading.Event()
+        errors, replies = [], []
+        original_raw, original_operation = main.handle_raw, command_dispatch.operation
+        original_commit, original_response = command_dispatch.commit, FileResponse.__call__
+
+        async def receipt(socket, scene, actor, raw):
+            if json.loads(raw).get('id') == key:
+                evidence['receipt'] = monotonic()
+                evidence['task'] = asyncio.current_task()
+            return await original_raw(socket, scene, actor, raw)
+
+        @asynccontextmanager
+        async def admission(*args, **kwargs):
+            target = asyncio.current_task() is evidence.get('task')
+            if target:
+                assert campaign_lifecycle.hub.lock('campaign').locked()
+                evidence['admission_start'] = monotonic()
+                boundary.set()
+            try:
+                async with original_operation(*args, **kwargs):
+                    if target:evidence['admission_wait'] = monotonic()-evidence['admission_start']
+                    yield
+            except main.HTTPException as exc:
+                if target:
+                    evidence['admission_wait'] = monotonic()-evidence['admission_start']
+                    evidence['admission_error'] = exc.status_code
+                raise
+
+        async def commit(*args, **kwargs):
+            if asyncio.current_task() is evidence.get('task'):
+                assert evidence['final'], 'revoke attempted commit before final HTTP emission'
+                evidence['commits'] += 1
+            return await original_commit(*args, **kwargs)
+
+        async def mode():
+            async with persistence.SessionLocal() as db:
+                return await db.scalar(select(ObjectAcl.mode).where(ObjectAcl.object_id == cid, ObjectAcl.object_kind == 'character'))
+
         def revoke():
-            key = str(uuid4())
-            ws.send_json({'id':key,'name':'acl.set','payload':{'object_kind':'character','object_id':cid,'mode':'gm_only'}})
-            queued.set()
-            while True:
-                message=ws.receive_json()
-                if message.get('cmd_id') == key:
-                    result.append(message);done.set();return
-        original = FileResponse.__call__
+            try:
+                ws.send_json({'id':key,'name':'acl.set','payload':{'object_kind':'character','object_id':cid,'mode':'gm_only'}})
+                while True:
+                    message=ws.receive_json()
+                    if message.get('cmd_id') == key:
+                        replies.append(message);return
+            except BaseException as exc:
+                errors.append(exc)
+                if isinstance(exc, WebSocketDisconnect):evidence['close_code'] = exc.code
+            finally:
+                evidence['worker_end'] = monotonic()
+                done.set()
+
         worker = threading.Thread(target=revoke,daemon=True)
         async def held(self,scope,receive,send):
-            if scope['path'] != path:return await original(self,scope,receive,send)
+            if scope['path'] != path:return await original_response(self,scope,receive,send)
+            assert campaign_lifecycle.held() is not None
+            evidence['response_start'] = monotonic()
+            self.chunk_size = math.ceil(Path(self.path).stat().st_size/3)
             worker.start()
-            assert await anyio.to_thread.run_sync(queued.wait,2)
+            async with asyncio.timeout(3):await boundary.wait()
+            assert evidence.get('receipt') is not None
             async def checked(message):
-                assert not done.is_set(), 'WS mutation crossed admitted HTTP delivery'
+                assert evidence['commits'] == 0
+                assert await mode() == 'all', 'persisted revoke before final body'
+                if message['type'] == 'http.response.body':evidence['chunks'] += 1
                 await send(message)
-            await original(self,scope,receive,checked)
+                if message['type'] == 'http.response.body' and not message.get('more_body',False):
+                    evidence['final'] = True
+            await original_response(self,scope,receive,checked)
+            evidence['response_duration'] = monotonic()-evidence['response_start']
+
         with monkeypatch.context() as patch:
+            patch.setattr(main,'handle_raw',receipt)
+            patch.setattr(command_dispatch,'operation',admission)
+            patch.setattr(command_dispatch,'commit',commit)
             patch.setattr(FileResponse,'__call__',held)
-            patch.setattr(FileResponse,'chunk_size',16)
-            assert client.get(path,headers=player).status_code == 200
-        worker.join(timeout=3)
-        assert done.is_set() and result[0]['type'] == 'reply'
+            try:
+                assert client.get(path,headers=player).status_code == 200
+            finally:
+                worker.join(timeout=3)
+                if worker.is_alive():
+                    ws.close()
+                    worker.join(timeout=3)
+                assert not worker.is_alive(), 'revoke worker survived bounded cleanup'
+        assert done.is_set()
+        print('PB13 ordering', {k:v for k,v in evidence.items() if k != 'task'}, 'errors', [repr(e) for e in errors])
+        if errors:raise errors[0]
+        assert replies[0]['type'] == 'reply' and replies[0]['cmd_id'] == key
+        assert evidence['final'] and evidence['commits'] == 1 and 2 <= evidence['chunks'] <= 4
         drain(client)
+        assert client.portal.call(mode) == 'gm_only'
         assert client.get(path,headers=player).status_code == 404
