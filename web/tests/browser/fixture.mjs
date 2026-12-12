@@ -21,6 +21,16 @@ export function setSceneId(id) { sceneId = id; }
 export const errors = [];
 let serverLog = "", viteLog = "";
 const startupRecords = [];
+let diagnosticCount=0;
+function diagnostic(event,fields={}) {
+  if(diagnosticCount>=2000)return;
+  console.log(JSON.stringify({tag:'PB13-CI01-browser',n:++diagnosticCount,t:Date.now(),event,...fields}));
+}
+const safeDetail=body=>{
+  try {const d=JSON.parse(body).detail;return ['busy','stale_context','campaign context HOLD'].includes(d)?d:'withheld';}
+  catch{return 'non-json-withheld';}
+};
+
 export async function port() {
   const s = createServer(); await new Promise(r => s.listen(0, '127.0.0.1', r));
   const n = s.address().port; await new Promise(r => s.close(r)); return n;
@@ -32,26 +42,36 @@ export async function until(fn, label, timeout = 12000) {
 }
 export async function ready(url) { await until(async () => { try { return (await fetch(url)).ok; } catch { return false; } }, url, 20000); }
 export async function probe(page, sid) {
+  page.on('console',m=>{if(m.text().startsWith('PB13-CI01-WS '))diagnostic('shared_probe',{record:m.text().slice(0,200)});});
   await page.evaluate(async sid => {
     window.probe?.close(); window.delivered = [];
     const ctx = await (await fetch('/api/bootstrap', {cache:'no-store'})).json();
     const ws = window.probe = new WebSocket(`ws://${location.host}/ws/scene/${sid}?campaign_id=${encodeURIComponent(ctx.campaign_id)}&generation=${ctx.generation}`);
-    ws.onmessage = e => window.delivered.push(JSON.parse(e.data));
+    ws.addEventListener('open',()=>console.info('PB13-CI01-WS '+JSON.stringify({event:'open',readyState:ws.readyState})));
+    ws.addEventListener('close',e=>{window.ci01Close={code:e.code,reason:e.reason===''?'empty':'withheld'};console.info('PB13-CI01-WS '+JSON.stringify({event:'close',readyState:ws.readyState,code:e.code,reason:e.reason===''?'empty':'withheld'}));});
+    let observed=0;
+    ws.onmessage = e => {
+      const message=JSON.parse(e.data);window.delivered.push(message);
+      if(observed++<200)console.info('PB13-CI01-WS '+JSON.stringify({event:'frame',type:['reply','error','character','snapshot','event'].includes(message.type)?message.type:'other',cmd_id:typeof message.cmd_id==='string'&&/^[a-fA-F0-9-]{36}$/.test(message.cmd_id)?message.cmd_id:null,readyState:ws.readyState}));
+    };
     await new Promise((r, reject) => { ws.onopen = r; ws.onerror = reject; });
   }, sid);
   await until(() => page.evaluate(() => delivered.some(m => m.type === 'snapshot')), 'probe snapshot');
 }
 export async function command(name, payload = {}, page = control) {
   const id = randomUUID();
+  diagnostic('fixture_command',{id,name,controlClosed:page.isClosed()});
   await page.evaluate(({id,name,payload}) => {window.delivered=[];probe.send(JSON.stringify({id,name,payload}));}, {id,name,payload});
   const result = await until(() => page.evaluate(({id,name,payload}) => delivered.find(m => m.cmd_id === id ||
     (['character.update','character.list'].includes(name) && m.type === 'character' && m.character.id === payload.id) ||
     (name === 'character.delete' && m.type === 'character_deleted' && m.id === payload.id)), {id,name,payload}), name);
+  diagnostic('fixture_command_result',{id,type:result.type});
   assert.notEqual(result.type, 'error', JSON.stringify(result)); return result;
 }
 export async function pageFor(context, options = {}) {
   const started = Date.now();
   const p = await context.newPage();
+  p.on('console',m=>{if(m.text().startsWith('PB13-CI01-WS '))diagnostic('probe_socket',{record:m.text().slice(0,200)});});
   const startupConsole=[];p.on('console',m=>{if(m.type()==='error'||m.type()==='warning')startupConsole.push(m.text());});
   if(options.trackSockets)await p.addInitScript(()=>{const Native=window.WebSocket;window.sceneSockets=[];window.WebSocket=class extends Native {constructor(...args){super(...args);if(String(args[0]).includes('/ws/scene/'))window.sceneSockets.push(this);}};});
   p.received=capture(p); p.setDefaultTimeout(8000); p.on('pageerror', e => errors.push(e.message));
@@ -172,6 +192,11 @@ before(async () => {
         const parsed = new URL(typeof url === 'string' ? url : url.url());
         if (![api,base].includes(parsed.origin) || !/^\/(api|uploads)\//.test(parsed.pathname) || ['/api/bootstrap','/api/health'].includes(parsed.pathname)) return original(url,options);
         const boot = await bootstrap(`${api}/api/bootstrap`);
+        if(boot.status()===409) {
+          const body=await boot.text();
+          const shared=control&&!control.isClosed()?await control.evaluate(()=>({readyState:window.probe?.readyState,close:window.ci01Close??null})):null;
+          diagnostic('bootstrap_409',{shared,status:409,detail:safeDetail(body),bodyBytes:Buffer.byteLength(body),controlClosed:control?.isClosed(),pages:browser?.contexts().reduce((n,c)=>n+c.pages().length,0)});
+        }
         assert.equal(boot.status(),200,'fixture bootstrap');
         const ctx = await boot.json();
         const headers = {'Origin':base,'X-Laterna-Request':'1','X-Laterna-Campaign-Id':ctx.campaign_id,'X-Laterna-Campaign-Generation':String(ctx.generation),...(ctx.csrf ? {'X-Laterna-CSRF':ctx.csrf} : {}),...options.headers};
@@ -209,6 +234,7 @@ after(async () => {
 });
 
 afterEach(async t=>{
+  diagnostic('after_test',{name:t.name,controlClosed:control?.isClosed(),contexts:browser?.contexts().length});
   const out=process.env.BROWSER_RESULTS_DIR||resolve(tmpdir(),'laterna-browser-results',suite);
   await mkdir(out,{recursive:true});
   let i=0;for(const ctx of browser?.contexts()??[]) for(const p of ctx.pages()) if(p!==control) await p.screenshot({path:resolve(out,t.name.replace(/[^a-zA-Z0-9_-]/g,'_')+'-'+(++i)+'.png'),timeout:2000}).catch(()=>{});

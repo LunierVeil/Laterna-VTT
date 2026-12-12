@@ -242,6 +242,8 @@ class Hub:
                 await self.send(ws, make(actor))
 
     async def close(self, ws: WebSocket, *, code: int) -> None:
+        from .ci01_diagnostic import trace
+        trace("ws_server_close", socket=id(ws), code=code)
         """Close inline within the caller's lifecycle deadline; never detach work."""
         await self.finish(ws)
         await self._raw_close(ws, code=code)

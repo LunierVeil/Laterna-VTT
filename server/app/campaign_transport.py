@@ -194,6 +194,8 @@ class CampaignTransport:
             await send(message)
 
         try:
+            from .ci01_diagnostic import trace
+            trace("http_request", operation="bootstrap" if path == "/api/bootstrap" else "other", method=scope["method"])
             async with operation(selecting=path.endswith("/select")):
                 context = await authorize(request)
                 await self.app(scope, receive, checked_send)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException
 
 from .hub import hub
+from .ci01_diagnostic import trace, owner
 
 
 @dataclass
@@ -60,18 +61,24 @@ async def operation(*, selecting: bool = False, delivering: bool = False):
         raise HTTPException(503, "campaign context HOLD")
     lock = hub.lock("campaign")
     start = asyncio.get_running_loop().time()
+    trace("admission_request", selecting=selecting, delivering=delivering)
     try:
         async with asyncio.timeout(SELECT_WAIT_SECONDS if selecting else ADMISSION_SECONDS):
             while True:
                 await lock.acquire()
+                owner(id(asyncio.current_task()))
+                trace("admission_acquired")
                 pending = [] if selecting or delivering else hub.pending_starts()
                 if not pending:
                     break
                 # Yield the existing lock to a writer before a later mutation
                 # supersedes an accepted seq event. No network wait under lock.
+                trace("admission_yield_pending")
+                owner(None)
                 lock.release()
                 await asyncio.gather(*(event.wait() for event in pending))
     except TimeoutError:
+        trace("admission_timeout", elapsed=asyncio.get_running_loop().time()-start)
         raise HTTPException(409, "busy") from None
     value = Admission(asyncio.current_task(), waited=asyncio.get_running_loop().time() - start)
     token = _admission.set(value)
@@ -101,6 +108,8 @@ async def operation(*, selecting: bool = False, delivering: bool = False):
         if value.committing or value.uncertain:
             _hold = True
         _admission.reset(token)
+        trace("admission_release", committed=value.committed, uncertain=value.uncertain)
+        owner(None)
         lock.release()
 
 
@@ -110,7 +119,9 @@ async def commit(db, *, media_leases=()):
     if value is not None:
         # WS producers release admission after enqueue, so physical delivery
         # must be quiescent before any authorization/projection change commits.
+        trace("commit_barrier_enter")
         await hub.delivery_barrier()
+        trace("commit_barrier_exit")
     try:
         await db.flush()
     except asyncio.CancelledError:
@@ -120,7 +131,9 @@ async def commit(db, *, media_leases=()):
     if value is not None:
         value.committing = True
     try:
+        trace("db_commit_enter")
         await db.commit()
+        trace("db_commit_exit")
         if media_leases:
             from .media_access import consume_upload_leases
             consume_upload_leases(media_leases)
@@ -161,6 +174,7 @@ async def scene_lock(scene_id: str):
         async with asyncio.timeout(remaining):
             await lock.acquire()
     except TimeoutError:
+        trace("admission_timeout", elapsed=asyncio.get_running_loop().time()-start)
         raise HTTPException(409, "busy") from None
     finally:
         value.waited += asyncio.get_running_loop().time() - started

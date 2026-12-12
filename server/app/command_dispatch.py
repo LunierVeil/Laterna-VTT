@@ -15,6 +15,8 @@ from .access_policy import gameplay_permissions
 from .command_support import _require_gm
 from .campaign_lifecycle import nested, operation, commit, scene_lock, publishing
 from .db import SessionLocal
+from .ci01_diagnostic import trace
+import re
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError
 from .hub import Hub
 from .media_access import attachment_allowed, attachment_leases
@@ -40,6 +42,8 @@ def create_command_dispatcher(
             await hub.send(websocket, protocol.error("битая команда"))
             return
 
+        trace("command_receipt", command=command.name if command.name in set(HANDLERS)|set(CAMPAIGN_HANDLERS)|set(EPHEMERAL) else "other",
+              cmd_id=command.id if isinstance(command.id,str) and re.fullmatch(r"[a-fA-F0-9-]{36}",command.id) else "withheld")
         if command.name == "scene.visuals":
             if not config.EXPERIMENTAL_VISIBILITY or not actor.is_gm:
                 await hub.send(websocket, protocol.error("свет доступен только ГМ в экспериментальном режиме", command.id))
@@ -176,10 +180,14 @@ def create_command_dispatcher(
                 await previews.clear_token(scene_id, payload.get("id") or payload.get("token", {}).get("id"))
             elif name in ("fog.updated", "scene.updated") or (config.EXPERIMENTAL_VISIBILITY and name.startswith('wall.')):
                 await previews.clear_scene(scene_id)
+            trace("publication_enter", operation="publish_scene_event")
             await publish_scene_event(scene_id, name, seq, payload, hidden, command.id)
+            trace("publication_exit", operation="publish_scene_event")
             if name == "scene.updated" and ("name" in command.payload or "background_url" in command.payload):
                 async with SessionLocal() as db:
+                    trace("publication_enter", operation="publish_campaign")
                     await publish_campaign(db, await get_campaign(db))
+                    trace("publication_exit", operation="publish_campaign")
 
     async def handle_campaign(websocket: WebSocket, actor: Actor, command: protocol.Command) -> None:
         """Чат и список сцен: общие на кампанию, мимо seq сцены."""
@@ -225,11 +233,17 @@ def create_command_dispatcher(
                     after_audience = payload.pop("__after", {})
                     await hub.send(websocket, protocol.reply(name, payload, command.id))
                     if char_id:
+                        trace("publication_enter", operation="publish_access_change")
                         await publish_access_change(char_id, before_audience, after_audience, **({"security_downgrade": True} if name == "character.ownership_transferred" else {}))
+                        trace("publication_exit", operation="publish_access_change")
                     if name == "character.ownership_transferred":
+                        trace("publication_enter", operation="publish_character")
                         await publish_character("character.saved", {"character": {"id": char_id}})
+                        trace("publication_exit", operation="publish_character")
                     if name == "permissions.updated" or name.startswith("grant."):
+                        trace("publication_enter", operation="publish_permissions")
                         await publish_permissions()
+                        trace("publication_exit", operation="publish_permissions")
                     return
                 if name.startswith("character."):
                     if name == "character.created":
@@ -250,16 +264,22 @@ def create_command_dispatcher(
                         or "portrait" in set_fields
                         or "token_image" in set_fields
                     )
+                    trace("publication_enter", operation="publish_character")
                     await publish_character(name, payload, refresh_tokens)
+                    trace("publication_exit", operation="publish_character")
                     if command.name == "character.create" and command.payload.get("system") == "mob":
+                        trace("publication_enter", operation="publish_permissions")
                         await publish_permissions()
+                        trace("publication_exit", operation="publish_permissions")
                     return
                 if name == "scene.deleted":
                     visual_lighting.forget(command.payload.get("id"))
                 if name in ("scene.activated", "scene.deleted"):
                     await previews.clear_scene()
                 await hub.send(websocket, protocol.reply(name, payload, command.id))
+                trace("publication_enter", operation="publish_campaign")
                 await publish_campaign(db, campaign)
+                trace("publication_exit", operation="publish_campaign")
 
     async def handle_raw(websocket, scene_id, actor, raw):
         async with operation():
