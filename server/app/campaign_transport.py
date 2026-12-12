@@ -136,6 +136,12 @@ class CampaignTransport:
                                 valid = await allowed_upload(db, path.removeprefix("/uploads/"), context.actor.session)
                             except Exception:
                                 valid = False
+                        elif valid and getattr(request.state, "media_source", None) is not None:
+                            from .media_access import response_media_current
+                            try:
+                                valid = await response_media_current(db, fresh, request.state.media_source)
+                            except Exception:
+                                valid = False
                         elif valid and path == "/api/campaign":
                             from .access_policy import permissions_stamp
                             try:
@@ -171,7 +177,7 @@ class CampaignTransport:
                     started = True
                     scene = path.startswith("/api/scenes/")
                     character_item = path.startswith("/api/characters/") and len(path) > len("/api/characters/")
-                    hidden = scene or character_item or path.startswith("/uploads/")
+                    hidden = scene or character_item or path.startswith("/uploads/") or path.startswith("/api/media/")
                     character_list = path == "/api/characters"
                     detail = "scene not found" if scene else "персонаж не найден" if character_item else "Not Found" if hidden else "нужно войти"
                     await JSONResponse({"detail": detail}, status_code=404 if hidden else 409 if character_list else 401,

@@ -12,7 +12,8 @@ PB10_PATHS = {"/api/bootstrap", "/api/instance/session", "/api/instance/login",
               "/api/campaigns/{campaign_id}/select"}
 PB20_PATHS = {"/api/bestiary"}
 PB12_PATHS = {"/api/characters/{character_id}"}
-ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS | PB12_PATHS
+PB13_PATHS = {"/api/media/{name}/{variant}"}
+ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS | PB12_PATHS | PB13_PATHS
 
 
 def fingerprint(value):
@@ -52,3 +53,15 @@ def test_command_registry_unchanged():
     assert commands["CAMPAIGN_HANDLERS"].pop("permission.set") == "set_permission"
     assert commands["CAMPAIGN_HANDLERS"].pop("character.transfer_ownership") == "character_transfer_ownership"
     assert fingerprint(commands) == "b17c77e872c9b0752f1260032c1be30a2cfbbf034cd639af992927b88eb7ed6c"
+
+
+def test_pb13_additive_derivative_contract():
+    path = "/api/media/{name}/{variant}"
+    schema = main.app.openapi()["paths"][path]
+    assert set(schema) == {"get"}
+    assert [(p["name"], p["in"], p["required"], p["schema"]["type"])
+            for p in schema["get"]["parameters"]] == [
+                ("name", "path", True, "string"), ("variant", "path", True, "string")]
+    routes = [(sorted(route.methods), route.name) for route in main.app.routes
+              if getattr(route, "path", None) == path]
+    assert routes == [(["GET"], "media_derivative")]
