@@ -1,6 +1,6 @@
 import { contextualUrl } from "../../../shared/api/campaign-context";
 import { useRef, useState } from "react";
-import { safeUpload } from "../../../shared/api/upload";
+import { safeUpload, protectedThumbnail } from "../../../shared/api/upload";
 import { at } from "../model/tokenStats";
 import { SrdBestiary } from "./SrdBestiary";
 import type { Character } from "../../../shared/api/protocol";
@@ -81,7 +81,7 @@ export function MobSheets({ list, accounts = [], placeHidden, renderRow, onCreat
               deletionImpact: " и потеряют свои хиты",
               avatar: (
                 <span className="mob-avatar">
-                  {portrait ? <img src={contextualUrl(portrait)} alt="" /> : c.name.trim().charAt(0).toUpperCase() || "?"}
+                  {portrait ? <img src={contextualUrl(protectedThumbnail(portrait)!)} alt="" /> : c.name.trim().charAt(0).toUpperCase() || "?"}
                 </span>
               ),
               extra: (

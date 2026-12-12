@@ -30,6 +30,17 @@ test('B06: portrait edits and mob deletion update both live scenes after automat
   const own=(await command('token.add',{x:385,y:245,character_id:c.id,image_url:url})).payload.token;
   await command('character.update',{id:c.id,set:{portrait:url}});
   for(const p of [master,observer]) await until(async()=> (await stageToken(p,plain.id))?.image===url && (await stageToken(p,plain.id))?.imageVisible,'portrait texture rendered');
+  // PB13: catalog requests a protected derivative; scene textures retain originals.
+  const derivative = `/api/media/${url.split('/').pop()}/thumbnail`;
+  await master.getByRole('tab',{name:'Персонажи',exact:true}).click();
+  await master.getByRole('tab',{name:'Мобы и NPC',exact:true}).click();
+  const avatar = master.locator(`.mob-avatar img[src^="${derivative}"]`);
+  await until(()=>avatar.evaluateAll(images=>images.some(img=>img.complete&&img.naturalWidth>0)),'protected catalog thumbnail loaded');
+  assert.equal((await gm.request.get(`${api}${derivative}`)).status(),200);
+  // A visible token source also authorizes derivative reads.
+  assert.equal((await player.request.get(`${api}${derivative}`)).status(),200);
+  assert.equal((await(await gm.request.get(`${api}/api/characters/${c.id}`)).json()).data.portrait,url);
+
   assert.ok(frames.some(m=>m.type==='tokens_refresh'));
   assert.equal(frames.some(m=>m.type==='character'&&m.character.id===c.id),false,'mob sheet stays private');
   assert.ok(frames.some(m=>m.type==='snapshot'&&m.scene.tokens.some(t=>t.id===plain.id&&t.portrait_url===url)));

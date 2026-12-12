@@ -37,3 +37,9 @@ export async function uploadImage(
 export function safeUpload(value: unknown): string | null {
   return typeof value === "string" && /^\/uploads\/[0-9a-f]{32}\.(png|jpg|webp)$/.test(value) ? value : null;
 }
+
+/** Shared source-only derivative: no character identity or framing transforms. */
+export function protectedThumbnail(value: unknown): string | null {
+  const source = safeUpload(value);
+  return source ? `/api/media/${source.slice('/uploads/'.length)}/thumbnail` : null;
+}

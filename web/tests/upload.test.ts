@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { safeUpload, uploadImage } from "../src/shared/api/upload.ts";
+import { safeUpload, uploadImage, protectedThumbnail } from "../src/shared/api/upload.ts";
 import {bootstrap, clearCampaignContext} from "../src/shared/api/campaign-context.ts";
 
 beforeEach(async t => {
@@ -80,4 +80,13 @@ test("uploadImage propagates network errors after releasing the bitmap",async t=
   bitmap(t,async()=>({width:10,height:10,close:()=>closed++}));
   t.mock.method(globalThis,"fetch",async()=>{throw error;});
   await assert.rejects(uploadImage(file(),limits),e=>e===error);assert.equal(closed,1);
+});
+
+
+test("protected thumbnail preserves canonical source and rejects transforms or external paths",()=>{
+  const source="/uploads/"+"a".repeat(32)+".png";
+  assert.equal(protectedThumbnail(source),"/api/media/"+"a".repeat(32)+".png/thumbnail");
+  assert.equal(safeUpload(source),source);
+  for(const value of [null,"https://example.com/image.png",source+"?crop=1",source+"/../other"])
+    assert.equal(protectedThumbnail(value),null);
 });

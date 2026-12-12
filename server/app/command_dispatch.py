@@ -17,7 +17,7 @@ from .campaign_lifecycle import nested, operation, commit, scene_lock, publishin
 from .db import SessionLocal
 from .handlers import CAMPAIGN_HANDLERS, EPHEMERAL, HANDLERS, HIDDEN, CommandError
 from .hub import Hub
-from .media_access import attachment_allowed
+from .media_access import attachment_allowed, attachment_leases
 from .models import Scene
 from .recipient_projection import command_target_visible, projection_session
 from .roles import Actor
@@ -150,7 +150,7 @@ def create_command_dispatcher(
                     if not await current(db, actor):
                         raise CommandError("сессия больше не действует")
                     publishing()
-                    await commit(db)
+                    await commit(db, media_leases=attachment_leases(actor, name, payload))
                 except CommandError as exc:
                     await db.rollback()
                     if command.name == "token.move":
@@ -203,7 +203,7 @@ def create_command_dispatcher(
                         char_id = payload["__character_id"] if name == "grant.revoked" else payload["id"]
                         await before_access_removal(char_id)
                     publishing()
-                    await commit(db)
+                    await commit(db, media_leases=attachment_leases(actor, name, payload))
                 except CommandError as exc:
                     await db.rollback()
                     await hub.send(websocket, protocol.error(str(exc), command.id))

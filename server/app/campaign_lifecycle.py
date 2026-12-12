@@ -104,7 +104,7 @@ async def operation(*, selecting: bool = False, delivering: bool = False):
         lock.release()
 
 
-async def commit(db):
+async def commit(db, *, media_leases=()):
     """Never turn cancellation during SQLite commit into a false rollback claim."""
     value = held()
     if value is not None:
@@ -121,6 +121,9 @@ async def commit(db):
         value.committing = True
     try:
         await db.commit()
+        if media_leases:
+            from .media_access import consume_upload_leases
+            consume_upload_leases(media_leases)
         if value is not None:
             value.committed = True
     except BaseException:
