@@ -17,7 +17,7 @@ def test_management_projection_is_gm_only_and_tracks_once_grants(client):
         assert not any(g['id']==grant for g in client.get('/api/campaign',headers=gm).json()['permissions']['companion_grants'])
 
 
-def test_connected_gm_management_expires_once_with_existing_notifier(client,monkeypatch):
+def test_connected_gm_management_expires_once_with_existing_notifier(client,monkeypatch,finite_gameplay_grants):
     from datetime import datetime,timedelta,timezone
     from app import access_policy as policy,main
     from .test_pb12b2_correction01 import drain
@@ -26,7 +26,7 @@ def test_connected_gm_management_expires_once_with_existing_notifier(client,monk
     monkeypatch.setattr(policy,'_now_utc',lambda:clock[0])
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as ws:
         ws.receive_json();ws.receive_json()
-        gid=ask(ws,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['payload']['grant']['id']
+        gid=finite_gameplay_grants(ask(ws,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['payload']['grant']['id'])
         drain(client)
         clock[0]=now+timedelta(seconds=300)
         client.portal.call(main.notify_expired_temp_grants)

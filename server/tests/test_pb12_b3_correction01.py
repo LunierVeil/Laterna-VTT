@@ -153,7 +153,7 @@ def test_gm_management_digest_fences_changed_grant_identity_with_same_effective_
         drain(client)
 
 
-def test_gm_management_http_freshness_includes_expiring_grant_identity(client,monkeypatch):
+def test_gm_management_http_freshness_includes_expiring_grant_identity(client,monkeypatch,finite_gameplay_grants):
     from datetime import datetime,timedelta,timezone
     gm,gid,sid,player,uid=setup(client)
     now=datetime.now(timezone.utc)
@@ -161,7 +161,7 @@ def test_gm_management_http_freshness_includes_expiring_grant_identity(client,mo
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
         assert ask(g,'permission.set',{'permission_key':'companion.create','enabled':True})['type']=='reply'
-        grant=ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['payload']['grant']['id']
+        grant=finite_gameplay_grants(ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['payload']['grant']['id'])
         drain(client)
     original=main.permissions_view
     formed=[]

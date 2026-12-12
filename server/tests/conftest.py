@@ -66,3 +66,53 @@ def create_alpha_schema(bind):
     else:
         for statement in ddl:
             bind.exec_driver_sql(statement)
+
+
+from contextlib import contextmanager
+import pytest
+
+
+@contextmanager
+def finite_gameplay_grant_scope(client):
+    """Explicit ownership of finite gameplay grants; never a database-wide reset."""
+    from sqlalchemy import select
+    from app import db as persistence
+    from app.models import AccessGrant
+    from app.campaign_lifecycle import operation,commit
+    from .test_pb12b2_correction01 import drain
+    async def existing():
+        async with persistence.SessionLocal() as db:
+            return set(await db.scalars(select(AccessGrant.id)))
+    baseline=client.portal.call(existing)
+    owned=set()
+    def track(grant_id):
+        assert grant_id not in baseline, 'cannot claim a prior fixture grant'
+        owned.add(grant_id)
+        return grant_id
+    try:
+        yield track
+    finally:
+        # The producer clock is still installed here. Propagate drain/cleanup
+        # failures; no broad delete: these IDs were explicitly registered above.
+        drain(client)
+        async def cleanup():
+            async with operation():
+                async with persistence.SessionLocal() as db:
+                    rows=[await db.get(AccessGrant,id) for id in owned]
+                    for row in rows:
+                        if row is not None:
+                            assert row.grant_kind in {'companion_once','class_entitlement'}
+                            assert row.expires_at is not None
+                    for row in rows:
+                        if row is not None:
+                            await db.delete(row)
+                    await commit(db)
+        client.portal.call(cleanup)
+
+
+@pytest.fixture
+def finite_gameplay_grants(client,monkeypatch):
+    # Dependency order keeps the producer's policy clock installed until after
+    # cleanup, and keeps its production runtime alive for admission/receipts.
+    with finite_gameplay_grant_scope(client) as track:
+        yield track

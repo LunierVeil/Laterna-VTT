@@ -40,13 +40,15 @@ def restore_toggles_under_admission(client):
 
 
 @pytest.mark.parametrize('kind',['companion_once','class_entitlement'])
-def test_connected_gameplay_expiry_updates_all_tabs_once(client,monkeypatch,kind):
+def test_connected_gameplay_expiry_updates_all_tabs_once(client,monkeypatch,kind,finite_gameplay_grants):
     gm,gid,sid,player,uid=setup(client)
     now=datetime.now(timezone.utc);clock=[now]
     monkeypatch.setattr(policy,'_now_utc',lambda:clock[0])
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
-        assert ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed','expires_in_seconds':30})['type']=='reply'
+        finite_reply=ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed','expires_in_seconds':30})
+        assert finite_reply['type']=='reply'
+        finite_gameplay_grants(finite_reply['payload']['grant']['id'])
         drain(client)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as a,client.websocket_connect(f'/ws/scene/{sid}',headers=player) as b:
         for ws in (a,b):
@@ -113,13 +115,14 @@ def test_active_combat_transfer_preserves_state_and_updates_owner(client,scope):
 
 @pytest.mark.parametrize('kind',['companion_once','class_entitlement'])
 @pytest.mark.parametrize('basis',['none','grant','campaign','allow','deny'])
-def test_connected_expiry_preserves_alternative_bases_without_extra_frames(client,monkeypatch,kind,basis):
+def test_connected_expiry_preserves_alternative_bases_without_extra_frames(client,monkeypatch,kind,basis,finite_gameplay_grants):
     gm,gid,sid,player,uid=setup(client)
     now=datetime.now(timezone.utc);clock=[now]
     monkeypatch.setattr(policy,'_now_utc',lambda:clock[0])
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
-        ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed','expires_in_seconds':30})
+        finite_reply=ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed','expires_in_seconds':30})
+        finite_gameplay_grants(finite_reply['payload']['grant']['id'])
         if basis=='grant':ask(g,'grant.create',{'user_id':uid,'grant_kind':'class_entitlement','source_ref':'permanent'})
         if basis=='campaign':ask(g,'permission.set',{'permission_key':'companion.create','enabled':True})
         if basis in ('allow','deny'):ask(g,'permission.set',{'permission_key':'companion.create','user_id':uid,'effect':basis})
@@ -139,7 +142,7 @@ def test_connected_expiry_preserves_alternative_bases_without_extra_frames(clien
         drain(client)
 
 
-def test_companion_evaluation_crossing_expiry_is_coherent_and_refuses_safely(client,monkeypatch):
+def test_companion_evaluation_crossing_expiry_is_coherent_and_refuses_safely(client,monkeypatch,finite_gameplay_grants):
     from app.campaign_context import resolve
     from app.command_support import CommandError
     from app.models import Campaign
@@ -148,7 +151,8 @@ def test_companion_evaluation_crossing_expiry_is_coherent_and_refuses_safely(cli
     now=datetime.now(timezone.utc)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
-        ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})
+        finite_reply=ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})
+        finite_gameplay_grants(finite_reply['payload']['grant']['id'])
         drain(client)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
         p.receive_json();p.receive_json();barrier(p)
