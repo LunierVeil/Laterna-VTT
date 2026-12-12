@@ -10,7 +10,7 @@ from app.campaign_context import resolve
 from app.gameplay_visibility import Witnessed
 from app.handlers import CAMPAIGN_HANDLERS
 from app.hub import hub
-from app.models import Character
+from app.models import AccessGrant, Character
 from .test_gameplay_permissions_b2 import client, setup, ask, restore_campaign_toggles
 from .test_access_policy_b1 import _create_player, _ws_send
 from .test_pb12b2_correction01 import drain
@@ -111,6 +111,11 @@ def test_player_ws_campaign_and_permissions_hide_management_and_grant_ids(client
 
 @pytest.mark.parametrize('change',['create','revoke'])
 def test_gm_management_digest_fences_changed_grant_identity_with_same_effective_permissions(client,monkeypatch,change):
+    # The worker DB survives previous tests, including their expiring grants.
+    # This test varies grant identity, not elapsed time: pin policy time BEFORE
+    # setup/handshake so unrelated expiry cannot preempt the intended boundary.
+    moment=policy._now_utc()
+    monkeypatch.setattr(policy,'_now_utc',lambda:moment)
     gm,gid,sid,player,uid=setup(client)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
@@ -171,3 +176,86 @@ def test_gm_management_http_freshness_includes_expiring_grant_identity(client,mo
     assert any(g['id']==grant for g in formed[0]['permissions']['companion_grants'])
     assert response.status_code==401
     assert 'permissions' not in response.json() and grant not in response.text
+
+
+@pytest.fixture
+def inherited_expiring_grant(client,monkeypatch):
+    """Synthetic worker residue, removed under admission after the probe."""
+    clock=[policy._now_utc()]
+    start=clock[0]
+    monkeypatch.setattr(policy,'_now_utc',lambda:clock[0])
+    gm,gid,sid,player,uid=setup(client)
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
+        g.receive_json();g.receive_json()
+        inherited=ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['payload']['grant']['id']
+        drain(client)
+    try:
+        yield clock,gm,inherited
+    finally:
+        # Do not let the causal probe itself leave another ticking grant in
+        # the worker database. Only its known synthetic row is removed.
+        drain(client)
+        async def cleanup():
+            from app.campaign_lifecycle import operation,commit
+            async with operation():
+                async with persistence.SessionLocal() as db:
+                    row=await db.get(AccessGrant,inherited)
+                    assert row is not None and row.consumed_at is None
+                    await db.delete(row)
+                    await commit(db)
+        client.portal.call(cleanup)
+
+
+@pytest.mark.parametrize('change',['create','revoke'])
+def test_inherited_grant_expiry_cannot_preempt_target_digest_boundary(client,monkeypatch,change,inherited_expiring_grant):
+    """Real guards must reach the target boundary despite inherited expiry."""
+    from datetime import timedelta
+    import sys
+    clock,gm,inherited=inherited_expiring_grant
+    start=clock[0]
+    original_setup,original_send,original_guard=setup,main.send_initial,main.recipient_current
+    armed=False
+    evidence={}
+
+    def setup_then_arm(c):
+        nonlocal armed
+        result=original_setup(c)
+        armed=True
+        return result
+
+    async def elapsed_before_campaign(ws,scene_id,actor,message,**kwargs):
+        nonlocal armed
+        if armed and message['type']=='campaign':
+            armed=False
+            delivery=kwargs['transport']
+            assert delivery.last_receipt.done() and delivery.last_receipt.result() is True
+            assert not delivery.queue
+            evidence['snapshot_delivered']=True
+            evidence['captured_grant']=any(g['id']==inherited for g in message['permissions']['companion_grants'])
+            # External wall time progresses; a fixed logical policy clock in
+            # the target fixture must isolate this unrelated worker residue.
+            clock[0]=start+timedelta(seconds=31)
+            async with main.projection_session() as db:
+                ctx=await resolve(db,actor.session)
+                fresh=await policy.permissions_view(db,ctx)
+                evidence['fresh_grant']=any(g['id']==inherited for g in fresh['permissions']['companion_grants'])
+                evidence['same_players']=message['permissions']['players']==fresh['permissions']['players']
+                evidence['stamp_matches']=getattr(message,'access_stamp')==policy.permission_view_stamp(ctx,fresh)
+            evidence['membership_current']=await original_guard(scene_id,actor,{'type':'presence'})
+            evidence['campaign_current']=await original_guard(scene_id,actor,message,require_scene=True)
+            # Both reads and the refusal decision occur without any mutation,
+            # notifier tick, pending accepted prefix or membership change.
+        return await original_send(ws,scene_id,actor,message,**kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__],'setup',setup_then_arm)
+    monkeypatch.setattr(main,'send_initial',elapsed_before_campaign)
+    test_gm_management_digest_fences_changed_grant_identity_with_same_effective_permissions(client,monkeypatch,change)
+    assert clock[0]==start+timedelta(seconds=31)
+    assert evidence==dict(snapshot_delivered=True,captured_grant=True,fresh_grant=True,
+                         same_players=True,stamp_matches=True,membership_current=True,campaign_current=True)
+    # The policy clock still supports real expiry; no notifier or guard was
+    # disabled. Once the target workflow is finished, advance it explicitly.
+    monkeypatch.setattr(policy,'_now_utc',lambda:clock[0])
+    current=client.get('/api/campaign',headers=gm)
+    assert current.status_code==200
+    assert all(g['id']!=inherited for g in current.json()['permissions']['companion_grants'])
