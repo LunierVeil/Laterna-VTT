@@ -394,3 +394,38 @@ class RecipientUploads(StaticFiles):
         response.headers['Cache-Control'] = 'private, no-store'
         response.headers['Vary'] = 'Cookie'
         return response
+
+
+def attachment_leases(actor, event_name: str, payload: dict) -> tuple:
+    """Capture only the caller's pending leases referenced by canonical output."""
+    if event_name in {'character.created', 'character.saved'}:
+        value = payload['character']['data']
+    elif event_name in {'token.added', 'token.updated'}:
+        value = payload['token'].get('image_url')
+    elif event_name == 'scene.updated':
+        value = payload.get('background_url')
+    else:
+        return ()
+    return tuple((name, _pending[name]) for name in sorted(_upload_references(value))
+                 if pending_allowed(name, actor, actor.campaign_id, actor.generation))
+
+
+def consume_upload_leases(leases) -> None:
+    # Synchronous retirement immediately after successful DB commit, before any
+    # publication/await. Failed/uncertain commits retain the existing HOLD fence.
+    for name, lease in leases:
+        if _pending.get(name) == lease:
+            _pending.pop(name)
+
+
+async def response_media_current(db, ctx, witness) -> bool:
+    """The same source policy for cached/uncached derivatives and scene previews."""
+    from . import previews
+    name, scene_id, source_url = witness
+    if scene_id is not None:
+        scene = await db.get(Scene, scene_id)
+        if not ctx.actor.is_gm or scene is None or scene.campaign_id != ctx.campaign_id or scene.background_url != source_url:
+            return False
+    source = previews.UPLOAD_DIR / name
+    return (not source.is_symlink() and source.is_file()
+            and await can_read_media(db, ctx, name))

@@ -864,6 +864,30 @@ async def upload(request: Request, db: AsyncSession = Depends(get_session)) -> d
     return {"url": f"/uploads/{name}"}
 
 
+@app.get("/api/media/{name}/{variant}")
+async def media_derivative(name: str, variant: str, request: Request, db: AsyncSession = Depends(get_session)):
+    from starlette.concurrency import run_in_threadpool
+    from sqlalchemy.exc import SQLAlchemyError
+    from .media_access import allowed_upload, ACL_SECONDS
+    from .upload_files import UPLOAD_NAME
+    from .previews import VARIANTS
+    actor = await require_actor(request, db)
+    if not UPLOAD_NAME.fullmatch(name) or variant not in VARIANTS:
+        raise HTTPException(404, "Not Found")
+    try:
+        async with asyncio.timeout(ACL_SECONDS):
+            allowed = await allowed_upload(db, name, actor.session)
+    except (TimeoutError, ValueError, TypeError, RecursionError, SQLAlchemyError):
+        allowed = False
+    if not allowed:
+        raise HTTPException(404, "Not Found")
+    path = await run_in_threadpool(preview_file, '/uploads/' + name, variant)
+    if path is None:
+        raise HTTPException(404, "Not Found")
+    request.state.media_source = (name, None, '/uploads/' + name)
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/api/scenes/{scene_id}/preview")
 async def scene_preview(scene_id: str, request: Request, db: AsyncSession = Depends(get_session)):
     actor = await require_actor(request, db)
@@ -877,6 +901,7 @@ async def scene_preview(scene_id: str, request: Request, db: AsyncSession = Depe
     path = await run_in_threadpool(preview_file, scene.background_url)
     if path is None:
         raise HTTPException(404, "не удалось создать превью")
+    request.state.media_source = (scene.background_url.rsplit('/', 1)[-1], scene.id, scene.background_url)
     return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
 
 
