@@ -153,13 +153,26 @@ test('PB12B2 F01: drained ownership transfer purges private instances before rec
 test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeout:120000},async()=>{
   const master=await pageFor(gm,{trackSockets:true}),tab=await pageFor(gm),reader=await pageFor(player);
   let hold=null, held=[], acks=[], sent=[], reconnectGate=null;
+  let inheritCommand=null, inheritCaptured=false, releaseInherit;
+  const inheritDelivery=new Promise(resolve=>releaseInherit=resolve);
   await master.routeWebSocket('**/ws/scene/**',async ws=>{
     if(reconnectGate)await reconnectGate;
     const server=ws.connectToServer();
-    ws.onMessage(raw=>{sent.push(JSON.parse(String(raw)));server.send(raw);});
-    server.onMessage(raw=>{
+    ws.onMessage(raw=>{
+      const cmd=JSON.parse(String(raw));sent.push(cmd);
+      if(cmd.name==='permission.set'&&cmd.payload.user_id&&cmd.payload.effect===null)inheritCommand=cmd;
+      server.send(raw);
+    });
+    server.onMessage(async raw=>{
       const msg=JSON.parse(String(raw));
       if(msg.type==='reply'||msg.type==='error')acks.push(msg);
+      // Delay only the previous inherit projection to the commanding GM.
+      // The player receives its real projection independently.
+      if(inheritCommand&&!inheritCaptured&&msg.type==='permissions.updated'&&msg.permissions&&
+         !msg.permissions.overrides.some(o=>o.user_id===inheritCommand.payload.user_id&&o.permission_key==='map.ping')){
+        inheritCaptured=true;
+        await inheritDelivery;
+      }
       if((hold==='permissions'&&msg.type==='permissions.updated')||(hold==='character'&&msg.type==='character'))held.push(()=>ws.send(raw));
       else ws.send(raw);
     });
@@ -193,6 +206,25 @@ test('PB12B3: authoritative GM permissions, grants, ACL and transfer UI',{timeou
     await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: да')),'individual allow');
     await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).selectOption('inherit');
     await until(()=>reader.getByLabel('Мои разрешения').textContent().then(t=>t.includes('Пинг: нет')),'inherit removes override');
+    await until(()=>inheritCaptured&&acks.some(m=>m.type==='reply'&&m.cmd_id===inheritCommand?.id),'inherit ACK with delayed GM projection');
+    assert.equal(await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).inputValue(),'allow','player reconciliation does not change GM saved override');
+    assert.equal(await controls.getByRole('status').count(),1,'GM inherit workflow still pending');
+    assert.equal(await toggle.isEnabled(),false,'player reconciliation alone does not unlock GM controls');
+    const connectionState=()=>master.evaluate(async()=>({
+      connected:(await import('/src/state/store.ts')).useUi.getState().connected,
+      sockets:window.sceneSockets.length,open:window.sceneSockets.filter(s=>s.readyState===1).length
+    }));
+    const beforeReconciliation=await connectionState(), sentBeforeReconciliation=sent.length;
+    assert.equal(beforeReconciliation.connected,true);assert.equal(beforeReconciliation.open,1);
+    // Deliver the previous authoritative projection before arming another hold.
+    // A player's view or a reply alone is not the commanding GM's completion.
+    releaseInherit();
+    await until(async()=>
+      await controls.getByLabel(`${user.name}: Пинг`,{exact:true}).inputValue()==='inherit'&&
+      await controls.getByRole('status').count()===0&&await toggle.isEnabled(),
+      'GM canonical inherit and pending workflow reconciled');
+    assert.deepEqual(await connectionState(),beforeReconciliation,'inherit reconciles without reconnect or timeout recovery');
+    assert.equal(sent.length,sentBeforeReconciliation,'reconciliation does not replay or issue mutations');
     hold='permissions';const issueAck=acks.length;
     await controls.getByRole('button',{name:`Разовый спутник: ${user.name}`,exact:true}).click();
     await until(()=>acks.length>issueAck&&held.length>0,'issued grant ACK before projection');
