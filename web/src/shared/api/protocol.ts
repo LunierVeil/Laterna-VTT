@@ -1,4 +1,11 @@
 export type GameplayPermissions = Record<"map.ping" | "map.draw" | "companion.create", boolean>;
+export interface PermissionManagement {
+  campaign: GameplayPermissions;
+  overrides: {user_id:string;permission_key:string;effect:string}[];
+  players: Record<string,GameplayPermissions>;
+  companion_grants: {id:string;user_id:string;expires_at:string|null}[];
+}
+
 
 export interface TokenInstanceState {
   v: 1;
@@ -145,8 +152,8 @@ export type ServerMessage =
   | { type: "ping"; x: number; y: number; author: string; color: string }
   // scenes приходит только ГМ; игрок узнаёт лишь, какая сцена активна.
   // scenes и invites - только ГМ.
-  | { type: "permissions.updated"; my_permissions: GameplayPermissions }
-  | { type: "campaign"; my_permissions?: GameplayPermissions; active_scene_id: string; active_scene_name?: string; scenes?: SceneInfo[]; folders?: SceneFolder[]; users: UserInfo[]; invites?: InviteInfo[] }
+  | { type: "permissions.updated"; permissions?: PermissionManagement; my_permissions: GameplayPermissions }
+  | { type: "campaign"; permissions?: PermissionManagement; my_permissions?: GameplayPermissions; active_scene_id: string; active_scene_name?: string; scenes?: SceneInfo[]; folders?: SceneFolder[]; users: UserInfo[]; invites?: InviteInfo[] }
   // Сессии нет или она кончилась - на экран входа.
   | { type: "auth_required" }
   // Лист приходит авторизованным получателям в их проекции.

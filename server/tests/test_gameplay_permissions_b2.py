@@ -491,7 +491,7 @@ def test_transfer_foreign_target_and_corrupt_token_chain_no_partial_mutation(cli
 
 
 @pytest.mark.parametrize('kind',['companion_once','class_entitlement'])
-def test_expired_grants_never_authorize_creation(client,monkeypatch,kind):
+def test_expired_grants_never_authorize_creation(client,monkeypatch,kind,finite_gameplay_grants):
     from datetime import datetime,timedelta,timezone
     from app import access_policy as policy
     gm,gid,sid,player,uid=setup(client)
@@ -499,7 +499,9 @@ def test_expired_grants_never_authorize_creation(client,monkeypatch,kind):
     monkeypatch.setattr(policy,'_now_utc',lambda:now)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
-        assert ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed-feature','expires_in_seconds':30})['type']=='reply'
+        finite_reply=ask(g,'grant.create',{'user_id':uid,'grant_kind':kind,'source_ref':'reviewed-feature','expires_in_seconds':30})
+        assert finite_reply['type']=='reply'
+        finite_gameplay_grants(finite_reply['payload']['grant']['id'])
         barrier(g)
     monkeypatch.setattr(policy,'_now_utc',lambda:now+timedelta(seconds=30))
     with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
@@ -508,7 +510,7 @@ def test_expired_grants_never_authorize_creation(client,monkeypatch,kind):
     assert not any(r[1] for r in grants(client,uid))
 
 
-def test_permissions_http_expiry_after_dto_before_headers(client,monkeypatch):
+def test_permissions_http_expiry_after_dto_before_headers(client,monkeypatch,finite_gameplay_grants):
     from datetime import datetime,timedelta,timezone
     from app import access_policy as policy,main
     gm,gid,sid,player,uid=setup(client)
@@ -516,7 +518,9 @@ def test_permissions_http_expiry_after_dto_before_headers(client,monkeypatch):
     monkeypatch.setattr(policy,'_now_utc',lambda:now)
     with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
         g.receive_json();g.receive_json()
-        assert ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})['type']=='reply'
+        finite_reply=ask(g,'grant.create',{'user_id':uid,'grant_kind':'companion_once','expires_in_seconds':30})
+        assert finite_reply['type']=='reply'
+        finite_gameplay_grants(finite_reply['payload']['grant']['id'])
         barrier(g)
     original=main.permissions_view
     formed=[]
