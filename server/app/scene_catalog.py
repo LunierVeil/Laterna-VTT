@@ -112,6 +112,11 @@ async def scene_delete(db: AsyncSession, campaign: Campaign, actor: Actor, paylo
     if scene.id == campaign.active_scene_id:
         # Иначе игрокам некуда деваться. Сначала покажи им другую сцену.
         raise CommandError("эту сцену сейчас видят игроки - сначала покажи другую")
+    # Match the declared FK cascade even on legacy SQLite connections with
+    # foreign_keys disabled; retirement is in the same mutation transaction.
+    from sqlalchemy import delete
+    from .models import LightSourceRecord
+    await db.execute(delete(LightSourceRecord).where(LightSourceRecord.scene_id == scene.id))
     await db.delete(scene)
     await db.flush()
     return "scene.deleted", {"id": scene.id}

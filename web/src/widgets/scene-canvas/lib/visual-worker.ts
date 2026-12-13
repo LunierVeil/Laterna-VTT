@@ -5,6 +5,7 @@ export type VisualSettings = {
         x: number;
         y: number;
         radius: number;
+        bright_radius?:number;
     }[];
 };
 export type VisualRequest = {
@@ -14,6 +15,7 @@ export type VisualRequest = {
     walls: Segment[];
     settings: VisualSettings;
     observer: Point | null;
+    observers?:{x:number;y:number;range:number|null}[];
     gm: boolean;
 };
 export type VisualResult = {
@@ -23,8 +25,10 @@ export type VisualResult = {
         x: number;
         y: number;
         radius: number;
+        bright_radius?:number;
     }[];
     observer: number[] | null;
+    observers?:{polygon:number[];x:number;y:number;range:number|null}[];
     available: boolean;
     milliseconds: number;
 };
@@ -55,6 +59,7 @@ scope.onmessage = ({ data: r }) => {
         }
         result.lights = lights;
         result.observer = r.gm ? null : r.observer ? geometry.polygon(r.observer) : [];
+        if(r.observers)result.observers=r.observers.map(o=>({...o,polygon:geometry.polygon(o)}));
         result.available = true;
     }
     catch { /* Opaque visual layer, never a grant. */ }

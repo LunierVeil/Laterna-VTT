@@ -14,6 +14,13 @@ from math import isfinite
 from .line_of_sight import Point, PreparedGeometry, SightResult, SightState
 
 
+class Brightness(str, Enum):
+    BRIGHT = "bright"
+    DIM = "dim"
+    DARKNESS = "darkness"
+    UNAVAILABLE = "unavailable"
+
+
 class SourceState(str, Enum):
     READY = "ready"
     ON_OBSTACLE = "source_on_obstacle"
@@ -65,22 +72,26 @@ class LightSource:
     """
     position: Point
     radius: float
+    bright_radius: float
     state: SourceState
     _geometry: PreparedGeometry = field(repr=False)
     _exact_position: tuple[Fraction, Fraction] = field(repr=False)
     _radius_squared: Fraction = field(repr=False)
 
-    def __init__(self, geometry: PreparedGeometry, position: Point, radius: float):
+    def __init__(self, geometry: PreparedGeometry, position: Point, radius: float, *, bright_radius: float | None = None):
         if not isinstance(geometry, PreparedGeometry):
             raise TypeError("expected exact PreparedGeometry")
         position = _position(position, geometry)
         radius = _finite_number(radius, "radius")
         if radius <= 0:
             raise ValueError("radius must be positive")
+        bright_radius = radius if bright_radius is None else _finite_number(bright_radius, "bright_radius")
+        if not 0 <= bright_radius <= radius:
+            raise ValueError("bright_radius must be between zero and outer radius")
         check = geometry.point_sight(position, position)
         state = (SourceState.ON_OBSTACLE if check.state is SightState.OBSERVER_ON_OBSTACLE
                  else SourceState.READY)
-        for name, value in (("position", position), ("radius", radius), ("state", state),
+        for name, value in (("position", position), ("radius", radius), ("bright_radius", bright_radius), ("state", state),
                             ("_geometry", geometry),
                             ("_exact_position", tuple(Fraction(v) for v in position)),
                             ("_radius_squared", Fraction(radius) ** 2)):
@@ -159,6 +170,24 @@ class LightingField:
             if result.state is not LightState.UNLIT:
                 return result
         return LightResult(LightState.UNLIT, ignored)
+
+    def point_brightness(self, target: Point) -> Brightness:
+        target = _position(target, self._geometry)
+        if self.unavailable_source_indices:
+            return Brightness.UNAVAILABLE
+        if self.ambient is Ambient.FULL:
+            return Brightness.BRIGHT
+        result = Brightness.DARKNESS
+        for source in self.sources:
+            state = source._point_light(target).state
+            if state is LightState.UNAVAILABLE:
+                return Brightness.UNAVAILABLE
+            if state is LightState.LIT:
+                distance = sum((Fraction(v)-o)**2 for v,o in zip(target,source._exact_position))
+                if distance <= Fraction(source.bright_radius)**2:
+                    return Brightness.BRIGHT
+                result = Brightness.DIM
+        return result
 
     def point_sight(self, observer: Point, target: Point) -> SightResult:
         """G only: intentionally independent of light, game rules and permissions."""

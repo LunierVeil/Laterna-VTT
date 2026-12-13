@@ -8,7 +8,7 @@ import {promisify} from 'node:util';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
-import {browser,base,api,gm,player,control,dir,sceneId,setSceneId,command,probe,pageFor,until,stageToken} from './fixture.mjs';
+import {browser,base,api,gm,player,control,dir,sceneId,setSceneId,command,probe,restartServer,pageFor,until,stageToken} from './fixture.mjs';
 assert.equal(process.env.LANTERNA_EXPERIMENTAL_VISIBILITY,'1');
 
 async function pixel(page,x,y){return page.evaluate(({x,y})=>{
@@ -197,6 +197,28 @@ test('PB03: real light, personal FoW, doors, movement, manual fog and lifecycle'
  assert.deepEqual(await left.evaluate(()=>{window.heldVisual.splice(0).forEach(f=>f());const v=window.oldVisual;return {destroyed:v.texture.destroyed,width:v.canvas.width,pending:v.pending};}),{destroyed:true,width:0,pending:null});
  assert.equal(await left.evaluate(()=>Boolean(window.observedStage.visualLayer?.sprite.visible)),false,'empty scene has no old light mask');
  await command('scene.activate',{id:sceneId});await until(()=>left.evaluate(()=>window.observedStage?.visualLayer?.updates>0),'original scene lighting restored');
+ // PB14: actual persisted bright/dim/darkness, moving anchor and restart.
+ const canonical=async payload=>command('scene.lighting',payload);
+ await canonical({op:'scene',settings:{ambient:'full'}});
+ await canonical({op:'vision',token_id:tokens[0].id,enabled:true,range:null});
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.observers?.length===1),'canonical personal observer');
+ await left.evaluate(()=>{window.observedStage.world.scale.set(1);window.observedStage.world.position.set(100,100);});
+ await command('token.move',{id:tokens[0].id,x:100,y:200});
+ await lit(left,120,260);const full=await pixel(left,120,260);
+ const source={anchor_kind:'scene',x:100,y:200,bright_radius:30,dim_radius:200,enabled:true,visibility:'public'};
+ await canonical({op:'create',source});
+ await canonical({op:'scene',settings:{ambient:'none'}});
+ await until(async()=>{const v=await pixel(left,120,260);return v>5&&v<full-5;},'actual DIM distinct from BRIGHT');
+ const metadata=await(await gm.request.get(`${api}/api/scenes/${sceneId}`)).json();const sourceId=metadata.lighting.sources[0].id;
+ await canonical({op:'update',id:sourceId,source:{...source,visibility:'gm'}});
+ await dark(left,120,260);
+ await canonical({op:'update',id:sourceId,source:{...source,anchor_kind:'token',token_id:tokens[0].id}});
+ await command('token.move',{id:tokens[0].id,x:110,y:200});
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.settings?.sources?.[0]?.x===110),'token-center light follows authoritative movement');
+ await restartServer();await left.reload();await paint(left);
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.settings?.sources?.[0]?.x===110),'persisted source survives restart/reconnect');
+ await canonical({op:'scene',settings:null});
+
 });
 
 test('PB03: PB00 30/200/15 baseline, stable renderer and worker disposal',{timeout:120000},async()=>{
@@ -244,8 +266,21 @@ test('PB03: PB00 30/200/15 baseline, stable renderer and worker disposal',{timeo
    samples:values,sendToEvent:distribution(values.map(s=>s.sendToEvent)),
    eventToMask:distribution(values.map(s=>s.eventToMask)),sendToMask:distribution(values.map(s=>s.sendToMask)),
   }]));
+  // Same workload, persisted Model B; retain legacy samples as local comparator.
+  await command('scene.lighting',{op:'scene',settings:{ambient:'none'}});
+  for(const light of sources)await command('scene.lighting',{op:'create',source:{anchor_kind:'scene',x:light.x,y:light.y,bright_radius:300,dim_radius:700,enabled:true,visibility:'public'}});
+  const canonicalScene=await(await gm.request.get(`${api}/api/scenes/${sid}`)).json();
+  const canonicalSource=canonicalScene.lighting.sources[0];
+  const persistedSamples=[];
+  for(let i=0;i<8;i++){
+   const start=performance.now(),before=await master.evaluate(()=>window.observedStage.visualLayer.updates);
+   await command('scene.lighting',{op:'update',id:canonicalSource.id,source:{...canonicalSource,dim_radius:710+i}});
+   await until(()=>master.evaluate(({before,radius})=>window.observedStage.visualLayer.updates>before&&window.observedStage.visualState.settings.sources.some(s=>s.radius===radius),{before,radius:710+i}),'persisted settings authoritative paint');
+   persistedSamples.push({roundTripPaintMs:performance.now()-start,...await master.evaluate(()=>window.observedStage.visualLayer.timings.at(-1))});
+  }
+  assert.equal(await master.evaluate(()=>window.benchRenderer===window.observedStage.app.renderer),true);
   const report={platform:platform(),cpu:cpus()[0].model,wallCount:200,tokenCount:30,sourceCount:15,samples,
-   workerMs:distribution(samples.map(s=>s.cpu)),paintMs:distribution(samples.map(s=>s.paint)),geometryMs,heapBefore,heapAfter,
+   persistedSamples,persistedWorkerMs:distribution(persistedSamples.map(s=>s.cpu)),persistedPaintMs:distribution(persistedSamples.map(s=>s.paint)),persistedRoundTripPaintMs:distribution(persistedSamples.map(s=>s.roundTripPaintMs)),workerMs:distribution(samples.map(s=>s.cpu)),paintMs:distribution(samples.map(s=>s.paint)),geometryMs,heapBefore,heapAfter,
    limitations:'Local headless Chromium, 8 warm runs, no FPS/SLA or GPU-memory claim; heap includes Pixi/JS caches.'};
   const out=process.env.BROWSER_RESULTS_DIR||resolve(tmpdir(),'laterna-browser-results','visual-lighting.mjs');await mkdir(out,{recursive:true});await writeFile(resolve(out,'performance.json'),JSON.stringify(report,null,2));console.log('PB03 baseline',JSON.stringify(report));
   await master.close();await until(async()=>await workers()===beforeWorkers,'owned worker terminates when page closes');

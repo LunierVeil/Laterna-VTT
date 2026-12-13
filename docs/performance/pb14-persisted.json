@@ -1,0 +1,582 @@
+{
+  "platform": "linux",
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13600KF",
+  "wallCount": 200,
+  "tokenCount": 30,
+  "sourceCount": 15,
+  "samples": [
+    {
+      "cpu": 26.5,
+      "paint": 19.599999994039536
+    },
+    {
+      "cpu": 24.5,
+      "paint": 20.099999994039536
+    },
+    {
+      "cpu": 29.100000008940697,
+      "paint": 19.5
+    },
+    {
+      "cpu": 24.299999997019768,
+      "paint": 19.900000005960464
+    },
+    {
+      "cpu": 25.80000001192093,
+      "paint": 19.80000001192093
+    },
+    {
+      "cpu": 22.5,
+      "paint": 19.599999994039536
+    },
+    {
+      "cpu": 25.299999997019768,
+      "paint": 19.5
+    },
+    {
+      "cpu": 28.200000002980232,
+      "paint": 19.5
+    }
+  ],
+  "persistedSamples": [
+    {
+      "roundTripPaintMs": 202.95728800000506,
+      "cpu": 27.200000002980232,
+      "paint": 25
+    },
+    {
+      "roundTripPaintMs": 168.0705469999957,
+      "cpu": 28,
+      "paint": 24.900000005960464
+    },
+    {
+      "roundTripPaintMs": 178.91984600000433,
+      "cpu": 23.799999997019768,
+      "paint": 25
+    },
+    {
+      "roundTripPaintMs": 178.5608859999993,
+      "cpu": 26.899999991059303,
+      "paint": 25.700000002980232
+    },
+    {
+      "roundTripPaintMs": 172.3163229999991,
+      "cpu": 21.5,
+      "paint": 25.5
+    },
+    {
+      "roundTripPaintMs": 230.88601899999776,
+      "cpu": 27.5,
+      "paint": 25.900000005960464
+    },
+    {
+      "roundTripPaintMs": 220.46412299999793,
+      "cpu": 28.899999991059303,
+      "paint": 32.5
+    },
+    {
+      "roundTripPaintMs": 212.6367420000024,
+      "cpu": 30.700000002980232,
+      "paint": 25.400000005960464
+    }
+  ],
+  "persistedWorkerMs": {
+    "median": 27.200000002980232,
+    "p95": 30.700000002980232
+  },
+  "persistedPaintMs": {
+    "median": 25.400000005960464,
+    "p95": 32.5
+  },
+  "persistedRoundTripPaintMs": {
+    "median": 178.91984600000433,
+    "p95": 230.88601899999776
+  },
+  "workerMs": {
+    "median": 25.299999997019768,
+    "p95": 29.100000008940697
+  },
+  "paintMs": {
+    "median": 19.599999994039536,
+    "p95": 20.099999994039536
+  },
+  "geometryMs": {
+    "door.open": {
+      "samples": [
+        {
+          "sendToEvent": 20.400000005960464,
+          "eventToMask": 71.79999999701977,
+          "sendToMask": 92.20000000298023
+        },
+        {
+          "sendToEvent": 30.799999997019768,
+          "eventToMask": 69.90000000596046,
+          "sendToMask": 100.70000000298023
+        },
+        {
+          "sendToEvent": 19.400000005960464,
+          "eventToMask": 60.5,
+          "sendToMask": 79.90000000596046
+        },
+        {
+          "sendToEvent": 19.700000002980232,
+          "eventToMask": 60.099999994039536,
+          "sendToMask": 79.79999999701977
+        },
+        {
+          "sendToEvent": 20.900000005960464,
+          "eventToMask": 63,
+          "sendToMask": 83.90000000596046
+        },
+        {
+          "sendToEvent": 35.70000000298023,
+          "eventToMask": 67.5,
+          "sendToMask": 103.20000000298023
+        },
+        {
+          "sendToEvent": 20.900000005960464,
+          "eventToMask": 60.099999994039536,
+          "sendToMask": 81
+        },
+        {
+          "sendToEvent": 20.80000001192093,
+          "eventToMask": 65.3999999910593,
+          "sendToMask": 86.20000000298023
+        },
+        {
+          "sendToEvent": 20.299999997019768,
+          "eventToMask": 68.70000000298023,
+          "sendToMask": 89
+        },
+        {
+          "sendToEvent": 24.900000005960464,
+          "eventToMask": 65.29999999701977,
+          "sendToMask": 90.20000000298023
+        },
+        {
+          "sendToEvent": 22.099999994039536,
+          "eventToMask": 43.6000000089407,
+          "sendToMask": 65.70000000298023
+        },
+        {
+          "sendToEvent": 20.799999997019768,
+          "eventToMask": 62.5,
+          "sendToMask": 83.29999999701977
+        },
+        {
+          "sendToEvent": 23.19999998807907,
+          "eventToMask": 68.30000001192093,
+          "sendToMask": 91.5
+        },
+        {
+          "sendToEvent": 21.400000005960464,
+          "eventToMask": 61.29999999701977,
+          "sendToMask": 82.70000000298023
+        },
+        {
+          "sendToEvent": 21.299999997019768,
+          "eventToMask": 67.20000000298023,
+          "sendToMask": 88.5
+        },
+        {
+          "sendToEvent": 21.399999991059303,
+          "eventToMask": 63.1000000089407,
+          "sendToMask": 84.5
+        },
+        {
+          "sendToEvent": 19.600000008940697,
+          "eventToMask": 59.599999994039536,
+          "sendToMask": 79.20000000298023
+        },
+        {
+          "sendToEvent": 18.799999997019768,
+          "eventToMask": 65.70000000298023,
+          "sendToMask": 84.5
+        },
+        {
+          "sendToEvent": 19.5,
+          "eventToMask": 58.69999998807907,
+          "sendToMask": 78.19999998807907
+        },
+        {
+          "sendToEvent": 20.799999997019768,
+          "eventToMask": 63.6000000089407,
+          "sendToMask": 84.40000000596046
+        }
+      ],
+      "sendToEvent": {
+        "median": 20.80000001192093,
+        "p95": 30.799999997019768
+      },
+      "eventToMask": {
+        "median": 63.1000000089407,
+        "p95": 69.90000000596046
+      },
+      "sendToMask": {
+        "median": 84.40000000596046,
+        "p95": 100.70000000298023
+      }
+    },
+    "door.closed": {
+      "samples": [
+        {
+          "sendToEvent": 20,
+          "eventToMask": 62.79999999701977,
+          "sendToMask": 82.79999999701977
+        },
+        {
+          "sendToEvent": 19.400000005960464,
+          "eventToMask": 59.599999994039536,
+          "sendToMask": 79
+        },
+        {
+          "sendToEvent": 21.600000008940697,
+          "eventToMask": 57.79999999701977,
+          "sendToMask": 79.40000000596046
+        },
+        {
+          "sendToEvent": 20.400000005960464,
+          "eventToMask": 61.70000000298023,
+          "sendToMask": 82.1000000089407
+        },
+        {
+          "sendToEvent": 22.900000005960464,
+          "eventToMask": 63.099999994039536,
+          "sendToMask": 86
+        },
+        {
+          "sendToEvent": 19,
+          "eventToMask": 59.599999994039536,
+          "sendToMask": 78.59999999403954
+        },
+        {
+          "sendToEvent": 20.400000005960464,
+          "eventToMask": 62.20000000298023,
+          "sendToMask": 82.6000000089407
+        },
+        {
+          "sendToEvent": 20.299999997019768,
+          "eventToMask": 61.1000000089407,
+          "sendToMask": 81.40000000596046
+        },
+        {
+          "sendToEvent": 22.899999991059303,
+          "eventToMask": 66.20000000298023,
+          "sendToMask": 89.09999999403954
+        },
+        {
+          "sendToEvent": 19.69999998807907,
+          "eventToMask": 61.30000001192093,
+          "sendToMask": 81
+        },
+        {
+          "sendToEvent": 19.600000008940697,
+          "eventToMask": 64.3999999910593,
+          "sendToMask": 84
+        },
+        {
+          "sendToEvent": 23.099999994039536,
+          "eventToMask": 60.6000000089407,
+          "sendToMask": 83.70000000298023
+        },
+        {
+          "sendToEvent": 21.599999994039536,
+          "eventToMask": 64.09999999403954,
+          "sendToMask": 85.69999998807907
+        },
+        {
+          "sendToEvent": 22.099999994039536,
+          "eventToMask": 63.29999999701977,
+          "sendToMask": 85.3999999910593
+        },
+        {
+          "sendToEvent": 22,
+          "eventToMask": 60.79999999701977,
+          "sendToMask": 82.79999999701977
+        },
+        {
+          "sendToEvent": 21.799999997019768,
+          "eventToMask": 59,
+          "sendToMask": 80.79999999701977
+        },
+        {
+          "sendToEvent": 20.900000005960464,
+          "eventToMask": 61,
+          "sendToMask": 81.90000000596046
+        },
+        {
+          "sendToEvent": 19.599999994039536,
+          "eventToMask": 59.900000005960464,
+          "sendToMask": 79.5
+        },
+        {
+          "sendToEvent": 20.400000005960464,
+          "eventToMask": 60,
+          "sendToMask": 80.40000000596046
+        },
+        {
+          "sendToEvent": 20.200000002980232,
+          "eventToMask": 60,
+          "sendToMask": 80.20000000298023
+        }
+      ],
+      "sendToEvent": {
+        "median": 20.400000005960464,
+        "p95": 22.900000005960464
+      },
+      "eventToMask": {
+        "median": 61,
+        "p95": 64.3999999910593
+      },
+      "sendToMask": {
+        "median": 81.90000000596046,
+        "p95": 86
+      }
+    },
+    "window.clear": {
+      "samples": [
+        {
+          "sendToEvent": 21.799999997019768,
+          "eventToMask": 67.6000000089407,
+          "sendToMask": 89.40000000596046
+        },
+        {
+          "sendToEvent": 22.69999998807907,
+          "eventToMask": 63.1000000089407,
+          "sendToMask": 85.79999999701977
+        },
+        {
+          "sendToEvent": 22.099999994039536,
+          "eventToMask": 61.900000005960464,
+          "sendToMask": 84
+        },
+        {
+          "sendToEvent": 35.400000005960464,
+          "eventToMask": 73.79999999701977,
+          "sendToMask": 109.20000000298023
+        },
+        {
+          "sendToEvent": 23.399999991059303,
+          "eventToMask": 65.6000000089407,
+          "sendToMask": 89
+        },
+        {
+          "sendToEvent": 18.799999997019768,
+          "eventToMask": 59.79999999701977,
+          "sendToMask": 78.59999999403954
+        },
+        {
+          "sendToEvent": 24.5,
+          "eventToMask": 62.79999999701977,
+          "sendToMask": 87.29999999701977
+        },
+        {
+          "sendToEvent": 20.700000002980232,
+          "eventToMask": 63.29999999701977,
+          "sendToMask": 84
+        },
+        {
+          "sendToEvent": 20.599999994039536,
+          "eventToMask": 59.599999994039536,
+          "sendToMask": 80.19999998807907
+        },
+        {
+          "sendToEvent": 22.400000005960464,
+          "eventToMask": 59.79999999701977,
+          "sendToMask": 82.20000000298023
+        },
+        {
+          "sendToEvent": 23.5,
+          "eventToMask": 62.599999994039536,
+          "sendToMask": 86.09999999403954
+        },
+        {
+          "sendToEvent": 18.69999998807907,
+          "eventToMask": 61,
+          "sendToMask": 79.69999998807907
+        },
+        {
+          "sendToEvent": 20.700000002980232,
+          "eventToMask": 44.20000000298023,
+          "sendToMask": 64.90000000596046
+        },
+        {
+          "sendToEvent": 20.400000005960464,
+          "eventToMask": 64.79999999701977,
+          "sendToMask": 85.20000000298023
+        },
+        {
+          "sendToEvent": 19.5,
+          "eventToMask": 60.5,
+          "sendToMask": 80
+        },
+        {
+          "sendToEvent": 20.299999997019768,
+          "eventToMask": 61.1000000089407,
+          "sendToMask": 81.40000000596046
+        },
+        {
+          "sendToEvent": 19.600000008940697,
+          "eventToMask": 59,
+          "sendToMask": 78.6000000089407
+        },
+        {
+          "sendToEvent": 23.399999991059303,
+          "eventToMask": 68.20000000298023,
+          "sendToMask": 91.59999999403954
+        },
+        {
+          "sendToEvent": 20.900000005960464,
+          "eventToMask": 44.70000000298023,
+          "sendToMask": 65.6000000089407
+        },
+        {
+          "sendToEvent": 23.700000002980232,
+          "eventToMask": 61.70000000298023,
+          "sendToMask": 85.40000000596046
+        }
+      ],
+      "sendToEvent": {
+        "median": 20.900000005960464,
+        "p95": 24.5
+      },
+      "eventToMask": {
+        "median": 61.70000000298023,
+        "p95": 68.20000000298023
+      },
+      "sendToMask": {
+        "median": 84,
+        "p95": 91.59999999403954
+      }
+    },
+    "window.opaque": {
+      "samples": [
+        {
+          "sendToEvent": 18.100000008940697,
+          "eventToMask": 65.29999999701977,
+          "sendToMask": 83.40000000596046
+        },
+        {
+          "sendToEvent": 19.299999997019768,
+          "eventToMask": 59.900000005960464,
+          "sendToMask": 79.20000000298023
+        },
+        {
+          "sendToEvent": 21.5,
+          "eventToMask": 67.70000000298023,
+          "sendToMask": 89.20000000298023
+        },
+        {
+          "sendToEvent": 21.200000002980232,
+          "eventToMask": 61.900000005960464,
+          "sendToMask": 83.1000000089407
+        },
+        {
+          "sendToEvent": 19.200000002980232,
+          "eventToMask": 61,
+          "sendToMask": 80.20000000298023
+        },
+        {
+          "sendToEvent": 19.899999991059303,
+          "eventToMask": 62.6000000089407,
+          "sendToMask": 82.5
+        },
+        {
+          "sendToEvent": 21.299999997019768,
+          "eventToMask": 69.20000000298023,
+          "sendToMask": 90.5
+        },
+        {
+          "sendToEvent": 19.80000001192093,
+          "eventToMask": 59.79999999701977,
+          "sendToMask": 79.6000000089407
+        },
+        {
+          "sendToEvent": 20.700000002980232,
+          "eventToMask": 65.8999999910593,
+          "sendToMask": 86.59999999403954
+        },
+        {
+          "sendToEvent": 20.80000001192093,
+          "eventToMask": 70.69999998807907,
+          "sendToMask": 91.5
+        },
+        {
+          "sendToEvent": 19.80000001192093,
+          "eventToMask": 61.099999994039536,
+          "sendToMask": 80.90000000596046
+        },
+        {
+          "sendToEvent": 19.100000008940697,
+          "eventToMask": 60.20000000298023,
+          "sendToMask": 79.30000001192093
+        },
+        {
+          "sendToEvent": 20.399999991059303,
+          "eventToMask": 61.400000005960464,
+          "sendToMask": 81.79999999701977
+        },
+        {
+          "sendToEvent": 23.700000002980232,
+          "eventToMask": 61.69999998807907,
+          "sendToMask": 85.3999999910593
+        },
+        {
+          "sendToEvent": 20.299999997019768,
+          "eventToMask": 60.79999999701977,
+          "sendToMask": 81.09999999403954
+        },
+        {
+          "sendToEvent": 20.900000005960464,
+          "eventToMask": 61.79999999701977,
+          "sendToMask": 82.70000000298023
+        },
+        {
+          "sendToEvent": 20,
+          "eventToMask": 62.79999999701977,
+          "sendToMask": 82.79999999701977
+        },
+        {
+          "sendToEvent": 20.200000002980232,
+          "eventToMask": 59.900000005960464,
+          "sendToMask": 80.1000000089407
+        },
+        {
+          "sendToEvent": 27.900000005960464,
+          "eventToMask": 66.5,
+          "sendToMask": 94.40000000596046
+        },
+        {
+          "sendToEvent": 21,
+          "eventToMask": 61.099999994039536,
+          "sendToMask": 82.09999999403954
+        }
+      ],
+      "sendToEvent": {
+        "median": 20.299999997019768,
+        "p95": 23.700000002980232
+      },
+      "eventToMask": {
+        "median": 61.69999998807907,
+        "p95": 69.20000000298023
+      },
+      "sendToMask": {
+        "median": 82.5,
+        "p95": 91.5
+      }
+    }
+  },
+  "heapBefore": {
+    "usedSize": 10858396,
+    "totalSize": 11743232,
+    "embedderHeapUsedSize": 2102800,
+    "backingStorageSize": 6298952
+  },
+  "heapAfter": {
+    "usedSize": 15382904,
+    "totalSize": 16723968,
+    "embedderHeapUsedSize": 2024960,
+    "backingStorageSize": 6299537
+  },
+  "limitations": "Local headless Chromium, 8 warm runs, no FPS/SLA or GPU-memory claim; heap includes Pixi/JS caches."
+}

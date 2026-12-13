@@ -266,6 +266,11 @@ async def token_remove(db: AsyncSession, scene: Scene, actor: Actor, payload: di
     hidden = token.layer == "gm"
     fogged = fog.contains_point(_scene_fog(scene), token.x, token.y)
     marked = _mark_token({"id": payload["id"]}, token, (hidden, hidden), (fogged, fogged))
+    # Match the declared FK cascade even on legacy SQLite connections with
+    # foreign_keys disabled; retirement is in the same mutation transaction.
+    from sqlalchemy import delete
+    from .models import LightSourceRecord
+    await db.execute(delete(LightSourceRecord).where(LightSourceRecord.token_id == token.id))
     await db.delete(token)
     await db.flush()
     return "token.removed", marked
@@ -399,6 +404,15 @@ async def scene_update(db: AsyncSession, scene: Scene, actor: Actor, payload: di
         scene.width = _int(payload, "width", 100, MAX_SCENE_SIDE)
     if "height" in payload:
         scene.height = _int(payload, "height", 100, MAX_SCENE_SIDE)
+    if 'width' in payload or 'height' in payload:
+        from math import hypot
+        from .models import LightSourceRecord
+        sources=(await db.scalars(select(LightSourceRecord).where(LightSourceRecord.scene_id==scene.id).limit(16))).all()
+        if len(sources)>15:raise CommandError('недоступная конфигурация света')
+        for source in sources:
+            if source.dim_radius>hypot(scene.width,scene.height):raise CommandError('новый размер меньше радиуса источника')
+            anchor=await db.get(Token,source.token_id) if source.anchor_kind=='token' else source
+            if anchor is None or not (0<=anchor.x<=scene.width and 0<=anchor.y<=scene.height):raise CommandError('источник вне нового размера сцены')
     await db.flush()
     return "scene.updated", {
         "grid_size": scene.grid_size,

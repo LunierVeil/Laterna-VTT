@@ -45,6 +45,7 @@ def test_rest_and_websocket_route_registry_unchanged():
 def test_command_registry_unchanged():
     commands = {name: {key: handler.__name__ for key, handler in getattr(handlers, name).items()}
                 for name in ("HANDLERS", "CAMPAIGN_HANDLERS", "EPHEMERAL")}
+    assert commands["HANDLERS"].pop("scene.lighting") == "scene_lighting"
     assert commands["HANDLERS"].pop("token.state") == "token_state"
     assert commands["CAMPAIGN_HANDLERS"].pop("character.from_srd") == "character_from_srd"
     assert commands["CAMPAIGN_HANDLERS"].pop("acl.set") == "acl_set"

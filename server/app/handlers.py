@@ -1020,7 +1020,13 @@ async def character_transfer_ownership(db: AsyncSession, campaign: Campaign, act
     return "character.ownership_transferred", {"__character_id": character.id, "__before": before, "__after": after}
 
 
+async def scene_lighting(db, scene, actor, payload):
+    from .persisted_lighting import mutate
+    return await mutate(db,scene,actor,payload)
+
+
 HANDLERS = {
+    "scene.lighting": scene_lighting,
     "token.add": token_add,
     "token.move": token_move,
     "token.update": token_update,

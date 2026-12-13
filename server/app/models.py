@@ -162,6 +162,8 @@ class Scene(Base):
     # null - тумана нет. Под туманом игроку не уходят токены и стены.
     fog_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    lighting_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # Монотонный счётчик событий сцены. Основа дедупликации на клиенте.
     seq: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -210,6 +212,7 @@ class Token(Base):
     state_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Пока не используется. Понадобится на этапе освещения.
+    vision_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     vision_range: Mapped[float] = mapped_column(Float, default=0.0)
     emits_light: Mapped[float] = mapped_column(Float, default=0.0)
 
@@ -523,3 +526,17 @@ class AccessGrant(Base):
     consumed_by_object_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     consumed_request_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LightSourceRecord(Base):
+    __tablename__ = "light_sources"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scene_id: Mapped[str] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    anchor_kind: Mapped[str] = mapped_column(String(10))
+    token_id: Mapped[str | None] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), nullable=True)
+    x: Mapped[float | None] = mapped_column(Float, nullable=True)
+    y: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bright_radius: Mapped[float] = mapped_column(Float)
+    dim_radius: Mapped[float] = mapped_column(Float)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    visibility: Mapped[str] = mapped_column(String(10))

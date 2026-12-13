@@ -539,7 +539,7 @@ export class SceneStage implements TokenAnchorPort, TokenPlacementPort, Selectio
     if (!this.visualLayer) {this.visualLayer = new VisualLayer(); this.visualHost.addChild(this.visualLayer.sprite);}
     const observer = this.visualState?.observer_id ? this.tokens.get(this.visualState.observer_id)?.data : null;
     this.visualLayer?.update({width:this.sceneWidth,height:this.sceneHeight,walls:[...this.walls.values()],
-      settings,gm:this.gm,observer:observer && observer.owner_id===this.me && observer.character_id ? {x:observer.x,y:observer.y} : null});
+      settings,gm:this.gm,observers:this.visualState?.observers,observer:observer && observer.owner_id===this.me && observer.character_id ? {x:observer.x,y:observer.y} : null});
   }
 
   applyEvent(name: string, payload: any, cmdId?: string | null) {

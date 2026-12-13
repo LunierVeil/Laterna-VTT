@@ -5,6 +5,7 @@ export class VisualLayer {
     readonly sprite = new Sprite();
     private canvas = document.createElement('canvas');
     private lights = document.createElement('canvas');
+    private observerMask = document.createElement('canvas');
     private texture: Texture;
     private worker: Worker;
     private generation = 0;
@@ -54,8 +55,8 @@ export class VisualLayer {
     private size(r: VisualRequest) {
         const scale = Math.min(1, 1024 / Math.max(r.width, r.height)), w = Math.max(1, Math.ceil(r.width * scale)), h = Math.max(1, Math.ceil(r.height * scale));
         if (this.canvas.width !== w || this.canvas.height !== h) {
-            this.canvas.width = this.lights.width = w;
-            this.canvas.height = this.lights.height = h;
+            this.canvas.width = this.lights.width = this.observerMask.width = w;
+            this.canvas.height = this.lights.height = this.observerMask.height = h;
             this.texture.source.resize(w, h);
         }
         this.sprite.width = r.width;
@@ -75,6 +76,7 @@ export class VisualLayer {
         c.fillRect(0, 0, this.canvas.width, this.canvas.height);
         if (result.available) {
             l.resetTransform();
+            l.globalCompositeOperation='source-over';
             l.clearRect(0, 0, this.lights.width, this.lights.height);
             l.save();
             l.scale(scale.x, scale.y);
@@ -86,17 +88,34 @@ export class VisualLayer {
                     l.save();
                     this.path(l, light.polygon);
                     l.clip();
-                    l.beginPath();
-                    l.arc(light.x, light.y, light.radius, 0, Math.PI * 2);
-                    l.fill();
+                    l.globalCompositeOperation=light.bright_radius===undefined?'source-over':'lighten';
+                    l.fillStyle=light.bright_radius===undefined?'#fff':'#808080';
+                    l.beginPath();l.arc(light.x,light.y,light.radius,0,Math.PI*2);l.fill();
+                    if(light.bright_radius!==undefined){l.fillStyle='#fff';l.beginPath();l.arc(light.x,light.y,light.bright_radius,0,Math.PI*2);l.fill();}
                     l.restore();
                 }
             l.restore();
             c.save();
             c.scale(scale.x, scale.y);
-            if (result.observer !== null) {
+            if(!r.gm && result.observers){
+                // Union of observer regions via clipping path. Range intersects
+                // each observer's region before union using the existing buffer.
+                const mask=this.observerMask;
+                const m=mask.getContext('2d')!;m.resetTransform();m.clearRect(0,0,mask.width,mask.height);m.scale(scale.x,scale.y);m.fillStyle='#fff';
+                for(const o of result.observers){m.save();this.path(m,o.polygon);m.clip();
+                    if(o.range===null)m.fillRect(0,0,r.width,r.height);else{m.beginPath();m.arc(o.x,o.y,o.range,0,Math.PI*2);m.fill();}m.restore();}
+                l.globalCompositeOperation='destination-in';l.drawImage(mask,0,0);
+            }
+            if (!result.observers && result.observer !== null) {
                 this.path(c, result.observer);
                 c.clip();
+            }
+            // Max RGB brightness becomes opacity once, so overlapping DIM
+            // sources do not accumulate alpha into BRIGHT.
+            if(result.lights.some(light=>light.bright_radius!==undefined)){
+                const pixels=l.getImageData(0,0,this.lights.width,this.lights.height);
+                for(let i=0;i<pixels.data.length;i+=4)pixels.data[i+3]=Math.min(pixels.data[i+3],pixels.data[i]);
+                l.putImageData(pixels,0,0);
             }
             c.globalCompositeOperation = 'destination-out';
             c.drawImage(this.lights, 0, 0, r.width, r.height);
@@ -109,5 +128,5 @@ export class VisualLayer {
             this.timings.shift();
     }
     destroy() { if (this.destroyed)
-        return; this.destroyed = true; this.generation++; this.worker.terminate(); this.pending = this.latest = null; this.sprite.texture = Texture.EMPTY; this.texture.destroy(true); this.canvas.width = this.canvas.height = this.lights.width = this.lights.height = 0; }
+        return; this.destroyed = true; this.generation++; this.worker.terminate(); this.pending = this.latest = null; this.sprite.texture = Texture.EMPTY; this.texture.destroy(true); this.canvas.width = this.canvas.height = this.lights.width = this.lights.height = this.observerMask.width = this.observerMask.height = 0; }
 }

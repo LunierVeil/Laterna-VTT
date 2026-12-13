@@ -17,6 +17,8 @@ from app.schema_catalog import (
     ALPHA_CATALOG_SHA256,
     CAMPAIGN_CONTEXT_CATALOG_SHA256,
     CAMPAIGN_CONTEXT_REVISION,
+    ACCESS_POLICY_CATALOG_SHA256,
+    ACCESS_POLICY_REVISION,
     CURRENT_CATALOG_SHA256,
     CURRENT_REVISION,
     INITIAL_REVISION,
@@ -59,7 +61,8 @@ def _seed_campaign(conn, campaign_id="c1", scene_id="s1", user_id="u1", gm_id="g
 
 
 def test_0004_catalog_fingerprint_and_historical_revisions_frozen():
-    assert CURRENT_REVISION == "0004_access_policy"
+    assert ACCESS_POLICY_REVISION == "0004_access_policy"
+    assert CURRENT_REVISION == "0005_persisted_lighting"
     assert TOKEN_INSTANCE_STATE_REVISION == "0003_token_instance_state"
     assert CAMPAIGN_CONTEXT_REVISION == "0002_campaign_context"
     assert INITIAL_REVISION == "0001_alpha_baseline"
@@ -67,8 +70,9 @@ def test_0004_catalog_fingerprint_and_historical_revisions_frozen():
         ALPHA_CATALOG_SHA256,
         CAMPAIGN_CONTEXT_CATALOG_SHA256,
         TOKEN_INSTANCE_STATE_CATALOG_SHA256,
+        ACCESS_POLICY_CATALOG_SHA256,
         CURRENT_CATALOG_SHA256,
-    }) == 4
+    }) == 5
 
 
 def test_0004_ddl_negative_checks_block_null_bypasses(tmp_path):
