@@ -129,7 +129,7 @@ nullable defaults. Corrected migration/storage follow-up: 77 PASS, 1 existing sk
 Corrected full backend: 1562 passed, 2 skipped (83.14 s). Subsequent focused final
 PB14 set: 16 PASS (4.08 s), including the final token-source create/cascade tests,
 invalid geometry and foreign fixture isolation. Full local count precedes those
-last additional cases; exact published HEAD is additionally checked by Fast CI.
+last additional cases; exact published HEAD must additionally be checked by Fast CI (pending publication).
 
 Frontend 176 PASS + Python/TypeScript contract 1 PASS; TypeScript/Vite PASS
 (existing >500 kB chunk advisory only). Scripts 54 PASS. Chromium scenes 7/7,
@@ -177,5 +177,7 @@ SDK, new dependencies or AccessPolicy rewrite. No production DataHome or private
 repository modifications. No Ready, merge, Issue closure or autonomous CI rerun.
 Historical PB13-CI01 remains unreproduced, not fixed; evidence preserved.
 
-Fast CI IDs and exact HEAD are registered in the Draft PR. Final independent review
+Fast CI IDs and exact HEAD will be registered in the Draft PR after publication;
+Previous publication attempts were blocked before execution by permission-review
+timeouts; current publication/CI evidence belongs in the PR conversation. Final independent review
 and non-Draft Full CI remain NEEDS TEST before any owner-authorized merge.
