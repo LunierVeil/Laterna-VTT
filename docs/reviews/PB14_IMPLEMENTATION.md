@@ -277,3 +277,50 @@ Correction scope: seven files (two production backend helpers, one existing UI,
 three existing test/probe files, this report). No other production contracts changed.
 F01–F04 are implemented and locally qualified; closure awaits independent review
 of the corrected SHA. Fresh Fast CI evidence belongs to that exact published SHA.
+
+## Correction 02 — final F04 acceptance evidence
+
+Previous HEAD `8488b5c4040a531cb93f9d9e09c2028a749be30e`; accepted BASE unchanged.
+Tests and this report only; F01–F03 remain independently closed. Corrected SHA
+and fresh Fast push/PR evidence are recorded in the PR conversation.
+
+- **F04a:** existing `test_two_players_live_personal_union_anchor_transitions_and_acl`
+  now holds both Alice and Bob WS sessions concurrently through public/private
+  source changes, disabling Alice's second observer, moving Bob's observer,
+  covering the anchor with manual fog, moving it while independently hidden,
+  restoring its hidden position and revealing it. Initial visibility differs.
+  Every transition matches the committed seq event and uses existing `drain`:
+  receipts captured under operation admission, awaited outside with 5s bound.
+  WS receive is bounded at 5s; after actual-send receipts, remaining frames are
+  drained without sleeps or timing guesses. Unchanged recipients correctly receive
+  a committed event without a redundant snapshot; changed recipients must deliver
+  their new projection. Both views assert recipient-specific NPC visibility,
+  absent source identities and no unauthorized target data/light effects. Hidden
+  movement additionally checks unique x/y values 287/113 are absent recursively
+  from all delivered coordinate fields. GM HTTP reads verify canonical token layer
+  remains `tokens` throughout automatic discovery/loss. Existing HTTP, explicit
+  GM-layer exclusion and stale-frame/reconnect assertions are preserved.
+- An ID-only fog removal addressed to a recipient that previously received the
+  token is a required purge. The test permits only that known ID in the existing
+  remove_tokens field; new recipients and all other protected data remain denied.
+- **F04b:** existing `test_darkness_media_denial_preserves_independent_acl`
+  original/thumbnail/preview parametrizations preserve visibility-only 200→404.
+  They then restore visible state, establish selected Character ACL, verify 200,
+  enter darkness and verify token absence plus Character/media 200, revoke that
+  final ACL via actual GM command and verify Character/media 404 in darkness.
+- Fixture development first expected a snapshot for unchanged Bob and hit its
+  bounded receive timeout. Corrected to the actual no-op recipient contract.
+  A subsequent assertion identified the legitimate fog remove_tokens purge of a
+  previously delivered ID; evidence now explicitly distinguishes purge from new
+  disclosure. Neither observation establishes a production defect. No production
+  code, authorization, assertions outside these added acceptance checks, timeouts,
+  browser identities or CI configuration changed.
+
+Qualification results and exact corrected HEAD follow in the PR conversation.
+Independent final F04 acceptance remains required. No Ready/merge/Issue closure.
+
+Correction 02 local qualification: focused PB14 policy/kernel/migration tests
+**24 PASS** (9.06s); complete backend `-n 4 --dist loadfile` **1572 passed,
+2 existing skips** (72.30s). `git diff --check` PASS; 526 local doc links PASS.
+Only this report and `server/tests/test_pb14_policy.py` changed. No unrelated
+frontend/browser reruns are needed for this test-only evidence correction.

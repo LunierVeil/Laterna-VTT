@@ -94,8 +94,18 @@ def test_darkness_media_denial_preserves_independent_acl(client,monkeypatch,repr
         assert client.get(path,headers=player).status_code==200
         change(op='scene',settings={'ambient':'none'})
         assert client.get(path,headers=player).status_code==404
-        assert ask(g,'acl.set',{'object_kind':'character','object_id':npc,'mode':'all'})['type']=='reply';drain(client)
+        # Restore visibility before establishing an independent basis.
+        change(op='scene',settings={'ambient':'full'})
+        assert tid in [t['id'] for t in client.get(f'/api/scenes/{sid}',headers=player).json()['tokens']]
+        assert ask(g,'acl.set',{'object_kind':'character','object_id':npc,'mode':'selected','user_ids':[uid]})['type']=='reply';drain(client)
         assert client.get(path,headers=player).status_code==200
+        change(op='scene',settings={'ambient':'none'})
+        assert tid not in [t['id'] for t in client.get(f'/api/scenes/{sid}',headers=player).json()['tokens']]
+        assert client.get(f'/api/characters/{npc}',headers=player).status_code==200
+        assert client.get(path,headers=player).status_code==200
+        assert ask(g,'acl.set',{'object_kind':'character','object_id':npc,'mode':'gm_only'})['type']=='reply';drain(client)
+        assert client.get(f'/api/characters/{npc}',headers=player).status_code==404
+        assert client.get(path,headers=player).status_code==404
 
 
 def test_source_mutation_fences_queued_management_snapshot(client,monkeypatch):
@@ -274,18 +284,80 @@ def test_two_players_live_personal_union_anchor_transitions_and_acl(client,monke
         assert tid in ids(alice) and tid not in ids(bob)
         assert client.get(f'/api/characters/{npc}',headers=alice).status_code==200
         source=client.get(f'/api/scenes/{sid}',headers=gm).json()['lighting']['sources'][0]['id']
-        with client.websocket_connect(f'/ws/scene/{sid}',headers=alice) as live:
-            assert tid in str(live.receive_json());live.receive_json()
-            cmd('scene.lighting',{'op':'update','id':source,'source':{'visibility':'gm'}})
-            while True:
-                m=live.receive_json()
-                if m['type']=='snapshot':break
-            assert tid not in str(m) and source not in str(m)
+        # Both recipient transports remain live throughout every transition.
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=alice) as live, client.websocket_connect(f'/ws/scene/{sid}',headers=bob) as other:
+            import asyncio
+            def bounded(ws):
+                async def receive():
+                    async with asyncio.timeout(5):return await ws._send_rx.receive()
+                return ws.portal.call(receive)
+            for ws in (live,other):
+                monkeypatch.setattr(ws,'receive',lambda ws=ws:bounded(ws))
+            latest=[live.receive_json()['scene'],other.receive_json()['scene']]
+            assert tid in str(latest[0]) and tid not in str(latest[1])
+            live.receive_json();other.receive_json();drain(client)
+            def transition(name,payload,allowed):
+                result=cmd(name,payload) # matching ACK, then bounded admitted receipt drain
+                seq=result['seq']
+                for index,(ws,visible) in enumerate(zip((live,other),allowed)):
+                    previously_visible=tid in [t['id'] for t in latest[index]['tokens']]
+                    frames=[]
+                    while True:
+                        message=ws.receive_json();frames.append(message)
+                        if message.get('seq')==seq:break
+                    # No-op recipients need no redundant snapshot. All actual
+                    # send receipts are complete, so drain without timing guesses.
+                    import anyio,json
+                    async def remaining():
+                        rows=[]
+                        while True:
+                            try:rows.append(ws._send_rx.receive_nowait())
+                            except anyio.WouldBlock:return rows
+                    for raw in ws.portal.call(remaining):
+                        ws._raise_on_close(raw)
+                        frames.append(json.loads(raw['text']))
+                    for frame in frames:
+                        if frame['type']=='snapshot':
+                            assert frame['seq']==seq
+                            latest[index]=frame['scene']
+                    snapshot=latest[index]
+                    assert (tid in [t['id'] for t in snapshot['tokens']])==visible
+                    assert source not in str(frames),'management source identity leaked'
+                    if not visible:
+                        from copy import deepcopy
+                        inspected=deepcopy(frames)
+                        for frame in inspected:
+                            if previously_visible and frame.get('name')=='fog.updated':
+                                # A removal of an already delivered ID is the
+                                # required purge, not a new identity disclosure.
+                                removals=frame['payload'].get('remove_tokens',[])
+                                frame['payload']['remove_tokens']=[t for t in removals if t!=tid]
+                        assert tid not in str(inspected),'unauthorized target metadata leaked'
+                        assert not snapshot['visuals']['settings']['sources']
+                        if name=='token.move' and payload['id']==tid and payload['x']==287:
+                            def coordinates(value):
+                                if isinstance(value,dict):
+                                    for key,item in value.items():
+                                        if key in ('x','y'):yield item
+                                        yield from coordinates(item)
+                                elif isinstance(value,list):
+                                    for item in value:yield from coordinates(item)
+                            assert not {287,113}.intersection(coordinates(frames))
+                canonical=client.get(f'/api/scenes/{sid}',headers=gm).json()
+                assert next(t for t in canonical['tokens'] if t['id']==tid)['layer']=='tokens'
+            transition('scene.lighting',{'op':'update','id':source,'source':{'visibility':'gm'}},(False,False))
+            transition('scene.lighting',{'op':'update','id':source,'source':{'visibility':'public'}},(True,False))
+            transition('scene.lighting',{'op':'vision','token_id':observers[2],'enabled':False,'range':100},(False,False))
+            transition('token.move',{'id':observers[1],'x':315,'y':105},(False,True))
+            # Hide the anchor independently; movement inside covered fog must
+            # disclose neither its new coordinates nor a lighting effect.
+            transition('fog.cover',{'x':270,'y':90,'w':30,'h':30},(False,False))
+            transition('token.move',{'id':tid,'x':287,'y':113},(False,False))
+            # Restore test position while still hidden, then reveal.
+            transition('token.move',{'id':tid,'x':280,'y':105},(False,False))
+            transition('fog.clear',{},(False,True))
         assert client.get(f'/api/characters/{npc}',headers=alice).status_code==200
-        cmd('scene.lighting',{'op':'update','id':source,'source':{'visibility':'public'}})
-        cmd('scene.lighting',{'op':'vision','token_id':observers[2],'enabled':False,'range':100})
         assert tid not in ids(alice)
-        cmd('token.move',{'id':observers[1],'x':315,'y':105})
         assert tid in ids(bob) and tid not in ids(alice)
         # Valid but independently excluded anchors cannot illuminate anything.
         for name,payload in [('fog.cover',{'x':275,'y':100,'w':10,'h':10}),('fog.clear',{}),('token.update',{'id':tid,'layer':'gm'})]:
