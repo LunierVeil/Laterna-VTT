@@ -717,7 +717,8 @@ async def prepare_token_views(db: AsyncSession, payload: dict, scene_id: str | N
 
 
 async def scene_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -> dict | None:
-    if config.EXPERIMENTAL_VISIBILITY:
+    from .persisted_lighting import required
+    if await required(db,scene_id):
         # Separate owned transaction: don't inherit caller ORM cache/transaction.
         for _ in range(2):
             async with projection_session() as snapshot_db:
@@ -731,7 +732,13 @@ async def scene_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -> dict 
             if frame is None or data is None:
                 return None
             if actor.is_gm:
-                data['visuals'] = visual_lighting.projection(frame, actor)
+                if frame.lighting_json is not None:
+                    visibility=await calculate_bounded(frame,actor)
+                    data['visuals']=visibility.visuals or {'settings':{'ambient':'none','sources':[]},'observer_id':None,'observers':[]}
+                    data['lighting']={'names':{t['id']:t['name'] for t in data['tokens']},'settings':json.loads(frame.lighting_json),'sources':list(frame.sources),'visions':{t.id:json.loads(t.vision_json) if t.vision_json else None for t in frame.tokens}}
+                else:
+                    data['lighting']={'settings':None,'sources':[],'visions':{}}
+                    data['visuals'] = visual_lighting.projection(frame, actor)
                 return Witnessed(data, frame.stamp)
             # No read transaction held over CPU; a late result is not a grant.
             visibility = await calculate_bounded(frame, actor)
@@ -749,6 +756,9 @@ async def scene_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -> dict 
             # Missing protected geometry is not permission to draw through it.
             data['visuals'] = visual_lighting.projection(frame, actor, observer_available=(
                 visibility.status == 'complete' and len(data['walls']) == len(frame.walls)))
+            if frame.lighting_json is not None:
+                safe_geometry=len(data['walls'])==len(frame.walls)
+                data['visuals']=visibility.visuals if safe_geometry and visibility.visuals else {'settings':{'ambient':'none','sources':[]},'observer_id':None,'observers':[]}
             if data['combat'] is not None:
                 combat = data['combat']
                 entries = [e for e in combat['entries'] if e.get('token_id') in visibility.ids]
@@ -756,7 +766,10 @@ async def scene_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -> dict 
                     if any(e['id'] == combat.get('current') for e in entries) else None}
             return Witnessed(data, frame.stamp)
         return None
-    return await _scene_snapshot(db, scene_id, actor)
+    data=await _scene_snapshot(db, scene_id, actor)
+    if data is not None and actor.is_gm:
+        data['lighting']={'settings':None,'sources':[],'visions':{}}
+    return data
 
 
 async def _scene_snapshot(db: AsyncSession, scene_id: str, actor: Actor) -> dict | None:
@@ -1191,7 +1204,10 @@ async def scene_socket(websocket: WebSocket, scene_id: str):
 async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
     from .campaign_lifecycle import publishing
     publishing()
-    if not config.EXPERIMENTAL_VISIBILITY:
+    from .persisted_lighting import required
+    async with projection_session() as check_db:
+        protected = await required(check_db,scene_id) or bool(payload.get('lighting_changed'))
+    if not protected:
         await hub.broadcast_each(scene_id, lambda actor: event_for(actor, name, seq, payload, hidden, cmd_id))
         return
     for sid, ws, actor in hub.transports():
@@ -1199,10 +1215,19 @@ async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
             continue
         if actor.is_gm:
             await hub.send(ws, event_for(actor, name, seq, payload, hidden, cmd_id))
+            async with projection_session() as gm_db:
+                current_scene=await gm_db.get(Scene,scene_id)
+                if current_scene is not None and (current_scene.lighting_json is not None or payload.get('lighting_changed')):
+                    snap=await scene_snapshot(gm_db,scene_id,actor)
+                    if snap is not None:await hub.send(ws,protocol.snapshot(seq,snap,{'id':actor.id,'name':actor.name,'is_gm':True}))
             continue
         try:
             async with projection_session() as db:
+                await read_snapshot(db)
                 snap = await scene_snapshot(db, scene_id, actor)
+                if snap is not None and not getattr(snap,'los_stamp',None):
+                    frame=await capture_scene(db,scene_id,actor.id)
+                    snap=Witnessed(snap,frame.stamp) if frame else None
         except Exception:
             log.exception('не удалось подготовить LOS-проекцию')
             snap = None
@@ -1215,6 +1240,8 @@ async def publish_scene_event(scene_id, name, seq, payload, hidden, cmd_id):
         visible = frozenset(t['id'] for t in snap['tokens'])
         previous = hub.projected_tokens(ws)
         message = event_for(actor, name, seq, payload, hidden, cmd_id)
+        if payload.get('lighting_changed'):
+            message=protocol.event('noop',seq,{},None)
         target = payload.get('id') or payload.get('token', {}).get('id')
         if name.startswith('token.'):
             if target not in visible:

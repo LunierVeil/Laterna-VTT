@@ -53,8 +53,9 @@ def test_pb10_is_a_child_revision():
     pb21 = scripts.get_revision("0003_token_instance_state")
     assert pb21.down_revision == "0002_campaign_context"
     head = scripts.get_revision(scripts.get_current_head())
-    assert head.revision == "0004_access_policy"
-    assert head.down_revision == "0003_token_instance_state"
+    assert head.revision == "0005_persisted_lighting"
+    assert scripts.get_revision("0004_access_policy").down_revision == "0003_token_instance_state"
+    assert head.down_revision == "0004_access_policy"
 
 
 @contextmanager
@@ -82,12 +83,12 @@ def test_beta_upgrade_preserves_existing_rows_and_revision_parent(tmp_path):
     from app.schema_catalog import CURRENT_REVISION, SchemaState, inspect_schema
     from app.schema_migrations import upgrade_beta_staging
     with baseline_copy(tmp_path) as conn:
-        before = conn.exec_driver_sql("SELECT * FROM scenes").all()
+        before = conn.exec_driver_sql("SELECT id,campaign_id,name,folder_id,sort_order,created_at,width,height,grid_size,grid_type,background_url,combat_json,fog_json,seq FROM scenes").all()
         conn.rollback()
         upgrade_beta_staging(conn)
         assert inspect_schema(conn.connection.driver_connection) == SchemaState.CURRENT
         assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == CURRENT_REVISION
-        assert conn.exec_driver_sql("SELECT * FROM scenes").all() == before
+        assert conn.exec_driver_sql("SELECT id,campaign_id,name,folder_id,sort_order,created_at,width,height,grid_size,grid_type,background_url,combat_json,fog_json,seq FROM scenes").all() == before
         assert conn.exec_driver_sql("SELECT * FROM instance_state").all() == [(1, "0", 0)]
 
 

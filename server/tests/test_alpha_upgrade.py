@@ -1,4 +1,4 @@
-from .conftest import create_alpha_schema
+from .conftest import create_alpha_schema, historical_scene
 import asyncio
 from contextlib import closing
 from datetime import UTC, datetime
@@ -60,10 +60,10 @@ def alpha(tmp_path):
             User(id=uid(2), campaign_id=uid(1), name="GM", password_hash="fixture-gm", is_gm=True, created_at=NOW),
             User(id=uid(3), campaign_id=uid(1), name="Player", password_hash="fixture-player", is_gm=False, created_at=NOW),
             SceneFolder(id=uid(4), campaign_id=uid(1), name="Maps", created_at=NOW),
-            Scene(id=uid(5), campaign_id=uid(1), folder_id=uid(4), name="Active", background_url=MEDIA_URL,
+            historical_scene(id=uid(5), campaign_id=uid(1), folder_id=uid(4), name="Active", background_url=MEDIA_URL,
                   combat_json=json.dumps({"round": 2, "current": uid(8), "entries": [{"id": uid(8), "initiative": 18}]}),
                   fog_json=json.dumps([{"id": uid(14), "x": 19, "y": 25, "w": 50, "h": 75}]), seq=12, created_at=NOW),
-            Scene(id=uid(6), campaign_id=uid(1), name="GM scene", created_at=NOW),
+            historical_scene(id=uid(6), campaign_id=uid(1), name="GM scene", created_at=NOW),
             Character(id=uid(7), campaign_id=uid(1), owner_id=uid(3), name="Hero", system="dnd5e",
                       data_json=json.dumps({"vitals": {"hp": {"current": 12, "max": 21}}, "resources": {"slots": 3},
                                             "portrait": MEDIA_URL}), created_at=NOW, updated_at=NOW),
@@ -129,7 +129,7 @@ def read_game_state(database):
                 active = await frozen_session("fixture-player-session")
                 assert active.id == player.id and not active.is_gm and gm.is_gm
                 assert await frozen_session("missing") is None
-                scene = await db.get(Scene, campaign.active_scene_id)
+                scene = await db.get(type(historical_scene()), campaign.active_scene_id)
                 hero = await db.get(Character, uid(7))
                 npc = await db.get(Character, uid(9))
                 token = (await db.execute(

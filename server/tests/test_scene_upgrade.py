@@ -18,6 +18,7 @@ def test_existing_scene_upgrade_is_additive_and_repeatable(tmp_path):
         _check_columns(conn)
         after = dict(conn.execute(text("SELECT * FROM scenes")).mappings().one())
         assert after.pop("folder_id") is None and after.pop("sort_order") is None
+        assert after.pop("lighting_json") is None
         assert after == before
         assert "scene_folders" in Base.metadata.tables
     engine.dispose()

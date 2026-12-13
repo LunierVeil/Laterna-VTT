@@ -111,7 +111,8 @@ async def scene_token_visible(db, actor, token, regions, *, destination=None, ca
     from . import config
     if not token_visible(actor, token, regions, destination=destination):
         return False
-    if not config.EXPERIMENTAL_VISIBILITY or actor.is_gm or token.owner_id == actor.id:
+    from .persisted_lighting import required
+    if actor.is_gm or token.owner_id == actor.id or not await required(db,token.scene_id):
         return True
     key = (token.scene_id, (token.id, *destination) if destination else None)
     if cache is not None and key in cache:

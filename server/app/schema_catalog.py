@@ -8,21 +8,25 @@ import sqlite3
 INITIAL_REVISION = "0001_alpha_baseline"
 CAMPAIGN_CONTEXT_REVISION = "0002_campaign_context"
 TOKEN_INSTANCE_STATE_REVISION = "0003_token_instance_state"
-CURRENT_REVISION = "0004_access_policy"
+ACCESS_POLICY_REVISION = "0004_access_policy"
+CURRENT_REVISION = "0005_persisted_lighting"
 ALPHA_CATALOG_SHA256 = "9ad6459f345338d3cb76f5720090000b2f56bf2d1f439cfb53513d5979700c4b"
 CAMPAIGN_CONTEXT_CATALOG_SHA256 = "347606fe288e231b5e14a6ce212b3db75b9c7fd2bd47ee4575a4b6dd337be7a2"
 TOKEN_INSTANCE_STATE_CATALOG_SHA256 = "6cb28c2b13132efbf420622fa4a51ffab482694e4cb3aac395fa291c4bc8e439"
-CURRENT_CATALOG_SHA256 = "e6f33c04464cd3792e978ace0f39b60bbb49d9b9ab822e61571cf04896ba6aa1"
+ACCESS_POLICY_CATALOG_SHA256 = "e6f33c04464cd3792e978ace0f39b60bbb49d9b9ab822e61571cf04896ba6aa1"
+CURRENT_CATALOG_SHA256 = "3580a6a3d5b51d2406958f16e8c65b93cf98c887c2641592d32351776dd4cfb1"
 REVISION_CATALOG_SHA256 = {
     INITIAL_REVISION: ALPHA_CATALOG_SHA256,
     CAMPAIGN_CONTEXT_REVISION: CAMPAIGN_CONTEXT_CATALOG_SHA256,
     TOKEN_INSTANCE_STATE_REVISION: TOKEN_INSTANCE_STATE_CATALOG_SHA256,
+    ACCESS_POLICY_REVISION: ACCESS_POLICY_CATALOG_SHA256,
     CURRENT_REVISION: CURRENT_CATALOG_SHA256,
 }
 HISTORICAL_REVISIONS = frozenset({
     INITIAL_REVISION,
     CAMPAIGN_CONTEXT_REVISION,
     TOKEN_INSTANCE_STATE_REVISION,
+    ACCESS_POLICY_REVISION,
 })
 
 
@@ -155,7 +159,7 @@ def inspect_schema(connection: sqlite3.Connection) -> SchemaState:
             return state
         if connection.execute("PRAGMA main.foreign_key_check").fetchone() is not None:
             return SchemaState.INVALID
-        if state is SchemaState.CURRENT and not access_policy_integrity_valid(connection):
+        if (state is SchemaState.CURRENT or state is SchemaState.LEGACY_REVISION and schema_revision(connection) == ACCESS_POLICY_REVISION) and not access_policy_integrity_valid(connection):
             return SchemaState.INVALID
         return state
     except sqlite3.DatabaseError:

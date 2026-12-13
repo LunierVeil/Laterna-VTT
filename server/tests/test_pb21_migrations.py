@@ -340,7 +340,7 @@ def test_catalog_fingerprints_are_distinct_and_frozen():
         TOKEN_INSTANCE_STATE_CATALOG_SHA256,
         CURRENT_CATALOG_SHA256,
     }) == 4
-    assert CURRENT_REVISION == "0004_access_policy"
+    assert CURRENT_REVISION == "0005_persisted_lighting"
     assert TOKEN_INSTANCE_STATE_REVISION == "0003_token_instance_state"
     assert CAMPAIGN_CONTEXT_REVISION == "0002_campaign_context"
     assert INITIAL_REVISION == "0001_alpha_baseline"

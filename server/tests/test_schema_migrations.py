@@ -35,7 +35,7 @@ def test_graph_has_one_initial_head():
     assert graph.get_heads() == [CURRENT_REVISION]
     assert graph.get_bases() == [INITIAL_REVISION]
     assert [revision.revision for revision in graph.walk_revisions()] == [
-        CURRENT_REVISION, TOKEN_INSTANCE_STATE_REVISION, CAMPAIGN_CONTEXT_REVISION, INITIAL_REVISION,
+        CURRENT_REVISION, "0004_access_policy", TOKEN_INSTANCE_STATE_REVISION, CAMPAIGN_CONTEXT_REVISION, INITIAL_REVISION,
     ]
 
 

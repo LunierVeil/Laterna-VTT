@@ -102,7 +102,7 @@ export interface Combat {
 
 export interface VisualLighting {
   ambient: "none" | "full";
-  sources: {x: number; y: number; radius: number}[];
+  sources: {x: number; y: number; radius: number; bright_radius?:number}[];
 }
 
 export interface Scene {
@@ -120,7 +120,8 @@ export interface Scene {
   /** Ручной туман: прямоугольники в пикселях сцены. */
   fog?: FogRect[];
   /** Opt-in public ephemeral visuals; never an entity access predicate. */
-  visuals?: {settings: VisualLighting | null; observer_id: string | null};
+  visuals?: {settings: VisualLighting | null; observer_id: string | null; observers?:{x:number;y:number;range:number|null}[]};
+  lighting?:{settings:{ambient:"none"|"full"}|null;names?:Record<string,string>;sources:{id:string;anchor_kind:"scene"|"token";token_id:string|null;x:number|null;y:number|null;bright_radius:number;dim_radius:number;enabled:boolean;visibility:"public"|"gm"}[];visions:Record<string,{enabled:boolean;range:number|null}|null>};
   messages: Message[];
 }
 

@@ -1,4 +1,4 @@
-from .conftest import create_alpha_schema
+from .conftest import create_alpha_schema, historical_scene
 import errno
 import json
 from pathlib import Path
@@ -36,7 +36,7 @@ def storage(tmp_path):
         campaign = Campaign(name="Original")
         session.add(campaign)
         session.flush()
-        scene = Scene(campaign_id=campaign.id, name="Original scene")
+        scene = historical_scene(campaign_id=campaign.id, name="Original scene")
         session.add(scene)
         session.flush()
         campaign.active_scene_id = scene.id

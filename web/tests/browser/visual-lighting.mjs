@@ -8,7 +8,7 @@ import {promisify} from 'node:util';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
-import {browser,base,api,gm,player,control,dir,sceneId,setSceneId,command,probe,pageFor,until,stageToken} from './fixture.mjs';
+import {browser,base,api,gm,player,control,dir,sceneId,setSceneId,command,probe,restartServer,pageFor,until,stageToken} from './fixture.mjs';
 assert.equal(process.env.LANTERNA_EXPERIMENTAL_VISIBILITY,'1');
 
 async function pixel(page,x,y){return page.evaluate(({x,y})=>{
@@ -197,6 +197,109 @@ test('PB03: real light, personal FoW, doors, movement, manual fog and lifecycle'
  assert.deepEqual(await left.evaluate(()=>{window.heldVisual.splice(0).forEach(f=>f());const v=window.oldVisual;return {destroyed:v.texture.destroyed,width:v.canvas.width,pending:v.pending};}),{destroyed:true,width:0,pending:null});
  assert.equal(await left.evaluate(()=>Boolean(window.observedStage.visualLayer?.sprite.visible)),false,'empty scene has no old light mask');
  await command('scene.activate',{id:sceneId});await until(()=>left.evaluate(()=>window.observedStage?.visualLayer?.updates>0),'original scene lighting restored');
+ // PB14: actual persisted bright/dim/darkness, moving anchor and restart.
+ const canonical=async payload=>command('scene.lighting',payload);
+ await canonical({op:'scene',settings:{ambient:'full'}});
+ await canonical({op:'vision',token_id:tokens[0].id,enabled:true,range:null});
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.observers?.length===1),'canonical personal observer');
+ await left.evaluate(()=>{window.observedStage.world.scale.set(1);window.observedStage.world.position.set(100,100);});
+ await command('token.move',{id:tokens[0].id,x:100,y:200});
+ await lit(left,120,260);const full=await pixel(left,120,260);
+ // Real GM form: canonical hydration, patch-only save, rejection and reset.
+ await master.getByText('Сохраняемый свет и зрение',{exact:true}).click();
+ const panel=master.locator('details').filter({has:master.getByText('Сохраняемый свет и зрение',{exact:true})}).last();
+ const save=panel.getByRole('button',{name:'Сохранить источник',exact:true});
+ const ready=()=>until(()=>save.isEnabled(),'lighting workflow authoritatively reconciled');
+ const saved=async()=> (await (await gm.request.get(`${api}/api/scenes/${sceneId}`)).json()).lighting;
+ await ready();
+ await panel.getByLabel('X',{exact:true}).fill('120');await panel.getByLabel('Y',{exact:true}).fill('210');
+ await panel.getByLabel('Bright radius',{exact:true}).fill('20');await panel.getByLabel('Dim outer radius',{exact:true}).fill('90');
+ await panel.getByLabel('Видимость источника',{exact:true}).selectOption('gm');
+ await panel.getByLabel('Источник включён',{exact:true}).uncheck();
+ await save.click();await ready();
+ const privateSource=(await saved()).sources[0];
+ assert.equal(privateSource.visibility,'gm');assert.equal(privateSource.enabled,false);
+ await panel.getByLabel('Выбор источника').selectOption(privateSource.id);
+ assert.equal(await panel.getByLabel('X',{exact:true}).inputValue(),'120');
+ assert.equal(await panel.getByLabel('Видимость источника').inputValue(),'gm');
+ assert.equal(await panel.getByLabel('Источник включён').isChecked(),false);
+ await panel.getByLabel('Dim outer radius').fill('95');await save.click();await ready();
+ assert.deepEqual((await saved()).sources[0],{...privateSource,dim_radius:95});
+ // Canonical multi-tab update discards a stale private/public draft.
+ await panel.getByLabel('Видимость источника').selectOption('public');
+ await canonical({op:'update',id:privateSource.id,source:{bright_radius:21}});
+ await until(async()=>await panel.getByLabel('Bright radius').inputValue()==='21','new canonical source hydrates draft');
+ assert.equal(await panel.getByLabel('Видимость источника').inputValue(),'gm');
+ await panel.getByLabel('Видимость источника').selectOption('public');await save.click();await ready();
+ assert.equal((await saved()).sources[0].visibility,'public');
+ await panel.getByLabel('Привязка').selectOption('token');await panel.getByLabel('Токен',{exact:true}).selectOption(tokens[0].id);
+ await save.click();await ready();
+ assert.equal((await saved()).sources[0].token_id,tokens[0].id);
+ assert.equal((await saved()).sources[0].enabled,false);
+ // Rejection while connected resets the draft to the authoritative source.
+ await panel.getByLabel('Bright radius').fill('500');await save.click();
+ await ready();assert.equal(await panel.getByLabel('Bright radius').inputValue(),'21');
+ const visionToggle=panel.getByRole('button',{name:'Зрение: Light PC 0',exact:true});
+ await visionToggle.click();await ready();assert.equal((await saved()).visions[tokens[0].id].enabled,false);
+ await visionToggle.click();await ready();assert.equal((await saved()).visions[tokens[0].id].enabled,true);
+ const range=panel.getByLabel('Дальность: Light PC 0',{exact:true});
+ await range.fill('250');await range.press('Tab');await ready();
+ assert.equal((await saved()).visions[tokens[0].id].range,250);
+ await canonical({op:'vision',token_id:tokens[0].id,enabled:true,range:null});
+ await until(async()=>await range.inputValue()==='','canonical vision replaces range draft');
+ // A matching ACK cannot unlock while the canonical HTTP and WS reads are held.
+ let hold=true,held=[],ackCount=0,sentLighting=[];let releaseRead;
+ const readGate=new Promise(r=>releaseRead=r);
+ await master.route('**/api/scenes/*',async route=>{if(hold)await readGate;await route.continue();});
+ await master.routeWebSocket('**/ws/scene/**',ws=>{const server=ws.connectToServer();ws.onMessage(raw=>{const c=JSON.parse(String(raw));if(c.name==='scene.lighting')sentLighting.push(c);server.send(raw);});server.onMessage(raw=>{
+  const m=JSON.parse(String(raw));if(m.type==='event'&&m.name==='scene.updated')ackCount++;
+  if(hold&&m.type==='snapshot')held.push(()=>ws.send(raw));else ws.send(raw);
+ });});
+ // Reconnect once to install the delivery harness, before the target mutation.
+ hold=false;releaseRead();await master.reload();await master.locator('canvas').waitFor();
+ await master.getByRole('tab',{name:'Сцены',exact:true}).click();await master.locator('.scene-settings > summary').click();
+ await master.getByText('Сохраняемый свет и зрение',{exact:true}).click();await ready();
+ await panel.getByLabel('Выбор источника').selectOption(privateSource.id);
+ hold=true;let releaseNext;const nextRead=new Promise(r=>releaseNext=r);
+ await master.unroute('**/api/scenes/*');
+ await master.route('**/api/scenes/*',async route=>{if(hold)await nextRead;await route.continue();});
+ const priorAck=ackCount;await panel.getByLabel('Dim outer radius').fill('96');await save.click();
+ await until(()=>ackCount>priorAck&&held.length>0,'successful ACK and held authoritative lighting');
+ assert.equal(await save.isEnabled(),false,'ACK alone cannot enable stale form');
+ hold=false;releaseNext();held.splice(0).forEach(f=>f());await ready();
+ assert.equal(await panel.getByLabel('Dim outer radius').inputValue(),'96');
+ const sentBeforeDisconnect=sentLighting.length;
+ await panel.getByLabel('Dim outer radius').fill('999');
+ await master.evaluate(()=>window.sceneSockets.findLast(s=>s.readyState===1).close());
+ await until(async()=>await save.isEnabled()&&await panel.getByLabel('Dim outer radius').inputValue()!=='999','disconnect clears unreplayed draft');
+ assert.equal((await saved()).sources[0].dim_radius,96);
+ assert.equal(sentLighting.length,sentBeforeDisconnect,'reconnect does not replay lighting commands');
+ // A controlled local send refusal must discard the draft, with read-only recovery.
+ await master.evaluate(async()=>{const {SceneSocket}=await import('/src/shared/api/scene-socket.ts');const send=SceneSocket.prototype.send;SceneSocket.prototype.send=function(name,...args){if(name==='scene.lighting'){SceneSocket.prototype.send=send;return '';}return send.call(this,name,...args);};});
+ await panel.getByLabel('Выбор источника').selectOption(privateSource.id);
+ await panel.getByLabel('Dim outer radius').fill('500');await save.click();
+ await ready();assert.equal(sentLighting.length,sentBeforeDisconnect,'failed send is never replayed');
+ assert.equal((await saved()).sources[0].dim_radius,96);
+ await canonical({op:'delete',id:privateSource.id});
+ const source={anchor_kind:'scene',x:100,y:200,bright_radius:30,dim_radius:200,enabled:true,visibility:'public'};
+ await canonical({op:'create',source});
+ await canonical({op:'scene',settings:{ambient:'none'}});
+ await until(async()=>{const v=await pixel(left,120,260);return v>5&&v<full-5;},'actual DIM distinct from BRIGHT');
+ const metadata=await(await gm.request.get(`${api}/api/scenes/${sceneId}`)).json();const sourceId=metadata.lighting.sources[0].id;
+ await left.evaluate(()=>{const v=window.observedStage.visualLayer;window.persistedReceive=v.worker.onmessage;window.persistedHeld=[];v.worker.onmessage=e=>window.persistedHeld.push(e);});
+ await canonical({op:'update',id:sourceId,source:{dim_radius:201}});
+ await until(()=>left.evaluate(()=>window.persistedHeld.length>0),'persisted worker response held');
+ await canonical({op:'update',id:sourceId,source:{...source,visibility:'gm'}});
+ await until(()=>left.evaluate(()=>window.observedStage.visualState.settings.sources.length===0),'new canonical private field before stale worker delivery');
+ assert.equal(await left.evaluate(()=>{const v=window.observedStage.visualLayer,before=v.updates,e=window.persistedHeld.shift();v.worker.onmessage=window.persistedReceive;window.persistedReceive(e);return v.updates===before&&e.data.generation<v.generation;}),true,'stale persisted worker generation cannot paint');
+ await dark(left,120,260);
+ await canonical({op:'update',id:sourceId,source:{...source,anchor_kind:'token',token_id:tokens[0].id}});
+ await command('token.move',{id:tokens[0].id,x:110,y:200});
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.settings?.sources?.[0]?.x===110),'token-center light follows authoritative movement');
+ await restartServer();await left.reload();await paint(left);
+ await until(()=>left.evaluate(()=>window.observedStage.visualState?.settings?.sources?.[0]?.x===110),'persisted source survives restart/reconnect');
+ await canonical({op:'scene',settings:null});
+
 });
 
 test('PB03: PB00 30/200/15 baseline, stable renderer and worker disposal',{timeout:120000},async()=>{
@@ -244,8 +347,21 @@ test('PB03: PB00 30/200/15 baseline, stable renderer and worker disposal',{timeo
    samples:values,sendToEvent:distribution(values.map(s=>s.sendToEvent)),
    eventToMask:distribution(values.map(s=>s.eventToMask)),sendToMask:distribution(values.map(s=>s.sendToMask)),
   }]));
+  // Same workload, persisted Model B; retain legacy samples as local comparator.
+  await command('scene.lighting',{op:'scene',settings:{ambient:'none'}});
+  for(const light of sources)await command('scene.lighting',{op:'create',source:{anchor_kind:'scene',x:light.x,y:light.y,bright_radius:300,dim_radius:700,enabled:true,visibility:'public'}});
+  const canonicalScene=await(await gm.request.get(`${api}/api/scenes/${sid}`)).json();
+  const canonicalSource=canonicalScene.lighting.sources[0];
+  const persistedSamples=[];
+  for(let i=0;i<8;i++){
+   const start=performance.now(),before=await master.evaluate(()=>window.observedStage.visualLayer.updates);
+   await command('scene.lighting',{op:'update',id:canonicalSource.id,source:{...canonicalSource,dim_radius:710+i}});
+   await until(()=>master.evaluate(({before,radius})=>window.observedStage.visualLayer.updates>before&&window.observedStage.visualState.settings.sources.some(s=>s.radius===radius),{before,radius:710+i}),'persisted settings authoritative paint');
+   persistedSamples.push({roundTripPaintMs:performance.now()-start,...await master.evaluate(()=>window.observedStage.visualLayer.timings.at(-1))});
+  }
+  assert.equal(await master.evaluate(()=>window.benchRenderer===window.observedStage.app.renderer),true);
   const report={platform:platform(),cpu:cpus()[0].model,wallCount:200,tokenCount:30,sourceCount:15,samples,
-   workerMs:distribution(samples.map(s=>s.cpu)),paintMs:distribution(samples.map(s=>s.paint)),geometryMs,heapBefore,heapAfter,
+   persistedSamples,persistedWorkerMs:distribution(persistedSamples.map(s=>s.cpu)),persistedPaintMs:distribution(persistedSamples.map(s=>s.paint)),persistedRoundTripPaintMs:distribution(persistedSamples.map(s=>s.roundTripPaintMs)),workerMs:distribution(samples.map(s=>s.cpu)),paintMs:distribution(samples.map(s=>s.paint)),geometryMs,heapBefore,heapAfter,
    limitations:'Local headless Chromium, 8 warm runs, no FPS/SLA or GPU-memory claim; heap includes Pixi/JS caches.'};
   const out=process.env.BROWSER_RESULTS_DIR||resolve(tmpdir(),'laterna-browser-results','visual-lighting.mjs');await mkdir(out,{recursive:true});await writeFile(resolve(out,'performance.json'),JSON.stringify(report,null,2));console.log('PB03 baseline',JSON.stringify(report));
   await master.close();await until(async()=>await workers()===beforeWorkers,'owned worker terminates when page closes');

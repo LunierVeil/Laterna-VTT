@@ -41,6 +41,11 @@ def create_command_dispatcher(
             return
 
         if command.name == "scene.visuals":
+            async with projection_session() as check_db:
+                current_scene=await check_db.get(Scene,scene_id)
+            if current_scene is not None and current_scene.lighting_json is not None:
+                await hub.send(websocket, protocol.error("используйте сохраняемый свет",command.id))
+                return
             if not config.EXPERIMENTAL_VISIBILITY or not actor.is_gm:
                 await hub.send(websocket, protocol.error("свет доступен только ГМ в экспериментальном режиме", command.id))
                 return
@@ -136,7 +141,8 @@ def create_command_dispatcher(
                 try:
                     if command.name.startswith("combat."):
                         _require_gm(actor, "инициативой управляет только ГМ")
-                    if config.EXPERIMENTAL_VISIBILITY and not await command_target_visible(db, scene, actor, command.name, command.payload):
+                    from .persisted_lighting import required
+                    if await required(db,scene_id) and not await command_target_visible(db, scene, actor, command.name, command.payload):
                         raise CommandError("объект недоступен")
                     if scene.campaign_id != actor.campaign_id or not await scene_links_valid(db, scene):
                         raise CommandError("сцена недоступна")

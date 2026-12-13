@@ -116,3 +116,18 @@ def finite_gameplay_grants(client,monkeypatch):
     # cleanup, and keeps its production runtime alive for admission/receipts.
     with finite_gameplay_grant_scope(client) as track:
         yield track
+
+
+def historical_scene(**values):
+    """Seed frozen pre-PB14 scenes without referring to a future column.
+
+    Keep historical DDL and all existing mapped defaults; exclude only the new
+    property from this fixture-only INSERT mapper. Runtime models stay unchanged.
+    """
+    from sqlalchemy.orm import registry
+    from app.models import Scene
+    mapping = registry()
+    class HistoricalScene:
+        pass
+    mapping.map_imperatively(HistoricalScene, Scene.__table__, exclude_properties=['lighting_json'])
+    return HistoricalScene(**values)
