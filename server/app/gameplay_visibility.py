@@ -204,6 +204,14 @@ def calculate_lighting(frame,actor,destination=None):
             return not fog.contains_point(regions,x,y) and any((limit is None or hypot(t.x-x,t.y-y)<=limit) and geometry.point_sight((t.x,t.y),(x,y)).state is SightState.CLEAR for t,limit in observers)
         sources=[]
         tokens={t.id:t for t in frame.tokens}
+        # Structural integrity precedes recipient exclusion: corruption is not
+        # an empty light field, especially with ambient full. The capture is
+        # scene-scoped, so a foreign FK-valid token is missing here too.
+        for row in frame.sources:
+            if row['anchor_kind']=='token' and row['token_id'] not in tokens:
+                raise ValueError('invalid authoritative light anchor')
+            if row['anchor_kind'] not in ('token','scene'):
+                raise ValueError('invalid authoritative anchor kind')
         for row in frame.sources:
             if (not actor.is_gm and row['visibility']!='public') or not row['enabled']:continue
             if row['anchor_kind']=='token':

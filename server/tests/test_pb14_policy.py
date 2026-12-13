@@ -180,3 +180,158 @@ def test_actual_token_anchor_create_and_delete_cascade_without_fk_pragma(client,
         assert any(s['token_id']==tid for s in client.get(f'/api/scenes/{sid}',headers=gm).json()['lighting']['sources'])
         assert ask(g,'token.remove',{'id':tid})['type']=='event';drain(client)
         assert not any(s['token_id']==tid for s in client.get(f'/api/scenes/{sid}',headers=gm).json()['lighting']['sources'])
+
+
+def test_omitted_or_malformed_settings_cannot_recover_dark_scene(client,monkeypatch):
+    monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',True)
+    gm,gid,sid,player,uid=setup(client)
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+        p.receive_json();p.receive_json()
+        pc=_ws_send(p,'character.create',{})['payload']['character']['id']
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
+        g.receive_json();g.receive_json()
+        ask(g,'token.add',{'x':105,'y':105,'character_id':pc,'owner_id':uid})
+        npc=ask(g,'token.add',{'x':175,'y':105})['payload']['token']['id']
+        assert ask(g,'scene.lighting',{'op':'scene','settings':{'ambient':'none'}})['type']=='event';drain(client)
+        before=client.get(f'/api/scenes/{sid}',headers=gm).json()
+        for payload in [{'op':'scene'},{'op':'scene','settings':False},{'op':'scene','settings':{}},{'op':'scene','settings':[]}]:
+            assert ask(g,'scene.lighting',payload)['type']=='error'
+            assert client.get(f'/api/scenes/{sid}',headers=gm).json()==before
+            with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+                projection=p.receive_json();p.receive_json()
+                assert npc not in str(projection)
+        monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',False)
+        assert ask(g,'scene.lighting',{'op':'scene'})['type']=='error'
+        assert ask(g,'scene.lighting',{'op':'scene','settings':None})['type']=='event';drain(client)
+        assert client.get(f'/api/scenes/{sid}',headers=gm).json()['lighting']['settings'] is None
+
+
+@pytest.mark.parametrize('missing',[False,True])
+def test_corrupt_fk_valid_foreign_or_missing_anchor_fail_closed(client,monkeypatch,restore_lighting,missing):
+    from app import db as persistence
+    from app.models import Scene,Token,LightSourceRecord
+    from app.campaign_lifecycle import operation,commit
+    monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',True)
+    gm,gid,sid,player,uid=setup(client)
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+        p.receive_json();p.receive_json();pc=_ws_send(p,'character.create',{})['payload']['character']['id']
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
+        g.receive_json();g.receive_json()
+        observer=ask(g,'token.add',{'x':105,'y':105,'character_id':pc,'owner_id':uid})['payload']['token']['id']
+        npc=ask(g,'token.add',{'x':175,'y':105})['payload']['token']['id']
+        for payload in [{'op':'scene','settings':{'ambient':'full'}},{'op':'vision','token_id':observer,'enabled':True,'range':None}]:
+            assert ask(g,'scene.lighting',payload)['type']=='event';drain(client)
+    assert npc in str(client.get(f'/api/scenes/{sid}',headers=player).json())
+    # Defensive corruption injection, not a reachable command. Foreign token
+    # exists and satisfies ordinary FK constraints; only scene ownership is bad.
+    async def inject():
+        async with operation():
+            async with persistence.SessionLocal() as db:
+                current=await db.get(Scene,sid)
+                foreign=Scene(campaign_id=current.campaign_id,name='PB14 foreign');db.add(foreign);await db.flush()
+                t=Token(scene_id=foreign.id,x=105,y=105);db.add(t);await db.flush()
+                row=LightSourceRecord(scene_id=sid,anchor_kind='token',token_id='absent' if missing else t.id,bright_radius=1,dim_radius=100,enabled=True,visibility='gm')
+                db.add(row);await commit(db);return foreign.id
+    foreign=client.portal.call(inject)
+    try:
+        view=client.get(f'/api/scenes/{sid}',headers=player).json()
+        assert npc not in str(view) and 'lighting' not in view
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+            assert npc not in str(p.receive_json());p.receive_json()
+    finally:
+        async def cleanup():
+            from sqlalchemy import delete
+            async with operation():
+                async with persistence.SessionLocal() as db:
+                    await db.execute(delete(LightSourceRecord).where(LightSourceRecord.scene_id==sid))
+                    await db.execute(delete(Token).where(Token.scene_id==foreign))
+                    await db.execute(delete(Scene).where(Scene.id==foreign));await commit(db)
+        client.portal.call(cleanup)
+
+
+def test_two_players_live_personal_union_anchor_transitions_and_acl(client,monkeypatch):
+    from .test_access_policy_b1 import _create_player
+    monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',True)
+    gm,gid,sid,alice,aid=setup(client)
+    bob,bid=_create_player(client,gm,sid,'PB14 second player')
+    pcs=[]
+    for headers in [alice,bob,alice]:
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=headers) as p:
+            p.receive_json();p.receive_json();pcs.append(_ws_send(p,'character.create',{})['payload']['character']['id'])
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
+        g.receive_json();g.receive_json()
+        def cmd(name,payload):
+            result=ask(g,name,payload);assert result['type'] in ('event','reply'),result;drain(client);return result
+        observers=[cmd('token.add',{'x':x,'y':105,'character_id':pc,'owner_id':uid})['payload']['token']['id'] for pc,uid,x in zip(pcs,[aid,bid,aid],[105,700,245])]
+        npc=_ws_send(g,'character.create',{'system':'mob'})['payload']['character']['id']
+        cmd('acl.set',{'object_kind':'character','object_id':npc,'mode':'selected','user_ids':[aid]})
+        tid=cmd('token.add',{'x':280,'y':105,'character_id':npc})['payload']['token']['id']
+        cmd('scene.lighting',{'op':'scene','settings':{'ambient':'none'}})
+        for oid in observers:cmd('scene.lighting',{'op':'vision','token_id':oid,'enabled':True,'range':100})
+        cmd('scene.lighting',{'op':'create','source':{'anchor_kind':'token','token_id':tid,'bright_radius':10,'dim_radius':80,'enabled':True,'visibility':'public'}})
+        def view(headers):return client.get(f'/api/scenes/{sid}',headers=headers).json()
+        def ids(headers):return [t['id'] for t in view(headers)['tokens']]
+        assert tid in ids(alice) and tid not in ids(bob)
+        assert client.get(f'/api/characters/{npc}',headers=alice).status_code==200
+        source=client.get(f'/api/scenes/{sid}',headers=gm).json()['lighting']['sources'][0]['id']
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=alice) as live:
+            assert tid in str(live.receive_json());live.receive_json()
+            cmd('scene.lighting',{'op':'update','id':source,'source':{'visibility':'gm'}})
+            while True:
+                m=live.receive_json()
+                if m['type']=='snapshot':break
+            assert tid not in str(m) and source not in str(m)
+        assert client.get(f'/api/characters/{npc}',headers=alice).status_code==200
+        cmd('scene.lighting',{'op':'update','id':source,'source':{'visibility':'public'}})
+        cmd('scene.lighting',{'op':'vision','token_id':observers[2],'enabled':False,'range':100})
+        assert tid not in ids(alice)
+        cmd('token.move',{'id':observers[1],'x':315,'y':105})
+        assert tid in ids(bob) and tid not in ids(alice)
+        # Valid but independently excluded anchors cannot illuminate anything.
+        for name,payload in [('fog.cover',{'x':275,'y':100,'w':10,'h':10}),('fog.clear',{}),('token.update',{'id':tid,'layer':'gm'})]:
+            cmd(name,payload)
+            if name!='fog.clear':
+                public=view(bob)
+                assert not public['visuals']['settings']['sources'] and tid not in str(public) and source not in str(public)
+        saved=client.get(f'/api/scenes/{sid}',headers=gm).json()
+        assert next(t for t in saved['tokens'] if t['id']==tid)['layer']=='gm'
+
+
+@pytest.mark.parametrize('change',['light','observer'])
+def test_committed_change_fences_stale_player_frame_and_fresh_reconnect(client,monkeypatch,change):
+    from app import main
+    from app.handlers import HANDLERS
+    from app.hub import hub
+    from starlette.websockets import WebSocketDisconnect
+    monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',True)
+    gm,gid,sid,player,uid=setup(client)
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+        p.receive_json();p.receive_json();pc=_ws_send(p,'character.create',{})['payload']['character']['id']
+    with client.websocket_connect(f'/ws/scene/{sid}',headers=gm) as g:
+        g.receive_json();g.receive_json()
+        observer=ask(g,'token.add',{'x':105,'y':105,'character_id':pc,'owner_id':uid})['payload']['token']['id']
+        npc=ask(g,'token.add',{'x':175,'y':105})['payload']['token']['id']
+        for payload in [{'op':'scene','settings':{'ambient':'full'}},{'op':'vision','token_id':observer,'enabled':True,'range':None}]:
+            assert ask(g,'scene.lighting',payload)['type']=='event';drain(client)
+        original=HANDLERS['scene.lighting']
+        async def enqueue(db,scene,actor,payload):
+            _,peer,viewer=next(t for t in hub.transports() if t[2].id==uid)
+            stale=await main.capture_initial(db,sid,viewer)
+            assert npc in str(stale),'stale frame actually contains previously authorized NPC'
+            assert await hub.send(peer,stale)
+            return await original(db,scene,actor,payload)
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as p:
+            assert npc in str(p.receive_json());p.receive_json();drain(client)
+            with monkeypatch.context() as patch:
+                patch.setitem(HANDLERS,'scene.lighting',enqueue)
+                payload={'op':'scene','settings':{'ambient':'none'}} if change=='light' else {'op':'vision','token_id':observer,'enabled':False,'range':None}
+                assert ask(g,'scene.lighting',payload)['type']=='event'
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    while True:
+                        msg=p.receive_json()
+                        assert npc not in str(msg),'stale NPC frame escaped actual-send fence'
+                assert closed.value.code==1013
+        drain(client)
+        assert npc not in str(client.get(f'/api/scenes/{sid}',headers=player).json())
+        with client.websocket_connect(f'/ws/scene/{sid}',headers=player) as fresh:
+            assert npc not in str(fresh.receive_json());fresh.receive_json()

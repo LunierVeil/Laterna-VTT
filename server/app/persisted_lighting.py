@@ -17,7 +17,8 @@ async def mutate(db,scene,actor,payload):
     if not actor.is_gm:raise CommandError('светом управляет только ГМ')
     op=payload.get('op')
     if op=='scene':
-        settings=payload.get('settings')
+        if 'settings' not in payload:raise CommandError('нужно явно указать settings')
+        settings=payload['settings']
         if settings is None:scene.lighting_json=None
         else:
             if not config.EXPERIMENTAL_VISIBILITY:raise CommandError('расчёт света недоступен')

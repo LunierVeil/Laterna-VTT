@@ -77,3 +77,17 @@ def test_opted_in_invalid_geometry_and_budget_never_broaden(monkeypatch):
         assert los.calculate(broken,Actor('a','A')).ids==frozenset({'pc'})
     monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',False)
     assert los.calculate(frame,Actor('a','A')).ids==frozenset({'pc'})
+
+
+@pytest.mark.parametrize('private',[False,True])
+def test_corrupt_token_reference_cannot_fall_back_to_ambient_full(monkeypatch,private):
+    from app import config,gameplay_visibility as los
+    from app.roles import Actor
+    monkeypatch.setattr(config,'EXPERIMENTAL_VISIBILITY',True)
+    pc=los.Target('pc',10,10,'tokens','a','pc','dnd5e','a','{"enabled":true,"range":null}')
+    npc=los.Target('npc',20,10,'tokens',None,'npc','mob',None)
+    source=dict(anchor_kind='token',token_id='missing-or-foreign',x=None,y=None,bright_radius=1,dim_radius=20,enabled=True,visibility='gm' if private else 'public')
+    frame=los.Capture('s','c',100,100,0,'[]',(pc,npc),(),'stamp',False,'{"ambient":"full"}',(source,))
+    result=los.calculate(frame,Actor('a','A'))
+    assert result.ids==frozenset({'pc'})
+    assert result.status=='unavailable' and result.visuals is None

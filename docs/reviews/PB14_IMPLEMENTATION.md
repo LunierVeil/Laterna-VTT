@@ -181,3 +181,99 @@ Fast CI IDs and exact HEAD will be registered in the Draft PR after publication;
 Previous publication attempts were blocked before execution by permission-review
 timeouts; current publication/CI evidence belongs in the PR conversation. Final independent review
 and non-Draft Full CI remain NEEDS TEST before any owner-authorized merge.
+
+## Correction 01 — F01–F04
+
+Reviewed previous HEAD: `a5b1b1cafaf0361b550e4ec07dd1acbfa799d158`.
+BASE remains `7b5726a582eb04eebf2aaaee6ae7df5eb32c0caf`. Corrected HEAD and fresh
+Fast push/PR run evidence are recorded in the PR conversation, avoiding a
+self-referential commit hash. This section supersedes the earlier UI coverage
+limitation and pending-publication statements above.
+
+### Causes and minimal changes
+
+- **F01:** `payload.get('settings')` conflated omission with explicit null.
+  The admitted GM handler now requires presence before interpreting null. Real
+  WS regression `test_pb14_policy.py::test_omitted_or_malformed_settings_cannot_recover_dark_scene`
+  asserts errors for omitted/malformed input, exact scene equality (including seq
+  and configuration), protected player handshake and explicit flag-off recovery.
+  Existing flag-on/flag-off explicit null coverage remains intact.
+- **F02:** the source form did not hydrate selected canonical records and submitted
+  defaults for every field. Create and edit are now distinct; canonical source
+  changes remount local drafts, and edit submits only changed fields. Unchanged
+  coordinates, anchor, radii, visibility and disabled state survive radius edits.
+  Vision range drafts also remount on canonical changes. Matching errors discard
+  drafts and reload the selected source. Real socket availability and send refusal
+  are checked. ACK alone cannot settle pending: a same-scene authoritative read or
+  snapshot must reach its committed seq. Ticket fencing prevents late HTTP from
+  overwriting newer snapshots. Disconnect/context reset clears data/drafts/pending;
+  one 10-second bounded local workflow uses existing read-only resync without
+  mutation replay when ACK/read is lost. No global state or new transport.
+- **F03:** absent scene-scoped token anchors were silently skipped, allowing ambient
+  full to authorize from corrupt configuration. Structural anchor validation now
+  precedes recipient exclusion; invalid references yield own-only/unavailable.
+  Valid GM-private or independently excluded anchors remain excluded without
+  revealing metadata. No schema/migration change. Unit cases include private and
+  public corrupt references. Real HTTP/WS defensive fault injection:
+  `test_pb14_policy.py::test_corrupt_fk_valid_foreign_or_missing_anchor_fail_closed[False/True]`;
+  the foreign token actually exists in another scene and satisfies ordinary FK.
+  Injected records are cleaned in finally; this is not a reachable command path.
+- **F04:** runtime evidence extends existing PB14 fixtures and the existing PB03
+  browser probe identities. No new browser inventory identity; 45+9 retained.
+
+### Runtime acceptance evidence
+
+All backend node IDs below are under `server/tests/`.
+
+| Requirement | Executed evidence |
+| --- | --- |
+| Independent two-player discovery/loss; multiple-PC personal union; pre-existing independent Character ACL | `test_pb14_policy.py::test_two_players_live_personal_union_anchor_transitions_and_acl`: actual REST/WS, second Alice PC enables discovery, disabling it removes discovery, moving Bob enables Bob only; selected Character ACL established before darkness survives |
+| Hidden/GM-layer/ineligible token anchors cannot illuminate or disclose source identities | Same real two-player test: manual fog, explicit GM-layer transition, player visual sources empty; no target/source IDs; canonical GM layer is changed only by the explicit GM command. Unit `test_pb14_lighting.py::test_pre_light_anchor_eligibility_personal_union_and_secrecy` retains out-of-range exclusion |
+| Previously delivered token removed live | Same test receives actual player snapshot after public-to-GM light change and asserts target and source IDs absent |
+| Queued stale player projection fails at actual send; authorized reconnect | `test_pb14_policy.py::test_committed_change_fences_stale_player_frame_and_fresh_reconnect[light/observer]`: real handshake contains NPC, controlled queued witnessed frame contains NPC, committed mutation invalidates it, intended boundary closes 1013; no stale NPC frame; fresh HTTP/WS denies NPC |
+| Independent media bases vs loss of visibility-only final basis | Existing `test_pb14_policy.py::test_darkness_media_denial_preserves_independent_acl[original/thumbnail/preview]`: real HTTP 200 → 404 on darkness; independent Character ACL restores authorized media |
+| Actual form creation/editing/reconciliation and renderer transitions | `web/tests/browser/visual-lighting.mjs`, existing `PB03: real light, personal FoW, doors, movement, manual fog and lifecycle`: private disabled creation, canonical selection, radius-only preservation, stale visibility draft reset, explicit public change, token selection, real rejection, actual vision enable/disable/range, canonical range update; successful ACK with both HTTP/snapshot held cannot unlock, delivery reconciles; disconnect discards draft; source movement/restart and Bright/Dim/Darkness retained |
+
+### RED and qualification history
+
+- Behavioral RED before backend changes: 3 failed assertions. Omitted settings
+  returned event rather than error; both corrupt-reference variants included NPC
+  instead of own-only. An earlier sandbox run emitted no result and was terminated;
+  it is not RED/PASS evidence. Permitted isolated runtime completed RED in 0.82s.
+- Focused backend after correction: 20 PASS (9.26s); added player-fence variants
+  2 PASS (1.68s). Full backend below includes all final backend cases.
+- One new two-player fixture initially sent token.update using a nonexistent `set`
+  wrapper. Its expected empty source assertion failed. Corrected to the actual
+  flat `layer` wire field; assertions unchanged.
+- Chromium initial setup failed because `/usr/bin/chromium` is absent; pinned
+  Playwright Chromium was used. Next probe exposed a missing exact accessible
+  visibility label; explicit aria-labels correct the existing form. Next behavioral
+  failure was canonical radius `100 != 21` after rejection (selection reset to new
+  source). Selection is now preserved while the rejected draft reloads. Full probe
+  then 2/2 PASS (77.74s), with all previous assertions intact.
+- Complete backend `python -m pytest server/tests -q -n 4 --dist loadfile`:
+  **1572 passed, 2 existing skips**, 87.43s.
+- Complete frontend: **176 PASS**; Python/TypeScript contract **1 PASS**;
+  scripts unittest **54 PASS**; TypeScript + Vite **PASS** (existing chunk-size advisory).
+  Sandbox Node output was file-level only and contract failed without assertion;
+  permitted subprocess runtime provided the actual 176+1 evidence.
+- Chromium scenes **7/7 PASS**. Auth and final focused probe evidence follow in PR.
+- No assertions, inventory, lifecycle timeouts or CI gates weakened. No migration,
+  dependency, private repository, production DataHome or PB15/16/17 change.
+
+Final independent acceptance and non-Draft Full CI remain required. Local headless
+performance samples are synthetic and not a production SLA; accepted limits and
+prior raw performance evidence remain unchanged.
+
+Final follow-up: Chromium auth **7/7 PASS** (115.32s). Focused final real-light
+probe **1/1 PASS** (63.97s), after adding explicit failed-send/no-replay assertions
+and a delayed real persisted worker result: canonical private-light transition
+advances generation before old delivery, old response cannot paint, current dark
+mask subsequently paints. The preceding full standalone probe was **2/2 PASS**;
+unchanged performance identity was not repeated for this test-only follow-up.
+Final TypeScript/Vite PASS, doc links **526 PASS**, `git diff --check` PASS.
+
+Correction scope: seven files (two production backend helpers, one existing UI,
+three existing test/probe files, this report). No other production contracts changed.
+F01–F04 are implemented and locally qualified; closure awaits independent review
+of the corrected SHA. Fresh Fast CI evidence belongs to that exact published SHA.
