@@ -37,6 +37,8 @@ MAX_PNG_METADATA_INFLATED = 4 * 1024 * 1024
 MAX_PIXELS_PER_GRID = 1024
 MAX_COORDINATE = 65_536
 PIXEL_ROUNDING_TOLERANCE = 0.01
+MAX_SCENE_LIGHTS = 15
+MAX_PERSISTED_DIM_RADIUS = 11586.0
 
 Version = Literal["0.2", "0.3"]
 ImageFormat = Literal["PNG", "WEBP"]
@@ -750,3 +752,290 @@ def parse_uvtt(data: bytes) -> UvttImport:
     warnings = tuple(entry for entry in report
                      if entry.disposition in ("unknown", "unsupported", "dropped_invalid"))
     return UvttImport(metadata, grid, image, walls, portals, lights, warnings, report)
+
+
+@dataclass(frozen=True, slots=True)
+class SceneWallDraft:
+    """PB-04 W3 wall/door segment normalized to scene bounds [0, width] x [0, height]."""
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    kind: Literal["wall", "door"]
+    door_state: Literal["closed", "open"]
+    blocks_movement: bool
+    blocks_sight: bool
+    source: Literal["line_of_sight", "objects_line_of_sight", "portals"]
+
+
+@dataclass(frozen=True, slots=True)
+class SceneLightDraft:
+    """PB-14 persisted scene light source candidate (anchor_kind='scene')."""
+
+    anchor_kind: Literal["scene"]
+    x: float
+    y: float
+    bright_radius: float
+    dim_radius: float
+    enabled: bool
+    visibility: Literal["public"]
+
+
+@dataclass(frozen=True, slots=True)
+class UvttScenePlan:
+    """Read-only Laterna PB-04/PB-14 scene projection of a parsed UVTT document.
+
+    Produces no database, filesystem or campaign mutations. PB-18 consumes this
+    plan for GM preview and atomic publication.
+    """
+
+    width: int
+    height: int
+    grid_size: int
+    lighting_ambient: Literal["none"] | None
+    source: UvttImport
+    walls: tuple[SceneWallDraft, ...]
+    lights: tuple[SceneLightDraft, ...]
+    warnings: tuple[Diagnostic, ...]
+    loss_report: tuple[Diagnostic, ...]
+
+
+def _clip_segment(
+    x1: float, y1: float, x2: float, y2: float, width: int, height: int
+) -> tuple[float, float, float, float, bool] | None:
+    """Clip a segment to [0, width] x [0, height] via Liang-Barsky.
+
+    Returns (cx1, cy1, cx2, cy2, was_clipped) or None if outside or zero-length.
+    """
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1), (dx, width - x1), (-dy, y1), (dy, height - y1)):
+        if p == 0.0:
+            if q < 0.0:
+                return None
+            continue
+        r = q / p
+        if p < 0.0:
+            if r > t1:
+                return None
+            if r > t0:
+                t0 = r
+        else:
+            if r < t0:
+                return None
+            if r < t1:
+                t1 = r
+    nx1 = (x1 if t0 == 0.0 else min(max(x1 + t0 * dx, 0.0), float(width))) + 0.0
+    ny1 = (y1 if t0 == 0.0 else min(max(y1 + t0 * dy, 0.0), float(height))) + 0.0
+    nx2 = (x2 if t1 == 1.0 else min(max(x1 + t1 * dx, 0.0), float(width))) + 0.0
+    ny2 = (y2 if t1 == 1.0 else min(max(y1 + t1 * dy, 0.0), float(height))) + 0.0
+    if (nx1, ny1) == (nx2, ny2):
+        return None
+    return nx1, ny1, nx2, ny2, (t0 > 0.0 or t1 < 1.0)
+
+
+def map_uvtt_to_scene(parsed: UvttImport) -> UvttScenePlan:
+    """Map a parsed UVTT import onto PB-04 walls/doors and PB-14 persisted lights.
+
+    Pure read-only transformation with explicit loss reporting for semantics not
+    supported by Laterna's PB-04/PB-14 runtime contracts.
+    """
+    from .line_of_sight import PreparedGeometry, SightState
+
+    width, height = parsed.size_px
+    extra_report: list[Diagnostic] = []
+
+    def add(disposition: Disposition, path: str, code: str, reason: str) -> None:
+        extra_report.append(Diagnostic(disposition, path, code, reason))
+
+    walls: list[SceneWallDraft] = []
+    los_clipped = los_dropped = 0
+    obj_clipped = obj_dropped = obj_kept = 0
+
+    for wall in parsed.walls:
+        for start, end in zip(wall.points_px, wall.points_px[1:]):
+            clipped = _clip_segment(start.x, start.y, end.x, end.y, width, height)
+            if clipped is None:
+                if wall.source == "line_of_sight":
+                    los_dropped += 1
+                else:
+                    obj_dropped += 1
+                continue
+            cx1, cy1, cx2, cy2, was_clipped = clipped
+            if was_clipped:
+                if wall.source == "line_of_sight":
+                    los_clipped += 1
+                else:
+                    obj_clipped += 1
+            if wall.source == "objects_line_of_sight":
+                obj_kept += 1
+            walls.append(
+                SceneWallDraft(
+                    x1=cx1,
+                    y1=cy1,
+                    x2=cx2,
+                    y2=cy2,
+                    kind="wall",
+                    door_state="closed",
+                    blocks_movement=True,
+                    blocks_sight=True,
+                    source=wall.source,
+                )
+            )
+
+    if los_clipped:
+        add("converted", "/line_of_sight", "segments_clipped",
+            f"{los_clipped} wall segment(s) clipped to scene bounds [0, {width}]x[0, {height}]")
+    if los_dropped:
+        add("dropped_invalid", "/line_of_sight", "segments_out_of_bounds",
+            f"{los_dropped} wall segment(s) outside scene bounds dropped")
+    if obj_kept:
+        add("converted", "/objects_line_of_sight", "objects_los_mapped_to_wall",
+            f"{obj_kept} objects_line_of_sight segment(s) mapped to opaque PB-04 walls (blocks sight and movement)")
+    if obj_clipped:
+        add("converted", "/objects_line_of_sight", "segments_clipped",
+            f"{obj_clipped} objects_line_of_sight segment(s) clipped to scene bounds [0, {width}]x[0, {height}]")
+    if obj_dropped:
+        add("dropped_invalid", "/objects_line_of_sight", "segments_out_of_bounds",
+            f"{obj_dropped} objects_line_of_sight segment(s) outside scene bounds dropped")
+
+    portal_clipped = portal_dropped = portal_metadata_loss = 0
+    for portal in parsed.portals:
+        start, end = portal.bounds_px
+        clipped = _clip_segment(start.x, start.y, end.x, end.y, width, height)
+        if clipped is None:
+            portal_dropped += 1
+            continue
+        cx1, cy1, cx2, cy2, was_clipped = clipped
+        if was_clipped:
+            portal_clipped += 1
+        if portal.rotation_rad is not None or portal.freestanding is not None:
+            portal_metadata_loss += 1
+        walls.append(
+            SceneWallDraft(
+                x1=cx1,
+                y1=cy1,
+                x2=cx2,
+                y2=cy2,
+                kind="door",
+                door_state="closed" if portal.closed else "open",
+                blocks_movement=True,
+                blocks_sight=True,
+                source="portals",
+            )
+        )
+
+    if portal_clipped:
+        add("converted", "/portals", "portals_clipped",
+            f"{portal_clipped} portal(s) clipped to scene bounds [0, {width}]x[0, {height}]")
+    if portal_dropped:
+        add("dropped_invalid", "/portals", "portals_out_of_bounds",
+            f"{portal_dropped} portal(s) outside scene bounds dropped")
+    if portal_metadata_loss:
+        add("unsupported", "/portals", "portal_metadata_unsupported",
+            f"PB-04 doors store only endpoints and open/closed state; rotation/freestanding omitted on {portal_metadata_loss} portal(s)")
+
+    opaque_segments = [
+        ((w.x1, w.y1), (w.x2, w.y2))
+        for w in walls
+        if (w.kind == "wall" and w.blocks_sight) or (w.kind == "door" and w.door_state != "open")
+    ]
+    geometry = PreparedGeometry(opaque_segments, width=width, height=height)
+    max_dim_radius = min(math.hypot(width, height), MAX_PERSISTED_DIM_RADIUS)
+
+    lights: list[SceneLightDraft] = []
+    light_out_of_bounds = 0
+    light_cap_exceeded = 0
+    light_radius_clamped = 0
+    light_zero_intensity = 0
+    light_on_obstacle = 0
+    light_color_loss = 0
+    light_intensity_converted = 0
+    light_shadows_loss = 0
+
+    for light in parsed.lights:
+        lx, ly = light.position_px.x, light.position_px.y
+        if not (0.0 <= lx <= width and 0.0 <= ly <= height):
+            light_out_of_bounds += 1
+            continue
+        if len(lights) >= MAX_SCENE_LIGHTS:
+            light_cap_exceeded += 1
+            continue
+        dim_radius = light.range_px
+        if dim_radius > max_dim_radius:
+            dim_radius = max_dim_radius
+            light_radius_clamped += 1
+        enabled = True
+        if light.intensity == 0.0:
+            enabled = False
+            light_zero_intensity += 1
+        elif geometry.point_sight((lx, ly), (lx, ly)).state is SightState.OBSERVER_ON_OBSTACLE:
+            enabled = False
+            light_on_obstacle += 1
+        light_color_loss += 1
+        light_intensity_converted += 1
+        if light.shadows is False:
+            light_shadows_loss += 1
+        lights.append(
+            SceneLightDraft(
+                anchor_kind="scene",
+                x=lx + 0.0,
+                y=ly + 0.0,
+                bright_radius=dim_radius,
+                dim_radius=dim_radius,
+                enabled=enabled,
+                visibility="public",
+            )
+        )
+
+    if light_out_of_bounds:
+        add("dropped_invalid", "/lights", "light_out_of_bounds",
+            f"{light_out_of_bounds} light(s) outside scene bounds [0, {width}]x[0, {height}] dropped")
+    if light_cap_exceeded:
+        add("unsupported", "/lights", "light_limit_exceeded",
+            f"PB-14 supports at most {MAX_SCENE_LIGHTS} persisted lights per scene; {light_cap_exceeded} excess light(s) dropped")
+    if light_radius_clamped:
+        add("converted", "/lights", "light_radius_clamped",
+            f"{light_radius_clamped} light(s) had range clamped to PB-14 scene diagonal limit")
+    if light_zero_intensity:
+        add("converted", "/lights", "light_zero_intensity",
+            f"{light_zero_intensity} zero-intensity light(s) imported as disabled (enabled=false)")
+    if light_on_obstacle:
+        add("unsupported", "/lights", "light_on_obstacle",
+            f"{light_on_obstacle} light(s) located on an opaque obstacle were imported disabled to prevent PB-14 UNAVAILABLE state")
+    if light_color_loss:
+        add("unsupported", "/lights", "light_color_unsupported",
+            f"PB-14 persisted lights do not support RGBA color; color omitted on {light_color_loss} light(s)")
+    if light_intensity_converted:
+        add("converted", "/lights", "light_intensity_converted",
+            f"PB-14 persisted lights use bright_radius/dim_radius rather than UVTT intensity ({light_intensity_converted} light(s))")
+    if light_shadows_loss:
+        add("unsupported", "/lights", "light_shadows_unsupported",
+            f"PB-14 lights always cast shadows through opaque obstacles; shadows=false ignored on {light_shadows_loss} light(s)")
+    if parsed.metadata.baked_lighting is True:
+        add("unsupported", "/environment/baked_lighting", "baked_lighting_unsupported",
+            "PB-14 scene lighting has no baked_lighting mode")
+
+    full_report = (*parsed.loss_report, *extra_report)
+    warnings = tuple(
+        entry for entry in full_report
+        if entry.disposition in ("unknown", "unsupported", "dropped_invalid")
+    )
+    return UvttScenePlan(
+        width=width,
+        height=height,
+        grid_size=parsed.grid.pixels_per_grid,
+        lighting_ambient="none" if lights else None,
+        source=parsed,
+        walls=tuple(walls),
+        lights=tuple(lights),
+        warnings=warnings,
+        loss_report=full_report,
+    )
+
+
+def parse_uvtt_scene(data: bytes) -> UvttScenePlan:
+    """Parse UVTT 0.2/0.3 bytes and map them to PB-04/PB-14 scene drafts without side effects."""
+    return map_uvtt_to_scene(parse_uvtt(data))
