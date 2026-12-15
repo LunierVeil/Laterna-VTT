@@ -40,7 +40,9 @@ MAX_GRID_SIZE = 400
 PREVIEW_MAX_SIDE = (960, 600)
 PREVIEW_TTL_SECONDS = 900
 COMMITTED_REPLAY_TTL_SECONDS = 900
+RECOVERY_FAILED_TTL_SECONDS = 900
 MAX_STAGED_PREVIEWS = 16
+MAX_RECOVERY_FAILED_ENTRIES = 4
 _PREVIEW_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -233,10 +235,24 @@ def _decode_and_transcode_sync(
     return plan, scene_errors, canonical_bytes, ext, raster_sha256, preview_bytes
 
 
+def _journal_timestamp(journal: dict[str, Any], *keys: str) -> datetime:
+    for key in keys:
+        val = journal.get(key)
+        if isinstance(val, str):
+            try:
+                dt = datetime.fromisoformat(val)
+                return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+    return datetime.min.replace(tzinfo=timezone.utc)
+
+
 def _prune_staged_sync(root: Path, now: datetime) -> None:
     if not root.exists():
         return
-    entries: list[tuple[datetime, Path, dict[str, Any]]] = []
+    publishing_count = 0
+    failed_entries: list[tuple[datetime, Path, dict[str, Any]]] = []
+    normal_entries: list[tuple[datetime, Path, dict[str, Any]]] = []
     for item in root.iterdir():
         if not item.is_dir() or item.is_symlink():
             continue
@@ -249,16 +265,32 @@ def _prune_staged_sync(root: Path, now: datetime) -> None:
         except Exception:
             shutil.rmtree(item, ignore_errors=True)
             continue
-        if state in ("publishing", "recovery_failed"):
-            continue  # Never remove an in-flight publishing or forensic recovery_failed entry via LRU/TTL prune.
+        if state == "publishing":
+            publishing_count += 1
+            continue  # Never delete an in-flight publishing entry outside recovery.
         if expires_at <= now:
             shutil.rmtree(item, ignore_errors=True)
             continue
-        entries.append((created_at, item, journal))
+        if state == "recovery_failed":
+            failed_entries.append((_journal_timestamp(journal, "failed_at", "created_at"), item, journal))
+            continue
+        normal_entries.append((created_at, item, journal))
 
-    if len(entries) >= MAX_STAGED_PREVIEWS:
-        entries.sort(key=lambda pair: pair[0])
-        for _, item, _ in entries[: len(entries) - MAX_STAGED_PREVIEWS + 1]:
+    if publishing_count >= MAX_STAGED_PREVIEWS:
+        raise HTTPException(503, "слишком много активных публикаций UVTT; повторите позже")
+
+    slots_for_existing = MAX_STAGED_PREVIEWS - 1 - publishing_count
+    failed_cap = min(MAX_RECOVERY_FAILED_ENTRIES, slots_for_existing)
+    if len(failed_entries) > failed_cap:
+        failed_entries.sort(key=lambda pair: pair[0])
+        for _, item, _ in failed_entries[: len(failed_entries) - failed_cap]:
+            shutil.rmtree(item, ignore_errors=True)
+        failed_entries = failed_entries[len(failed_entries) - failed_cap :]
+
+    normal_cap = max(0, slots_for_existing - len(failed_entries))
+    if len(normal_entries) > normal_cap:
+        normal_entries.sort(key=lambda pair: pair[0])
+        for _, item, _ in normal_entries[: len(normal_entries) - normal_cap]:
             shutil.rmtree(item, ignore_errors=True)
 
 
@@ -614,8 +646,11 @@ def _verify_published_raster_sync(upload_dir: Path, upload_name: str, expected_s
 
 
 def _mark_recovery_failed_sync(entry_dir: Path, journal: dict[str, Any], error_code: str) -> None:
+    now = _now_utc()
     journal["state"] = "recovery_failed"
     journal["recovery_error"] = error_code
+    journal["failed_at"] = now.isoformat()
+    journal["expires_at"] = (now + timedelta(seconds=RECOVERY_FAILED_TTL_SECONDS)).isoformat()
     _atomic_write_json(entry_dir / "journal.json", journal)
 
 
@@ -766,15 +801,19 @@ async def confirm_uvtt_import(
     scene_id = journal["scene_id"]
     upload_name = journal["upload_name"]
     state = journal.get("state")
+    expires_at = datetime.fromisoformat(journal["expires_at"])
+    expired = expires_at <= _now_utc()
+    existing = await db.get(Scene, scene_id)
     if state == "recovery_failed":
+        if expired:
+            if cleanup_on_error:
+                await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
+            raise HTTPException(410, "срок действия предпросмотра истёк")
         raise HTTPException(
             500,
             "целостность опубликованного изображения сцены нарушена; импорт не может быть завершён",
         )
 
-    expires_at = datetime.fromisoformat(journal["expires_at"])
-    expired = expires_at <= _now_utc()
-    existing = await db.get(Scene, scene_id)
     if expired:
         if cleanup_on_error:
             if state == "publishing" and existing is None:
@@ -987,6 +1026,7 @@ async def recover_uvtt_staging(
     }
 
     now = _now_utc()
+    failed_entries: list[tuple[datetime, Path]] = []
     for entry_dir, journal in entries:
         state = journal["state"]
         scene_id = journal["scene_id"]
@@ -1007,7 +1047,7 @@ async def recover_uvtt_staging(
                         scene_id,
                         error_code,
                     )
-                    summary["recovery_failed"] += 1
+                    failed_entries.append((_journal_timestamp(journal, "failed_at", "created_at"), entry_dir))
                     continue
                 journal["state"] = "committed"
                 journal.setdefault("campaign_published", False)
@@ -1021,7 +1061,11 @@ async def recover_uvtt_staging(
                     summary["orphaned_uploads_removed"] += 1
                 await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
         elif state == "recovery_failed":
-            summary["recovery_failed"] += 1
+            if expires_at <= now:
+                await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
+                summary["stale_cleaned"] += 1
+            else:
+                failed_entries.append((_journal_timestamp(journal, "failed_at", "created_at"), entry_dir))
         elif state in ("staged", "rolled_back"):
             if startup or expires_at <= now:
                 await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
@@ -1033,6 +1077,15 @@ async def recover_uvtt_staging(
         else:
             await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
             summary["invalid_cleaned"] += 1
+
+    if len(failed_entries) > MAX_RECOVERY_FAILED_ENTRIES:
+        failed_entries.sort(key=lambda pair: pair[0])
+        evict_count = len(failed_entries) - MAX_RECOVERY_FAILED_ENTRIES
+        for _, entry_dir in failed_entries[:evict_count]:
+            await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
+            summary["stale_cleaned"] += 1
+        failed_entries = failed_entries[evict_count:]
+    summary["recovery_failed"] = len(failed_entries)
 
     if startup:
         await anyio.to_thread.run_sync(_cleanup_stale_upload_temps_sync, upload_dir)

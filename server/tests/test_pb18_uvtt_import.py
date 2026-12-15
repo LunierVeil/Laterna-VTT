@@ -1309,3 +1309,210 @@ def test_pb18_f05_metadata_stripping_policy_png_and_webp(client):
         assert b"FAKEICCPROFILE" not in raw_out
         for forbidden_chunk in (b"iCCP", b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"ICCP", b"EXIF", b"XMP "):
             assert forbidden_chunk not in raw_out
+
+
+def test_pb18_f04_c02_bounded_recovery_failed_storage_ttl_lru_and_active_publishing_protection(client):
+    """PB18-F04 C02: Enforce bounded TTL/LRU storage on recovery_failed within MAX_STAGED_PREVIEWS without touching active publishing or Scene/media."""
+    from time import monotonic
+    from app import instance_backup, uvtt_import
+    from app.campaign_lookup import get_campaign
+    from app.models import User as UserModel
+    from app.roles import Actor
+
+    gm, gid, sid, player, uid = setup(client)
+    root = uvtt_import.staging_root(config.UPLOAD_DIR)
+
+    async def fail_after_commit(pid: str, name: str):
+        async with persistence.SessionLocal() as db:
+            campaign = await get_campaign(db)
+            u = await db.get(UserModel, gid)
+            jpath = root / pid / "journal.json"
+            journal = json.loads(jpath.read_text(encoding="utf-8"))
+            actor = Actor(
+                id=journal["actor_id"],
+                name=u.name,
+                is_gm=True,
+                session=journal["session_hash"],
+                campaign_id=journal["campaign_id"],
+                generation=journal["generation"],
+            )
+
+            class _Crash(RuntimeError):
+                pass
+
+            with pytest.raises(_Crash):
+                await uvtt_import.confirm_uvtt_import(
+                    db,
+                    actor,
+                    campaign,
+                    preview_id=pid,
+                    name=name,
+                    folder_id=None,
+                    upload_dir=config.UPLOAD_DIR,
+                    hooks=uvtt_import.ConfirmHooks(after_db_commit=lambda _j: (_ for _ in ()).throw(_Crash())),
+                    cleanup_on_error=False,
+                )
+            return journal["scene_id"], journal["upload_name"]
+
+    async def run_recovery(startup: bool):
+        async with persistence.SessionLocal() as db:
+            return await uvtt_import.recover_uvtt_staging(db, config.UPLOAD_DIR, startup=startup)
+
+    # 1. Reproduce unbounded accumulation: 6 failed recoveries with staggered timestamps.
+    failed_records: list[tuple[str, str, str]] = []
+    for idx in range(6):
+        prev = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+        pid = prev["preview_id"]
+        scene_id, upload_name = client.portal.call(lambda p=pid, n=f"Failed {idx}": fail_after_commit(p, n))
+        (config.UPLOAD_DIR / upload_name).write_bytes(f"corrupted-{idx}".encode("ascii"))
+        client.portal.call(lambda: run_recovery(True))
+        failed_records.append((pid, scene_id, upload_name))
+
+    retained_failed = [
+        p.name for p in root.iterdir()
+        if p.is_dir() and json.loads((p / "journal.json").read_text(encoding="utf-8")).get("state") == "recovery_failed"
+    ]
+    assert len(retained_failed) == uvtt_import.MAX_RECOVERY_FAILED_ENTRIES
+    assert set(retained_failed) == {r[0] for r in failed_records[-uvtt_import.MAX_RECOVERY_FAILED_ENTRIES:]}
+    for pid, scene_id, upload_name in failed_records:
+        # Eviction must never delete existing Scene rows or UPLOAD_DIR files.
+        async def scene_exists(sc=scene_id):
+            async with persistence.SessionLocal() as db:
+                return (await db.get(Scene, sc)) is not None
+
+        assert client.portal.call(scene_exists) is True
+        assert (config.UPLOAD_DIR / upload_name).is_file()
+
+    # 2. Place 1 active in-flight "publishing" entry and create MAX_STAGED_PREVIEWS normal previews.
+    pub_prev = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pub_pid = pub_prev["preview_id"]
+    pub_jpath = root / pub_pid / "journal.json"
+    pub_j = json.loads(pub_jpath.read_text(encoding="utf-8"))
+    pub_j["state"] = "publishing"
+    pub_jpath.write_text(json.dumps(pub_j), encoding="utf-8")
+
+    for _ in range(uvtt_import.MAX_STAGED_PREVIEWS):
+        res = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc())
+        assert res.status_code == 200, res.text
+
+    # Active publishing entry and its staged raster must never be evicted.
+    assert (root / pub_pid / "journal.json").is_file()
+    assert (root / pub_pid / f"raster.{pub_j['ext']}").is_file()
+    assert json.loads((root / pub_pid / "journal.json").read_text(encoding="utf-8"))["state"] == "publishing"
+
+    # Total staging directories (normal + recovery_failed + publishing) must respect MAX_STAGED_PREVIEWS.
+    all_dirs = [p for p in root.iterdir() if p.is_dir()]
+    assert len(all_dirs) == uvtt_import.MAX_STAGED_PREVIEWS
+    states_after_fill = [json.loads((p / "journal.json").read_text(encoding="utf-8")).get("state") for p in all_dirs]
+    assert states_after_fill.count("publishing") == 1
+    assert states_after_fill.count("recovery_failed") == uvtt_import.MAX_RECOVERY_FAILED_ENTRIES
+    assert states_after_fill.count("staged") == uvtt_import.MAX_STAGED_PREVIEWS - 1 - uvtt_import.MAX_RECOVERY_FAILED_ENTRIES
+
+    # Retained newest recovery_failed entry within TTL still fails closed with 500.
+    newest_pid = failed_records[-1][0]
+    assert (root / newest_pid / "journal.json").is_file()
+    assert (
+        client.post("/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": newest_pid, "name": "Still Failed"}).status_code
+        == 500
+    )
+
+    # 3. Expired recovery_failed entry returns 410 on confirm and cleans only its staging dir (preserving Scene/media).
+    newest_jpath = root / newest_pid / "journal.json"
+    newest_j = json.loads(newest_jpath.read_text(encoding="utf-8"))
+    newest_j["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    newest_jpath.write_text(json.dumps(newest_j), encoding="utf-8")
+    assert (
+        client.post("/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": newest_pid, "name": "Expired Failed"}).status_code
+        == 410
+    )
+    assert not (root / newest_pid).exists()
+    assert (config.UPLOAD_DIR / failed_records[-1][2]).is_file()
+
+    # Remaining expired recovery_failed entries are removed by recover_uvtt_staging(startup=False).
+    for item in root.iterdir():
+        if not item.is_dir():
+            continue
+        jp = item / "journal.json"
+        data = json.loads(jp.read_text(encoding="utf-8"))
+        if data.get("state") == "recovery_failed":
+            data["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+            jp.write_text(json.dumps(data), encoding="utf-8")
+
+    summary_clean = client.portal.call(lambda: run_recovery(False))
+    assert summary_clean["recovery_failed"] == 0
+    assert summary_clean["stale_cleaned"] >= 1
+    assert not any(
+        json.loads((p / "journal.json").read_text(encoding="utf-8")).get("state") == "recovery_failed"
+        for p in root.iterdir()
+        if p.is_dir()
+    )
+
+    # Active publishing directory cleaned before testing direct _prune_staged_sync edge cases.
+    shutil.rmtree(root / pub_pid, ignore_errors=True)
+
+    # 4. Direct _prune_staged_sync checks: expired/excess recovery_failed, quota compression, and 503 fail-closed.
+    now = datetime.now(timezone.utc)
+    def _seed_synthetic_entry(pid_hex: str, state: str, *, offset_seconds: int, expired: bool = False) -> None:
+        edir = root / pid_hex
+        edir.mkdir(parents=True, exist_ok=True)
+        ts = (now + timedelta(seconds=offset_seconds)).isoformat()
+        exp = (now - timedelta(minutes=1) if expired else now + timedelta(minutes=15)).isoformat()
+        (edir / "journal.json").write_text(
+            json.dumps(
+                {
+                    "preview_id": pid_hex,
+                    "state": state,
+                    "scene_id": str(uuid4()),
+                    "upload_name": f"{pid_hex}.png",
+                    "ext": "png",
+                    "raster_sha256": "0" * 64,
+                    "created_at": ts,
+                    "failed_at": ts,
+                    "expires_at": exp,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    shutil.rmtree(root, ignore_errors=True)
+    expired_failed_id = uuid4().hex
+    active_failed_ids = [uuid4().hex for _ in range(5)]
+    _seed_synthetic_entry(expired_failed_id, "recovery_failed", offset_seconds=0, expired=True)
+    for i, fid in enumerate(active_failed_ids):
+        _seed_synthetic_entry(fid, "recovery_failed", offset_seconds=10 + i, expired=False)
+    assert client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).status_code == 200
+    assert not (root / expired_failed_id).exists()
+    remaining_failed = {
+        p.name for p in root.iterdir()
+        if p.is_dir() and json.loads((p / "journal.json").read_text(encoding="utf-8")).get("state") == "recovery_failed"
+    }
+    assert remaining_failed == set(active_failed_ids[-uvtt_import.MAX_RECOVERY_FAILED_ENTRIES:])
+
+    # 13 active publishing + 4 recovery_failed -> failed_cap shrinks to 2 (16 - 1 - 13) + 1 new staged = 16 total.
+    shutil.rmtree(root, ignore_errors=True)
+    pub_ids_13 = [uuid4().hex for _ in range(13)]
+    for i, pid_p in enumerate(pub_ids_13):
+        _seed_synthetic_entry(pid_p, "publishing", offset_seconds=i)
+    failed_4 = [uuid4().hex for _ in range(4)]
+    for i, fid in enumerate(failed_4):
+        _seed_synthetic_entry(fid, "recovery_failed", offset_seconds=20 + i)
+    assert client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).status_code == 200
+    all_after_compress = [p for p in root.iterdir() if p.is_dir()]
+    assert len(all_after_compress) == uvtt_import.MAX_STAGED_PREVIEWS
+    assert all((root / pid_p).is_dir() for pid_p in pub_ids_13)
+    kept_after_compress = {
+        p.name for p in all_after_compress
+        if json.loads((p / "journal.json").read_text(encoding="utf-8")).get("state") == "recovery_failed"
+    }
+    assert kept_after_compress == set(failed_4[-2:])
+
+    # 16 active publishing -> preview refuses fail-closed with 503 and deletes zero publishing dirs.
+    shutil.rmtree(root, ignore_errors=True)
+    pub_ids_16 = [uuid4().hex for _ in range(uvtt_import.MAX_STAGED_PREVIEWS)]
+    for i, pid_p in enumerate(pub_ids_16):
+        _seed_synthetic_entry(pid_p, "publishing", offset_seconds=i)
+    assert client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).status_code == 503
+    assert {p.name for p in root.iterdir() if p.is_dir()} == set(pub_ids_16)
+
+    shutil.rmtree(root, ignore_errors=True)
+    instance_backup._upload_paths(config.UPLOAD_DIR, monotonic() + 10.0, source=False)
