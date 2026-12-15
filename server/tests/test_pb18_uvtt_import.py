@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
 from uuid import uuid4
 import zlib
 
+import httpx
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 import pytest
 from sqlalchemy import select
+from websockets.sync.client import connect as ws_connect
 
-from app import config, db as persistence, uvtt
+from app import config, db as persistence, main, uvtt
 from app.models import LightSourceRecord, Scene, SceneFolder, User, Wall
 from .test_access_policy_b1 import _create_player, _login_gm, _active_scene_id, client
 from .test_campaign_isolation import game_headers, worlds
@@ -679,3 +691,621 @@ def test_pb18_orphan_cleanup_on_cancelled_retry_and_expired_publishing_and_uploa
     # Confirm instance_backup._upload_paths(..., source=False) accepts UPLOAD_DIR without BackupError!
     instance_backup._upload_paths(config.UPLOAD_DIR, monotonic() + 10.0, source=False)
     assert _snapshot_db_and_uploads(client) == before
+
+
+def _free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _live_server_env(state_dir: Path, gm_key: str, port: int, *, crash_mode: str = "") -> dict[str, str]:
+    server_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    for removed in ("LANTERNA_DATA_HOME", "LANTERNA_PORTABLE", "LANTERNA_TRUST_PROXY", "PUBLIC_URL"):
+        env.pop(removed, None)
+    env["PYTHONPATH"] = str(server_dir)
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{state_dir / 'test.db'}"
+    env["UPLOAD_DIR"] = str(state_dir / "uploads")
+    env["GM_KEY_FILE"] = str(state_dir / "gm_key.txt")
+    env["LANTERNA_GM_KEY"] = gm_key
+    env["FRONTEND_URL"] = f"http://127.0.0.1:{port}"
+    env["PB18_PORT"] = str(port)
+    if crash_mode:
+        env["PB18_CRASH_MODE"] = crash_mode
+    else:
+        env.pop("PB18_CRASH_MODE", None)
+    return env
+
+
+def _spawn_live_server(state_dir: Path, gm_key: str, *, crash_mode: str = "") -> tuple[subprocess.Popen[str], str, int]:
+    port = _free_tcp_port()
+    base_url = f"http://127.0.0.1:{port}"
+    launcher = (
+        "import os, signal, uvicorn\n"
+        "from app import main as app_main, uvtt_import\n"
+        "mode = os.environ.get('PB18_CRASH_MODE', '')\n"
+        "if mode == 'before_db_commit':\n"
+        "    orig_pub = uvtt_import.publish_file_from_staging\n"
+        "    def _kill_after_file_before_db(*args, **kwargs):\n"
+        "        orig_pub(*args, **kwargs)\n"
+        "        os.kill(os.getpid(), signal.SIGKILL)\n"
+        "    uvtt_import.publish_file_from_staging = _kill_after_file_before_db\n"
+        "elif mode == 'after_db_commit':\n"
+        "    orig_write = uvtt_import._atomic_write_json\n"
+        "    def _kill_after_commit(target, payload):\n"
+        "        if isinstance(payload, dict) and payload.get('state') == 'committed':\n"
+        "            os.kill(os.getpid(), signal.SIGKILL)\n"
+        "        return orig_write(target, payload)\n"
+        "    uvtt_import._atomic_write_json = _kill_after_commit\n"
+        "uvicorn.run(app_main.app, host='127.0.0.1', port=int(os.environ['PB18_PORT']), log_level='warning')\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", launcher],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        env=_live_server_env(state_dir, gm_key, port, crash_mode=crash_mode),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            out, err = proc.communicate(timeout=2)
+            raise AssertionError(f"Live server exited early ({proc.returncode}): {out}\n{err}")
+        try:
+            resp = httpx.get(f"{base_url}/api/health", timeout=0.5)
+            if resp.status_code == 200:
+                return proc, base_url, port
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.05)
+    proc.kill()
+    out, err = proc.communicate(timeout=5)
+    raise AssertionError(f"Live server failed readiness check: {out}\n{err}")
+
+
+def _stop_live_server(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def _live_ctx_headers(http: httpx.Client, base_url: str, cookie: str | None = None) -> dict[str, str]:
+    boot_headers = {"cookie": cookie} if cookie else {}
+    boot = http.get(f"{base_url}/api/bootstrap", headers=boot_headers)
+    assert boot.status_code == 200, boot.text
+    ctx = boot.json()
+    headers = {
+        "origin": base_url,
+        "x-laterna-request": "1",
+        "x-laterna-campaign-id": ctx["campaign_id"],
+        "x-laterna-campaign-generation": str(ctx["generation"]),
+    }
+    if ctx.get("csrf"):
+        headers["x-laterna-csrf"] = ctx["csrf"]
+    if cookie:
+        headers["cookie"] = cookie
+    return headers
+
+
+def _sqlite_counts(db_path: Path) -> tuple[list[tuple[str, str, str | None]], int, int]:
+    with sqlite3.connect(db_path) as conn:
+        scenes = conn.execute("SELECT id, name, background_url FROM scenes ORDER BY created_at, id").fetchall()
+        walls = conn.execute("SELECT COUNT(*) FROM walls").fetchone()[0]
+        lights = conn.execute("SELECT COUNT(*) FROM light_sources").fetchone()[0]
+    return scenes, int(walls), int(lights)
+
+
+def test_pb18_f01_real_process_crash_and_lifespan_recovery(tmp_path):
+    """PB18-F01: Real SIGKILL before/after DB commit across separate OS server processes & lifespan recovery."""
+    from app import uvtt_import
+
+    state_dir = tmp_path / "pb18-f01-datahome"
+    state_dir.mkdir()
+    upload_dir = state_dir / "uploads"
+    db_path = state_dir / "test.db"
+    staging_dir = uvtt_import.staging_root(upload_dir)
+    gm_key = "pb18-f01-gm-key-" + uuid4().hex
+
+    # --- Crash Point A: SIGKILL before DB commit (after published raster written) ---
+    proc_a, url_a, _ = _spawn_live_server(state_dir, gm_key, crash_mode="before_db_commit")
+    baseline_png = _png_bytes((120, 120), (15, 35, 65))
+    try:
+        with httpx.Client(timeout=10.0) as http:
+            h_login = _live_ctx_headers(http, url_a)
+            login = http.post(
+                f"{url_a}/api/gm/login",
+                headers=h_login,
+                json={"key": gm_key, "name": "CrashGM", "password": "gm-password-123"},
+            )
+            assert login.status_code == 200, login.text
+            gm_cookie = login.headers["set-cookie"].split(";", 1)[0]
+
+            h_gm = _live_ctx_headers(http, url_a, gm_cookie)
+            base_up = http.post(
+                f"{url_a}/api/uploads",
+                headers={**h_gm, "content-type": "image/png"},
+                content=baseline_png,
+            )
+            assert base_up.status_code == 200, base_up.text
+            baseline_name = base_up.json()["url"].rsplit("/", 1)[1]
+
+            scenes_before, walls_before, lights_before = _sqlite_counts(db_path)
+
+            p_a = http.post(f"{url_a}/api/scenes/uvtt/preview", headers=h_gm, content=_uvtt_doc())
+            assert p_a.status_code == 200, p_a.text
+            pid_a = p_a.json()["preview_id"]
+            journal_a_path = staging_dir / pid_a / "journal.json"
+            journal_a = json.loads(journal_a_path.read_text(encoding="utf-8"))
+            orphan_upload_name = journal_a["upload_name"]
+
+            with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError, httpx.HTTPError)):
+                http.post(
+                    f"{url_a}/api/scenes/uvtt/confirm",
+                    headers=_live_ctx_headers(http, url_a, gm_cookie),
+                    json={"preview_id": pid_a, "name": "Crash Before DB"},
+                )
+        rc_a = proc_a.wait(timeout=10)
+        assert rc_a == -signal.SIGKILL
+    finally:
+        _stop_live_server(proc_a)
+
+    # Disk right after SIGKILL A: orphan exists, journal is "publishing", SQLite unchanged.
+    assert (upload_dir / orphan_upload_name).is_file()
+    assert json.loads((staging_dir / pid_a / "journal.json").read_text(encoding="utf-8"))["state"] == "publishing"
+    assert _sqlite_counts(db_path) == (scenes_before, walls_before, lights_before)
+
+    # Fresh clean OS process starts -> FastAPI lifespan runs recover_uvtt_staging(startup=True).
+    proc_rec_a, url_rec_a, port_rec_a = _spawn_live_server(state_dir, gm_key)
+    try:
+        assert not (upload_dir / orphan_upload_name).exists()
+        assert not (staging_dir / pid_a).exists()
+        assert [p.name for p in upload_dir.iterdir() if p.name.startswith(".laterna-upload-")] == []
+        assert _sqlite_counts(db_path) == (scenes_before, walls_before, lights_before)
+        assert (upload_dir / baseline_name).read_bytes() == baseline_png
+        with httpx.Client(timeout=10.0) as http:
+            assert http.get(f"{url_rec_a}/api/bootstrap").status_code == 200
+    finally:
+        _stop_live_server(proc_rec_a)
+
+    # --- Crash Point B: SIGKILL after DB commit, before journal finalization ---
+    proc_b, url_b, _ = _spawn_live_server(state_dir, gm_key, crash_mode="after_db_commit")
+    try:
+        with httpx.Client(timeout=10.0) as http:
+            h_login_b = _live_ctx_headers(http, url_b)
+            login_b = http.post(
+                f"{url_b}/api/login",
+                headers=h_login_b,
+                json={"name": "CrashGM", "password": "gm-password-123"},
+            )
+            assert login_b.status_code == 200, login_b.text
+            gm_cookie_b = login_b.headers["set-cookie"].split(";", 1)[0]
+
+            h_gm_b = _live_ctx_headers(http, url_b, gm_cookie_b)
+            p_b = http.post(f"{url_b}/api/scenes/uvtt/preview", headers=h_gm_b, content=_uvtt_doc())
+            assert p_b.status_code == 200, p_b.text
+            pid_b = p_b.json()["preview_id"]
+            journal_b = json.loads((staging_dir / pid_b / "journal.json").read_text(encoding="utf-8"))
+            rec_scene_id = journal_b["scene_id"]
+            rec_upload_name = journal_b["upload_name"]
+            expected_sha = journal_b["raster_sha256"]
+
+            with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError, httpx.HTTPError)):
+                http.post(
+                    f"{url_b}/api/scenes/uvtt/confirm",
+                    headers=_live_ctx_headers(http, url_b, gm_cookie_b),
+                    json={"preview_id": pid_b, "name": "Crash After DB"},
+                )
+        rc_b = proc_b.wait(timeout=10)
+        assert rc_b == -signal.SIGKILL
+    finally:
+        _stop_live_server(proc_b)
+
+    # Disk right after SIGKILL B: SQLite has scene, upload exists, journal is still "publishing", heavy staged files exist.
+    scenes_mid, walls_mid, lights_mid = _sqlite_counts(db_path)
+    assert [s[0] for s in scenes_mid].count(rec_scene_id) == 1
+    assert walls_mid > walls_before
+    assert lights_mid > lights_before
+    assert (upload_dir / rec_upload_name).is_file()
+    assert json.loads((staging_dir / pid_b / "journal.json").read_text(encoding="utf-8"))["state"] == "publishing"
+    assert (staging_dir / pid_b / "preview.webp").is_file()
+
+    # Fresh clean OS process starts -> FastAPI lifespan finalizes journal & cleans heavy staged files.
+    proc_rec_b, url_rec_b, port_rec_b = _spawn_live_server(state_dir, gm_key)
+    try:
+        journal_after = json.loads((staging_dir / pid_b / "journal.json").read_text(encoding="utf-8"))
+        assert journal_after["state"] == "committed"
+        assert not (staging_dir / pid_b / "preview.webp").exists()
+        assert not (staging_dir / pid_b / f"raster.{journal_after['ext']}").exists()
+        assert [p.name for p in upload_dir.iterdir() if p.name.startswith(".laterna-upload-")] == []
+        assert hashlib.sha256((upload_dir / rec_upload_name).read_bytes()).hexdigest() == expected_sha
+
+        with httpx.Client(timeout=10.0) as http:
+            # Same GM browser session retries after server process restart.
+            h_gm_rec = _live_ctx_headers(http, url_rec_b, gm_cookie_b)
+
+            # Create a real player and check PB-13 isolation before & after activation.
+            camp = http.get(f"{url_rec_b}/api/campaign", headers=h_gm_rec).json()
+            active_sid = camp["active_scene_id"]
+            boot_rec = http.get(f"{url_rec_b}/api/bootstrap", headers={"cookie": gm_cookie_b}).json()
+            ws_url = (
+                f"ws://127.0.0.1:{port_rec_b}/ws/scene/{active_sid}"
+                f"?campaign_id={boot_rec['campaign_id']}&generation={boot_rec['generation']}"
+            )
+            with ws_connect(ws_url, additional_headers={"Cookie": gm_cookie_b, "Origin": url_rec_b}) as ws:
+                ws.recv()
+                ws.recv()
+                cmd_id = str(uuid4())
+                ws.send(json.dumps({"id": cmd_id, "name": "invite.create", "payload": {}}))
+                while True:
+                    msg = json.loads(ws.recv())
+                    if msg.get("cmd_id") == cmd_id and msg.get("type") == "reply":
+                        invite_token = msg["payload"]["token"]
+                        break
+
+            acc = http.post(
+                f"{url_rec_b}/api/invite/accept",
+                headers=_live_ctx_headers(http, url_rec_b),
+                json={"token": invite_token, "name": "CrashPlayer", "password": "player-password-123"},
+            )
+            assert acc.status_code == 200, acc.text
+            player_cookie = acc.headers["set-cookie"].split(";", 1)[0]
+            h_player_rec = _live_ctx_headers(http, url_rec_b, player_cookie)
+
+            assert http.get(f"{url_rec_b}/uploads/{rec_upload_name}", headers=h_gm_rec).status_code == 200
+            assert http.get(f"{url_rec_b}/uploads/{rec_upload_name}", headers=h_player_rec).status_code == 404
+
+            # Replay confirm returns the recovered scene_id without duplicating scenes/uploads.
+            replay = http.post(
+                f"{url_rec_b}/api/scenes/uvtt/confirm",
+                headers=_live_ctx_headers(http, url_rec_b, gm_cookie_b),
+                json={"preview_id": pid_b, "name": "Ignored Replay Name"},
+            )
+            assert replay.status_code == 200, replay.text
+            assert replay.json()["scene_id"] == rec_scene_id
+            assert replay.json()["idempotent_replay"] is True
+            assert _sqlite_counts(db_path) == (scenes_mid, walls_mid, lights_mid)
+            assert (upload_dir / baseline_name).read_bytes() == baseline_png
+    finally:
+        _stop_live_server(proc_rec_b)
+
+
+def test_pb18_f02_replay_restores_campaign_publication_after_ws_publish_failure(client, monkeypatch):
+    """PB18-F02: Replay confirm after publish_campaign() failure still calls publish_campaign() without duplicates."""
+    gm, gid, sid, player, uid = setup(client)
+    before_scenes, _, _, before_uploads = _snapshot_db_and_uploads(client)
+
+    preview = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid = preview["preview_id"]
+
+    orig_publish = main.publish_campaign
+    publish_calls: list[str] = []
+
+    async def fail_publish_once(db, campaign):
+        publish_calls.append("fail")
+        raise RuntimeError("simulated ws publish failure after journal commit")
+
+    monkeypatch.setattr(main, "publish_campaign", fail_publish_once)
+    with pytest.raises(RuntimeError, match="simulated ws publish failure"):
+        client.post(
+            "/api/scenes/uvtt/confirm",
+            headers=gm,
+            json={"preview_id": pid, "name": "WS Retry Scene"},
+        )
+
+    async def spy_publish(db, campaign):
+        publish_calls.append("ok")
+        await orig_publish(db, campaign)
+
+    monkeypatch.setattr(main, "publish_campaign", spy_publish)
+
+    with client.websocket_connect(f"/ws/scene/{sid}", headers=gm) as ws:
+        # scene_socket sends exactly 3 initial frames: snapshot -> campaign -> presence.
+        init_snapshot = ws.receive_json()
+        assert init_snapshot["type"] == "snapshot"
+        init_campaign = ws.receive_json()
+        assert init_campaign["type"] == "campaign"
+        init_presence = ws.receive_json()
+        assert init_presence["type"] == "presence"
+
+        replay = client.post(
+            "/api/scenes/uvtt/confirm",
+            headers=gm,
+            json={"preview_id": pid, "name": "WS Retry Scene"},
+        )
+        assert replay.status_code == 200, replay.text
+        data = replay.json()
+        assert data["idempotent_replay"] is True
+        assert publish_calls == ["fail", "ok"], "replay must invoke publish_campaign() after prior WS failure"
+
+        msg = None
+        for _ in range(5):
+            candidate = ws.receive_json()
+            if candidate.get("type") == "campaign":
+                msg = candidate
+                break
+        assert msg is not None, "expected campaign broadcast after replay confirm"
+        assert any(s["id"] == data["scene_id"] for s in msg["scenes"])
+
+    after_scenes, _, _, after_uploads = _snapshot_db_and_uploads(client)
+    assert len(after_scenes) == len(before_scenes) + 1
+    assert len(after_uploads) == len(before_uploads) + 1
+
+
+def test_pb18_f03_recovery_verifies_published_raster_existence_and_digest(client):
+    """PB18-F03: Recovery and replay verify existence and SHA-256 of published raster; fail closed on corruption."""
+    from app import uvtt_import
+    from app.campaign_lookup import get_campaign
+    from app.models import User as UserModel
+    from app.roles import Actor
+
+    gm, gid, sid, player, uid = setup(client)
+
+    async def run_after_commit_crash(pid: str):
+        async with persistence.SessionLocal() as db:
+            campaign = await get_campaign(db)
+            u = await db.get(UserModel, gid)
+            jpath = uvtt_import.staging_root(config.UPLOAD_DIR) / pid / "journal.json"
+            journal = json.loads(jpath.read_text(encoding="utf-8"))
+            actor = Actor(
+                id=journal["actor_id"],
+                name=u.name,
+                is_gm=True,
+                session=journal["session_hash"],
+                campaign_id=journal["campaign_id"],
+                generation=journal["generation"],
+            )
+
+            class _Stop(RuntimeError):
+                pass
+
+            def _abort(_j):
+                raise _Stop("stop after db commit")
+
+            with pytest.raises(_Stop):
+                await uvtt_import.confirm_uvtt_import(
+                    db,
+                    actor,
+                    campaign,
+                    preview_id=pid,
+                    name="Corrupt Target",
+                    folder_id=None,
+                    upload_dir=config.UPLOAD_DIR,
+                    hooks=uvtt_import.ConfirmHooks(after_db_commit=_abort),
+                    cleanup_on_error=False,
+                )
+            return journal
+
+    async def run_recovery():
+        async with persistence.SessionLocal() as db:
+            return await uvtt_import.recover_uvtt_staging(db, config.UPLOAD_DIR, startup=True)
+
+    # Case A: Both published raster and staged raster missing -> fail closed (never "committed")
+    p_missing = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid_missing = p_missing["preview_id"]
+    j_missing = client.portal.call(lambda: run_after_commit_crash(pid_missing))
+    (config.UPLOAD_DIR / j_missing["upload_name"]).unlink()
+    (uvtt_import.staging_root(config.UPLOAD_DIR) / pid_missing / f"raster.{j_missing['ext']}").unlink()
+
+    summary_a = client.portal.call(run_recovery)
+    assert summary_a["committed_recovered"] == 0
+    assert summary_a.get("recovery_failed") == 1
+    j_after_a = json.loads(
+        (uvtt_import.staging_root(config.UPLOAD_DIR) / pid_missing / "journal.json").read_text(encoding="utf-8")
+    )
+    assert j_after_a["state"] == "recovery_failed"
+    assert j_after_a.get("recovery_error") == "published_raster_missing"
+    assert client.post(
+        "/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": pid_missing, "name": "Retry"}
+    ).status_code == 500
+    shutil.rmtree(uvtt_import.staging_root(config.UPLOAD_DIR) / pid_missing, ignore_errors=True)
+
+    # Case B: Published raster exists in UPLOAD_DIR but bytes are corrupted -> fail closed
+    p_bad = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid_bad = p_bad["preview_id"]
+    j_bad = client.portal.call(lambda: run_after_commit_crash(pid_bad))
+    corrupted_target = config.UPLOAD_DIR / j_bad["upload_name"]
+    corrupted_target.write_bytes(b"corrupted-not-valid-raster")
+
+    summary_b = client.portal.call(run_recovery)
+    assert summary_b["committed_recovered"] == 0
+    assert summary_b.get("recovery_failed") == 1
+    j_after_b = json.loads(
+        (uvtt_import.staging_root(config.UPLOAD_DIR) / pid_bad / "journal.json").read_text(encoding="utf-8")
+    )
+    assert j_after_b["state"] == "recovery_failed"
+    assert j_after_b.get("recovery_error") == "published_raster_digest_mismatch"
+    assert corrupted_target.read_bytes() == b"corrupted-not-valid-raster"  # Preserved untouched for forensics
+    assert client.post(
+        "/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": pid_bad, "name": "Retry"}
+    ).status_code == 500
+    shutil.rmtree(uvtt_import.staging_root(config.UPLOAD_DIR) / pid_bad, ignore_errors=True)
+
+
+def test_pb18_f04_replay_ttl_enforced_when_scene_exists_and_lifecycle_cleanup(client):
+    """PB18-F04: Committed replay enforces expires_at TTL even while Scene exists, preserving Scene/media."""
+    from time import monotonic
+    from app import instance_backup, uvtt_import
+
+    gm, gid, sid, player, uid = setup(client)
+    p = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid = p["preview_id"]
+    c = client.post("/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": pid, "name": "TTL Scene"})
+    assert c.status_code == 200
+    bg_name = c.json()["background_url"].rsplit("/", 1)[1]
+    assert (config.UPLOAD_DIR / bg_name).is_file()
+
+    # Backdate committed journal TTL past expiration while Scene row remains in DB.
+    entry_dir = uvtt_import.staging_root(config.UPLOAD_DIR) / pid
+    jpath = entry_dir / "journal.json"
+    journal = json.loads(jpath.read_text(encoding="utf-8"))
+    journal["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    jpath.write_text(json.dumps(journal), encoding="utf-8")
+
+    expired_replay = client.post(
+        "/api/scenes/uvtt/confirm", headers=gm, json={"preview_id": pid, "name": "Expired Replay"}
+    )
+    assert expired_replay.status_code == 410
+    assert not entry_dir.exists()
+    assert (config.UPLOAD_DIR / bg_name).is_file()  # Existing published scene media preserved!
+    assert client.get(f"/uploads/{bg_name}", headers=gm).status_code == 200
+
+    # Abandoned expired staged entry is cleaned even with startup=False.
+    p_stale = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid_stale = p_stale["preview_id"]
+    stale_dir = uvtt_import.staging_root(config.UPLOAD_DIR) / pid_stale
+    stale_j = json.loads((stale_dir / "journal.json").read_text(encoding="utf-8"))
+    stale_j["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    (stale_dir / "journal.json").write_text(json.dumps(stale_j), encoding="utf-8")
+
+    async def clean_non_startup():
+        async with persistence.SessionLocal() as db:
+            return await uvtt_import.recover_uvtt_staging(db, config.UPLOAD_DIR, startup=False)
+
+    summary = client.portal.call(clean_non_startup)
+    assert summary["stale_cleaned"] >= 1
+    assert not stale_dir.exists()
+
+    # CancelledError inside _commit_db (after commit_entered=True) leaves state="publishing"
+    # without deleting published file, and startup recovery reconciles against SQLite cleanly.
+    p_ce = client.post("/api/scenes/uvtt/preview", headers=gm, content=_uvtt_doc()).json()
+    pid_ce = p_ce["preview_id"]
+    ce_dir = uvtt_import.staging_root(config.UPLOAD_DIR) / pid_ce
+    ce_journal = json.loads((ce_dir / "journal.json").read_text(encoding="utf-8"))
+    orig_commit = uvtt_import._commit_db
+
+    async def commit_then_cancel(db):
+        await orig_commit(db)
+        raise asyncio.CancelledError()
+
+    async def run_cancelled_in_commit():
+        from app.campaign_lookup import get_campaign
+        from app.models import User as UserModel
+        from app.roles import Actor
+
+        async with persistence.SessionLocal() as db:
+            campaign = await get_campaign(db)
+            u = await db.get(UserModel, gid)
+            actor = Actor(
+                id=ce_journal["actor_id"],
+                name=u.name,
+                is_gm=True,
+                session=ce_journal["session_hash"],
+                campaign_id=ce_journal["campaign_id"],
+                generation=ce_journal["generation"],
+            )
+            uvtt_import._commit_db = commit_then_cancel
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await uvtt_import.confirm_uvtt_import(
+                        db,
+                        actor,
+                        campaign,
+                        preview_id=pid_ce,
+                        name="Cancelled In Commit",
+                        folder_id=None,
+                        upload_dir=config.UPLOAD_DIR,
+                    )
+            finally:
+                uvtt_import._commit_db = orig_commit
+
+    client.portal.call(run_cancelled_in_commit)
+    assert json.loads((ce_dir / "journal.json").read_text(encoding="utf-8"))["state"] == "publishing"
+    assert (config.UPLOAD_DIR / ce_journal["upload_name"]).is_file()
+
+    # Also drop a simulated stray temp upload file to verify startup temp cleanup keeps UPLOAD_DIR pure.
+    stray_tmp = config.UPLOAD_DIR / f"{uvtt_import.UPLOAD_TEMP}stray"
+    stray_tmp.write_bytes(b"stray")
+
+    async def recover_startup():
+        async with persistence.SessionLocal() as db:
+            return await uvtt_import.recover_uvtt_staging(db, config.UPLOAD_DIR, startup=True)
+
+    rec_summary = client.portal.call(recover_startup)
+    assert rec_summary["committed_recovered"] == 1
+    assert not stray_tmp.exists()
+    assert json.loads((ce_dir / "journal.json").read_text(encoding="utf-8"))["state"] == "committed"
+    instance_backup._upload_paths(config.UPLOAD_DIR, monotonic() + 10.0, source=False)
+
+
+def test_pb18_f05_metadata_stripping_policy_png_and_webp(client):
+    """PB18-F05: Canonical re-encoding strips ICC profiles, EXIF, XMP, and text chunks in both PNG and WebP."""
+    gm, gid, sid, player, uid = setup(client)
+
+    exif = Image.Exif()
+    exif[271] = "SecretCameraMake"
+    exif[272] = "SecretCameraModel"
+    icc_payload = b"FAKEICCPROFILE_SECRET_BYTES_1234"
+    xmp_payload = b"<x:xmpmeta>SecretXmpAuthor</x:xmpmeta>"
+
+    png_info = PngInfo()
+    png_info.add_text("Author", "SecretTextAuthor")
+    png_info.add_text("ZipNote", "SecretCompressedText", zip=True)
+    png_info.add_itxt("Comment", "SecretItxtComment")
+    png_buf = BytesIO()
+    Image.new("RGB", (200, 120), (30, 60, 90)).save(
+        png_buf,
+        format="PNG",
+        pnginfo=png_info,
+        exif=exif.tobytes(),
+        icc_profile=icc_payload,
+    )
+
+    webp_buf = BytesIO()
+    Image.new("RGBA", (200, 160), (20, 80, 120, 200)).save(
+        webp_buf,
+        format="WEBP",
+        exif=exif.tobytes(),
+        icc_profile=icc_payload,
+        xmp=xmp_payload,
+    )
+
+    for raw_img, map_sz, expected_fmt in [
+        (png_buf.getvalue(), (10, 6), "PNG"),
+        (webp_buf.getvalue(), (10, 8), "WEBP"),
+    ]:
+        p = client.post(
+            "/api/scenes/uvtt/preview",
+            headers=gm,
+            content=_uvtt_doc(map_size=map_sz, image_bytes=raw_img),
+        )
+        assert p.status_code == 200, p.text
+        preview_data = p.json()
+        prev_resp = client.get(preview_data["preview_image_url"], headers=gm)
+        assert prev_resp.status_code == 200
+        with Image.open(BytesIO(prev_resp.content)) as prev_img:
+            assert "icc_profile" not in prev_img.info
+            assert "exif" not in prev_img.info
+            assert "xmp" not in prev_img.info
+            assert dict(prev_img.getexif()) == {}
+        assert b"Secret" not in prev_resp.content
+        assert b"FAKEICCPROFILE" not in prev_resp.content
+
+        c = client.post(
+            "/api/scenes/uvtt/confirm",
+            headers=gm,
+            json={"preview_id": preview_data["preview_id"], "name": f"Meta {expected_fmt}"},
+        )
+        assert c.status_code == 200, c.text
+        stored_path = config.UPLOAD_DIR / c.json()["background_url"].rsplit("/", 1)[1]
+        raw_out = stored_path.read_bytes()
+        with Image.open(BytesIO(raw_out)) as stored:
+            assert stored.format == expected_fmt
+            assert "icc_profile" not in stored.info
+            assert "exif" not in stored.info
+            assert "xmp" not in stored.info
+            for key in ("Author", "ZipNote", "Comment"):
+                assert key not in stored.info
+            assert dict(stored.getexif()) == {}
+        assert b"Secret" not in raw_out
+        assert b"FAKEICCPROFILE" not in raw_out
+        for forbidden_chunk in (b"iCCP", b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"ICCP", b"EXIF", b"XMP "):
+            assert forbidden_chunk not in raw_out

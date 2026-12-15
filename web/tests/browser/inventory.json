@@ -46,7 +46,8 @@
       "B01/B02: live player renders fog events and the correct snapshot when GM changes scene",
       "Fog images: repeated reveal restores sprite pixels without rebuilding stage or leaking hidden tokens",
       "v012 scenes: folder CRUD, menu/order/drag, private lazy previews and persistence without scene data loss",
-      "Final scenes: explicit current/active labels, one-tap preview, rename without switching and settings"
+      "Final scenes: explicit current/active labels, one-tap preview, rename without switching and settings",
+      "PB18: GM UVTT preview, blocking state, double-click confirm, hidden WS scene, cancel and stale/campaign reset"
     ],
     "sheet-layout": [
       "B10 PC: populated sheet fits every mobile tab in view and edit modes",

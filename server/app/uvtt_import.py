@@ -195,7 +195,12 @@ def _diagnostic_dict(diag: uvtt.Diagnostic) -> dict[str, str]:
 def _decode_and_transcode_sync(
     raw_bytes: bytes,
 ) -> tuple[uvtt.UvttScenePlan, list[uvtt.Diagnostic], bytes, str, str, bytes]:
-    """CPU/memory-heavy UVTT parse, canonical image re-encode, and preview WebP generation (off event loop)."""
+    """CPU/memory-heavy UVTT parse, canonical pixel-only re-encode, and preview WebP generation.
+
+    Metadata policy: strip all non-pixel ancillary metadata (EXIF, XMP, ICC profiles,
+    PNG text chunks tEXt/zTXt/iTXt, WebP metadata chunks) from both published raster
+    and preview thumbnail by rebuilding images strictly from raw RGB/RGBA pixel buffers.
+    """
     plan = uvtt.parse_uvtt_scene(raw_bytes)
     scene_errors = validate_scene_plan(plan)
 
@@ -205,17 +210,21 @@ def _decode_and_transcode_sync(
             src_img.mode == "P" and "transparency" in src_img.info
         )
         canonical_mode = "RGBA" if has_alpha else "RGB"
-        canonical_img = src_img.convert(canonical_mode)
+        converted = src_img.convert(canonical_mode)
+        # Reconstruct from raw pixel bytes rather than relying on convert() alone,
+        # because Pillow preserves icc_profile / info entries across convert().
+        canonical_img = Image.frombytes(canonical_mode, converted.size, converted.tobytes())
         ext = "webp" if plan.source.image.format == "WEBP" else "png"
         canonical_buf = BytesIO()
         if ext == "webp":
             canonical_img.save(canonical_buf, format="WEBP", quality=92, method=4)
         else:
-            canonical_img.save(canonical_buf, format="PNG", optimize=False)
+            canonical_img.save(canonical_buf, format="PNG", optimize=False, pnginfo=None, icc_profile=None)
         canonical_bytes = canonical_buf.getvalue()
         raster_sha256 = hashlib.sha256(canonical_bytes).hexdigest()
 
-        preview_img = canonical_img.convert("RGB")
+        preview_src = canonical_img.convert("RGB")
+        preview_img = Image.frombytes("RGB", preview_src.size, preview_src.tobytes())
         preview_img.thumbnail(PREVIEW_MAX_SIDE, Image.Resampling.LANCZOS)
         preview_buf = BytesIO()
         preview_img.save(preview_buf, format="WEBP", quality=75)
@@ -240,8 +249,8 @@ def _prune_staged_sync(root: Path, now: datetime) -> None:
         except Exception:
             shutil.rmtree(item, ignore_errors=True)
             continue
-        if state == "publishing":
-            continue  # Never remove an in-flight publishing entry outside recovery.
+        if state in ("publishing", "recovery_failed"):
+            continue  # Never remove an in-flight publishing or forensic recovery_failed entry via LRU/TTL prune.
         if expires_at <= now:
             shutil.rmtree(item, ignore_errors=True)
             continue
@@ -360,6 +369,7 @@ async def create_uvtt_preview(
         "created_at": now.isoformat(),
         "expires_at": (now + timedelta(seconds=PREVIEW_TTL_SECONDS)).isoformat(),
         "can_confirm": can_confirm,
+        "campaign_published": False,
         "plan": {
             "format_version": plan.source.metadata.version,
             "width": plan.width,
@@ -594,6 +604,83 @@ def _cleanup_heavy_staged_files_sync(entry_dir: Path, ext: str) -> None:
     (entry_dir / "preview.webp").unlink(missing_ok=True)
 
 
+def _verify_published_raster_sync(upload_dir: Path, upload_name: str, expected_sha256: str) -> str:
+    target = upload_dir / upload_name
+    if target.is_symlink() or not target.is_file():
+        return "missing"
+    if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha256:
+        return "corrupted"
+    return "valid"
+
+
+def _mark_recovery_failed_sync(entry_dir: Path, journal: dict[str, Any], error_code: str) -> None:
+    journal["state"] = "recovery_failed"
+    journal["recovery_error"] = error_code
+    _atomic_write_json(entry_dir / "journal.json", journal)
+
+
+def _mark_campaign_published_sync(*, upload_dir: Path, preview_id: str) -> None:
+    if not isinstance(preview_id, str) or not _PREVIEW_ID_RE.fullmatch(preview_id):
+        return
+    entry_dir = staging_root(upload_dir) / preview_id
+    jpath = entry_dir / "journal.json"
+    if entry_dir.is_symlink() or jpath.is_symlink() or not jpath.is_file():
+        return
+    try:
+        journal = _read_json(jpath)
+    except Exception:
+        return
+    if journal.get("campaign_published"):
+        return
+    journal["campaign_published"] = True
+    _atomic_write_json(jpath, journal)
+
+
+async def mark_campaign_published(*, upload_dir: Path, preview_id: str) -> None:
+    """Persist campaign WS publication acknowledgment in the staging journal for replay safety."""
+    await anyio.to_thread.run_sync(
+        lambda: _mark_campaign_published_sync(upload_dir=upload_dir, preview_id=preview_id)
+    )
+
+
+async def _reconcile_published_raster(
+    entry_dir: Path,
+    journal: dict[str, Any],
+    upload_dir: Path,
+) -> str | None:
+    upload_name = journal["upload_name"]
+    expected_sha256 = journal["raster_sha256"]
+    staging_raster = entry_dir / f"raster.{journal['ext']}"
+
+    status = await anyio.to_thread.run_sync(
+        _verify_published_raster_sync, upload_dir, upload_name, expected_sha256
+    )
+    if status == "missing":
+        has_staged = await anyio.to_thread.run_sync(
+            lambda: staging_raster.is_file() and not staging_raster.is_symlink()
+        )
+        if has_staged:
+            try:
+                await anyio.to_thread.run_sync(
+                    publish_file_from_staging,
+                    staging_raster,
+                    upload_dir,
+                    upload_name,
+                    expected_sha256,
+                )
+            except (OSError, ValueError, FileExistsError):
+                pass
+            status = await anyio.to_thread.run_sync(
+                _verify_published_raster_sync, upload_dir, upload_name, expected_sha256
+            )
+
+    if status == "valid":
+        return None
+    if status == "missing":
+        return "published_raster_missing"
+    return "published_raster_digest_mismatch"
+
+
 async def _replay_committed_scene(
     db: AsyncSession,
     *,
@@ -602,20 +689,18 @@ async def _replay_committed_scene(
     journal: dict[str, Any],
     upload_dir: Path,
 ) -> dict[str, Any]:
-    upload_name = journal["upload_name"]
-    staging_raster = entry_dir / f"raster.{journal['ext']}"
-    if not await anyio.to_thread.run_sync(lambda: (upload_dir / upload_name).is_file()):
-        if await anyio.to_thread.run_sync(staging_raster.is_file):
-            await anyio.to_thread.run_sync(
-                publish_file_from_staging,
-                staging_raster,
-                upload_dir,
-                upload_name,
-                journal["raster_sha256"],
-            )
+    error_code = await _reconcile_published_raster(entry_dir, journal, upload_dir)
+    if error_code is not None:
+        await anyio.to_thread.run_sync(_mark_recovery_failed_sync, entry_dir, journal, error_code)
+        raise HTTPException(
+            500,
+            "целостность опубликованного изображения сцены нарушена; импорт не может быть завершён",
+        )
+
     was_committed = journal.get("state") == "committed"
     if not was_committed:
         journal["state"] = "committed"
+        journal.setdefault("campaign_published", False)
         journal["expires_at"] = (_now_utc() + timedelta(seconds=COMMITTED_REPLAY_TTL_SECONDS)).isoformat()
         await anyio.to_thread.run_sync(_atomic_write_json, entry_dir / "journal.json", journal)
         await anyio.to_thread.run_sync(_cleanup_heavy_staged_files_sync, entry_dir, journal["ext"])
@@ -635,7 +720,7 @@ async def _replay_committed_scene(
         "walls_count": walls_count,
         "lights_count": lights_count,
         "idempotent_replay": True,
-        "needs_campaign_publish": not was_committed,
+        "needs_campaign_publish": not bool(journal.get("campaign_published", False)),
     }
 
 
@@ -679,7 +764,24 @@ async def confirm_uvtt_import(
     root = staging_root(upload_dir)
 
     scene_id = journal["scene_id"]
+    upload_name = journal["upload_name"]
+    state = journal.get("state")
+    if state == "recovery_failed":
+        raise HTTPException(
+            500,
+            "целостность опубликованного изображения сцены нарушена; импорт не может быть завершён",
+        )
+
+    expires_at = datetime.fromisoformat(journal["expires_at"])
+    expired = expires_at <= _now_utc()
     existing = await db.get(Scene, scene_id)
+    if expired:
+        if cleanup_on_error:
+            if state == "publishing" and existing is None:
+                await _unlink_if_unreferenced(db, upload_dir=upload_dir, upload_name=upload_name)
+            await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
+        raise HTTPException(410, "срок действия предпросмотра истёк")
+
     if existing is not None:
         if existing.campaign_id != campaign.id:
             raise HTTPException(404, "сцена не найдена")
@@ -687,17 +789,8 @@ async def confirm_uvtt_import(
             db, scene=existing, entry_dir=entry_dir, journal=journal, upload_dir=upload_dir
         )
 
-    if journal.get("state") == "committed":
+    if state == "committed":
         raise HTTPException(409, "импортированная сцена больше недоступна")
-
-    upload_name = journal["upload_name"]
-    expires_at = datetime.fromisoformat(journal["expires_at"])
-    if expires_at <= _now_utc():
-        if cleanup_on_error:
-            if journal.get("state") == "publishing":
-                await _unlink_if_unreferenced(db, upload_dir=upload_dir, upload_name=upload_name)
-            await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
-        raise HTTPException(410, "срок действия предпросмотра истёк")
 
     _revalidate_confirm_journal(journal)
 
@@ -818,6 +911,7 @@ async def confirm_uvtt_import(
         hooks.after_db_commit(journal)
 
     journal["state"] = "committed"
+    journal["campaign_published"] = False
     journal["expires_at"] = (_now_utc() + timedelta(seconds=COMMITTED_REPLAY_TTL_SECONDS)).isoformat()
     await anyio.to_thread.run_sync(_atomic_write_json, entry_dir / "journal.json", journal)
     await anyio.to_thread.run_sync(_cleanup_heavy_staged_files_sync, entry_dir, ext)
@@ -864,6 +958,20 @@ def _scan_staging_journals_sync(root: Path) -> tuple[list[tuple[Path, dict[str, 
     return items, invalid
 
 
+def _cleanup_stale_upload_temps_sync(upload_dir: Path) -> int:
+    removed = 0
+    if not upload_dir.is_dir() or upload_dir.is_symlink():
+        return removed
+    for item in list(upload_dir.iterdir()):
+        if item.name.startswith(UPLOAD_TEMP) and not item.is_symlink() and item.is_file():
+            try:
+                item.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 async def recover_uvtt_staging(
     db: AsyncSession, upload_dir: Path, *, startup: bool = False
 ) -> dict[str, int]:
@@ -872,6 +980,7 @@ async def recover_uvtt_staging(
     entries, invalid_cleaned = await anyio.to_thread.run_sync(_scan_staging_journals_sync, root)
     summary = {
         "committed_recovered": 0,
+        "recovery_failed": 0,
         "orphaned_uploads_removed": 0,
         "stale_cleaned": 0,
         "invalid_cleaned": invalid_cleaned,
@@ -883,24 +992,25 @@ async def recover_uvtt_staging(
         scene_id = journal["scene_id"]
         upload_name = journal["upload_name"]
         ext = journal["ext"]
-        raster_sha256 = journal["raster_sha256"]
         expires_at = datetime.fromisoformat(journal["expires_at"])
         jpath = entry_dir / "journal.json"
 
         if state == "publishing":
             scene = await db.get(Scene, scene_id)
             if scene is not None:
-                staging_raster = entry_dir / f"raster.{ext}"
-                if not await anyio.to_thread.run_sync(lambda: (upload_dir / upload_name).is_file()):
-                    if await anyio.to_thread.run_sync(staging_raster.is_file):
-                        await anyio.to_thread.run_sync(
-                            publish_file_from_staging,
-                            staging_raster,
-                            upload_dir,
-                            upload_name,
-                            raster_sha256,
-                        )
+                error_code = await _reconcile_published_raster(entry_dir, journal, upload_dir)
+                if error_code is not None:
+                    await anyio.to_thread.run_sync(_mark_recovery_failed_sync, entry_dir, journal, error_code)
+                    log.error(
+                        "UVTT startup recovery failed integrity check for preview=%s scene=%s: %s",
+                        journal.get("preview_id"),
+                        scene_id,
+                        error_code,
+                    )
+                    summary["recovery_failed"] += 1
+                    continue
                 journal["state"] = "committed"
+                journal.setdefault("campaign_published", False)
                 journal["expires_at"] = (now + timedelta(seconds=COMMITTED_REPLAY_TTL_SECONDS)).isoformat()
                 await anyio.to_thread.run_sync(_atomic_write_json, jpath, journal)
                 await anyio.to_thread.run_sync(_cleanup_heavy_staged_files_sync, entry_dir, ext)
@@ -910,6 +1020,8 @@ async def recover_uvtt_staging(
                 if removed:
                     summary["orphaned_uploads_removed"] += 1
                 await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
+        elif state == "recovery_failed":
+            summary["recovery_failed"] += 1
         elif state in ("staged", "rolled_back"):
             if startup or expires_at <= now:
                 await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
@@ -921,6 +1033,9 @@ async def recover_uvtt_staging(
         else:
             await anyio.to_thread.run_sync(_remove_dir_and_prune_root, entry_dir, root)
             summary["invalid_cleaned"] += 1
+
+    if startup:
+        await anyio.to_thread.run_sync(_cleanup_stale_upload_temps_sync, upload_dir)
 
     await anyio.to_thread.run_sync(
         lambda: root.rmdir() if root.exists() and not any(root.iterdir()) else None

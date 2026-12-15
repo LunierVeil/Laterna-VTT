@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { browser, base, api, gm, player, sceneId, control, setSceneId,
   until, probe, command, pageFor, openSheet, closeSheet, scene, capture,
   stageToken, atToken, nextToken, stageListenerCount } from './fixture.mjs';
@@ -185,4 +186,203 @@ test('Final scenes: explicit current/active labels, one-tap preview, rename with
  assert.equal(JSON.stringify(observer.received).includes('UX renamed hidden'),false);
  await card().getByRole('button',{name:'Показать',exact:true}).click();await until(()=>observer.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().sceneName==='UX renamed hidden'),'player active label');await card().getByText('видят игроки',{exact:true}).waitFor();
  await command('scene.activate',{id:sceneId});await command('scene.delete',{id:created});await master.close();await observer.close();
+});
+
+function crc32Bytes(buf) {
+ let c = 0xffffffff;
+ for (const byte of buf) {
+  c ^= byte;
+  for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+ }
+ const out = Buffer.alloc(4);
+ out.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+ return out;
+}
+
+function pngChunk(type, data) {
+ const typeBuf = Buffer.from(type, 'ascii');
+ const lenBuf = Buffer.alloc(4);
+ lenBuf.writeUInt32BE(data.length, 0);
+ const crc = crc32Bytes(Buffer.concat([typeBuf, data]));
+ return Buffer.concat([lenBuf, typeBuf, data, crc]);
+}
+
+function makeSolidPng(width, height, rgb = [48, 84, 120]) {
+ const stride = 1 + width * 3;
+ const raw = Buffer.alloc(stride * height);
+ for (let y = 0; y < height; y++) {
+  const row = y * stride;
+  raw[row] = 0;
+  for (let x = 0; x < width; x++) {
+   raw[row + 1 + x * 3] = rgb[0];
+   raw[row + 1 + x * 3 + 1] = rgb[1];
+   raw[row + 1 + x * 3 + 2] = rgb[2];
+  }
+ }
+ const ihdr = Buffer.alloc(13);
+ ihdr.writeUInt32BE(width, 0);
+ ihdr.writeUInt32BE(height, 4);
+ ihdr[8] = 8;
+ ihdr[9] = 2;
+ return Buffer.concat([
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  pngChunk('IHDR', ihdr),
+  pngChunk('IDAT', deflateSync(raw)),
+  pngChunk('IEND', Buffer.alloc(0)),
+ ]);
+}
+
+function makeUvttBuffer({ cols = 10, rows = 6, ppg = 20, wallCount = 2 } = {}) {
+ const png = makeSolidPng(cols * ppg, rows * ppg);
+ const doc = {
+  format: 0.3,
+  resolution: {
+   map_origin: { x: 0, y: 0 },
+   map_size: { x: cols, y: rows },
+   pixels_per_grid: ppg,
+  },
+  image: png.toString('base64'),
+  line_of_sight: Array.from({ length: wallCount }, (_, i) => [
+   { x: 1 + i, y: 1 },
+   { x: 2 + i, y: 1 },
+  ]),
+  objects_line_of_sight: [[{ x: 2, y: 2 }, { x: 3, y: 2 }]],
+  portals: [
+   {
+    position: { x: 4, y: 3 },
+    bounds: [{ x: 4, y: 2 }, { x: 4, y: 4 }],
+    closed: true,
+    rotation: 0,
+   },
+  ],
+  lights: [
+   {
+    position: { x: 5, y: 3 },
+    range: 3,
+    intensity: 1.0,
+    color: 'ffffaa44',
+    shadows: true,
+   },
+  ],
+  environment: { baked_lighting: false, ambient_light: 'ff112233' },
+ };
+ return Buffer.from(JSON.stringify(doc), 'utf-8');
+}
+
+test('PB18: GM UVTT preview, blocking state, double-click confirm, hidden WS scene, cancel and stale/campaign reset',{timeout:120000},async()=>{
+ const master=await pageFor(gm),observer=await pageFor(player);
+ assert.equal(await observer.getByRole('tab',{name:'Сцены',exact:true}).count(),0);
+ assert.equal(await observer.getByRole('button',{name:'Импорт UVTT',exact:true}).count(),0);
+
+ await master.getByRole('tab',{name:'Сцены',exact:true}).click();
+ await master.getByRole('button',{name:'Импорт UVTT',exact:true}).click();
+ const dialog=master.getByRole('dialog',{name:'Импорт карты UVTT (0.2 / 0.3)',exact:true});
+ await dialog.waitFor();
+
+ const validBuf=makeUvttBuffer({cols:10,rows:6,ppg:20,wallCount:2});
+ const filePayload={name:'crypt-map.uvtt',mimeType:'application/json',buffer:validBuf};
+ await dialog.locator('input[type="file"]').setInputFiles(filePayload);
+
+ const previewImg=dialog.locator('img[alt="Предпросмотр карты UVTT"]');
+ await until(()=>previewImg.evaluate(el=>el.complete&&el.naturalWidth>0),'uvtt preview image decoded');
+ assert.ok((await dialog.locator('.uvtt-preview-overlay line').count())>=4,'walls and doors SVG lines rendered');
+ assert.ok((await dialog.locator('.uvtt-preview-overlay circle').count())>=2,'lights SVG circles rendered');
+ await dialog.getByText('200 × 120 px',{exact:true}).waitFor();
+ await dialog.getByText('20 px',{exact:true}).waitFor();
+ await dialog.getByText('3 / 1',{exact:true}).waitFor();
+ await dialog.getByText('1 (1)',{exact:true}).waitFor();
+ await dialog.getByText(/ambient_light/).first().waitFor();
+ await dialog.locator('details summary').click();
+ assert.ok((await dialog.locator('details ul li').count())>=1,'loss report items visible');
+
+ // Cancel discards staged preview via DELETE and clears dialog state; re-selecting same filename works.
+ const deletePromise=master.waitForResponse(r=>r.request().method()==='DELETE'&&r.url().includes('/api/scenes/uvtt/preview/'));
+ await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+ const deleteResp=await deletePromise;
+ assert.equal(deleteResp.status(),200);
+ assert.equal(await dialog.isVisible(),false);
+
+ await master.getByRole('button',{name:'Импорт UVTT',exact:true}).click();
+ await dialog.waitFor();
+ assert.equal(await previewImg.count(),0,'reopened dialog has cleared preview');
+
+ // Re-selecting the exact same filename ('crypt-map.uvtt') after cancel loads cleanly.
+ await dialog.locator('input[type="file"]').setInputFiles(filePayload);
+ await until(()=>previewImg.evaluate(el=>el.complete&&el.naturalWidth>0),'reselected same uvtt filename after cancel');
+
+ // Blocking preview (grid_size=9 < 10) renders role=alert and disables confirm button.
+ const blockingBuf=makeUvttBuffer({cols:12,rows:12,ppg:9,wallCount:1});
+ await dialog.locator('input[type="file"]').setInputFiles({name:'bad-grid.uvtt',mimeType:'application/json',buffer:blockingBuf});
+ await dialog.locator('.uvtt-blocking-box[role="alert"]').getByText(/grid_size_out_of_range/).waitFor();
+ const confirmBtn=dialog.getByRole('button',{name:'Импортировать сцену',exact:true});
+ assert.equal(await confirmBtn.isDisabled(),true,'confirm disabled when preview is blocking');
+
+ // Reload valid file, verify double-click protection sends exactly 1 confirm POST,
+ // scene appears hidden in GM ScenesPanel via WS, player gets 404 until activated, then 200 after.
+ await dialog.locator('input[type="file"]').setInputFiles(filePayload);
+ await until(()=>previewImg.evaluate(el=>el.complete&&el.naturalWidth>0),'final preview ready');
+ await dialog.getByLabel('Название сцены',{exact:true}).fill('UVTT Browser Dungeon');
+
+ let confirmPosts=0;
+ await master.route('**/api/scenes/uvtt/confirm',async route=>{
+  confirmPosts++;
+  const response=await route.fetch();
+  await new Promise(r=>setTimeout(r,200));
+  await route.fulfill({response});
+ });
+ await confirmBtn.evaluate(btn=>{btn.click();btn.click();});
+ await until(async()=>!(await dialog.isVisible()),'uvtt dialog closed after import');
+ await master.unroute('**/api/scenes/uvtt/confirm');
+ assert.equal(confirmPosts,1,'double-click sent only one confirm POST');
+
+ const newCard=master.locator('.scene-row').filter({hasText:'UVTT Browser Dungeon'}).first();
+ await newCard.waitFor();
+ const importedId=await newCard.getAttribute('data-scene-id');
+ assert.ok(importedId,'imported scene id rendered in ScenesPanel');
+ await newCard.getByText('Открыта у ГМ',{exact:true}).waitFor();
+ assert.equal(await newCard.getByText('видят игроки',{exact:true}).count(),0);
+ assert.equal(JSON.stringify(observer.received).includes('UVTT Browser Dungeon'),false,'hidden scene not leaked to player');
+
+ const gmSceneMeta=await (await gm.request.get(`${api}/api/scenes/${importedId}`)).json();
+ assert.match(gmSceneMeta.background_url,/^\/uploads\//);
+ assert.equal((await gm.request.get(`${api}${gmSceneMeta.background_url}`)).status(),200);
+ assert.equal((await player.request.get(`${api}${gmSceneMeta.background_url}`)).status(),404);
+
+ // Activating scene exposes it and its media to the player.
+ await newCard.getByRole('button',{name:'Показать',exact:true}).click();
+ await until(()=>observer.evaluate(async()=> (await import('/src/state/store.ts')).useUi.getState().sceneName==='UVTT Browser Dungeon'),'player sees activated UVTT scene');
+ assert.equal((await player.request.get(`${api}${gmSceneMeta.background_url}`)).status(),200);
+
+ await command('scene.activate',{id:sceneId});
+ await command('scene.delete',{id:importedId});
+ await master.close();await observer.close();
+
+ // Stale context (409 stale_context) on confirm resets campaign context and unmounts dialog safely.
+ const stalePage=await pageFor(gm);
+ await stalePage.getByRole('tab',{name:'Сцены',exact:true}).click();
+ await stalePage.getByRole('button',{name:'Импорт UVTT',exact:true}).click();
+ const staleDialog=stalePage.getByRole('dialog',{name:'Импорт карты UVTT (0.2 / 0.3)',exact:true});
+ await staleDialog.waitFor();
+ await staleDialog.locator('input[type="file"]').setInputFiles(filePayload);
+ await until(()=>staleDialog.locator('img[alt="Предпросмотр карты UVTT"]').evaluate(el=>el.complete&&el.naturalWidth>0),'stale test preview loaded');
+ await stalePage.route('**/api/scenes/uvtt/confirm',async route=>{
+  await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({detail:'stale_context'})});
+ },{times:1});
+ await staleDialog.getByRole('button',{name:'Импортировать сцену',exact:true}).click();
+ await until(async()=>(await stalePage.getByRole('dialog',{name:'Импорт карты UVTT (0.2 / 0.3)',exact:true}).count())===0,'409 stale_context resets session and closes dialog');
+ await stalePage.getByText('Кампания сменилась. Войдите снова.',{exact:true}).waitFor();
+ await stalePage.close();
+
+ // Explicit campaign reset (campaign switch / clearCampaignContext) unmounts dialog safely.
+ const resetPage=await pageFor(gm);
+ await resetPage.getByRole('tab',{name:'Сцены',exact:true}).click();
+ await resetPage.getByRole('button',{name:'Импорт UVTT',exact:true}).click();
+ const resetDialog=resetPage.getByRole('dialog',{name:'Импорт карты UVTT (0.2 / 0.3)',exact:true});
+ await resetDialog.waitFor();
+ await resetDialog.locator('input[type="file"]').setInputFiles(filePayload);
+ await until(()=>resetDialog.locator('img[alt="Предпросмотр карты UVTT"]').evaluate(el=>el.complete&&el.naturalWidth>0),'campaign reset test preview loaded');
+ await resetPage.evaluate(async()=> (await import('/src/shared/api/campaign-context.ts')).clearCampaignContext());
+ await until(async()=>(await resetPage.getByRole('dialog',{name:'Импорт карты UVTT (0.2 / 0.3)',exact:true}).count())===0,'onCampaignReset unmounts dialog');
+ await resetPage.getByText('Кампания сменилась. Войдите снова.',{exact:true}).waitFor();
+ await resetPage.close();
 });

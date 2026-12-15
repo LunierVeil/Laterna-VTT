@@ -1092,9 +1092,10 @@ async def uvtt_confirm(body: UvttConfirmRequest, request: Request, db: AsyncSess
         folder_id=body.folder_id,
         upload_dir=UPLOAD_DIR,
     )
-    needs_publish = result.pop("needs_campaign_publish", not result["idempotent_replay"])
+    needs_publish = result.pop("needs_campaign_publish", True)
     if needs_publish:
         await publish_campaign(db, campaign)
+        await uvtt_import.mark_campaign_published(upload_dir=UPLOAD_DIR, preview_id=body.preview_id)
     return result
 
 
