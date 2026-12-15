@@ -37,6 +37,7 @@ MAX_PNG_METADATA_INFLATED = 4 * 1024 * 1024
 MAX_PIXELS_PER_GRID = 1024
 MAX_COORDINATE = 65_536
 PIXEL_ROUNDING_TOLERANCE = 0.01
+MAX_SCENE_WALLS = 200  # Mirrors gameplay_visibility.MAX_WALLS without importing SQLAlchemy (UVT-G508)
 MAX_SCENE_LIGHTS = 15
 MAX_PERSISTED_DIM_RADIUS = 11586.0
 
@@ -799,6 +800,11 @@ class UvttScenePlan:
     lights: tuple[SceneLightDraft, ...]
     warnings: tuple[Diagnostic, ...]
     loss_report: tuple[Diagnostic, ...]
+    blocking_issues: tuple[Diagnostic, ...] = ()
+
+    @property
+    def publishable(self) -> bool:
+        return not self.blocking_issues
 
 
 def _clip_segment(
@@ -845,9 +851,13 @@ def map_uvtt_to_scene(parsed: UvttImport) -> UvttScenePlan:
     from .line_of_sight import PreparedGeometry, SightState
 
     width, height = parsed.size_px
+    if len(parsed.loss_report) > MAX_REPORT_ENTRIES:
+        raise UvttParseError("", "report_budget", "Diagnostic budget exceeded")
     extra_report: list[Diagnostic] = []
 
     def add(disposition: Disposition, path: str, code: str, reason: str) -> None:
+        if len(parsed.loss_report) + len(extra_report) >= MAX_REPORT_ENTRIES:
+            raise UvttParseError(path, "report_budget", "Diagnostic budget exceeded")
         extra_report.append(Diagnostic(disposition, path, code, reason))
 
     walls: list[SceneWallDraft] = []
@@ -936,6 +946,13 @@ def map_uvtt_to_scene(parsed: UvttImport) -> UvttScenePlan:
     if portal_metadata_loss:
         add("unsupported", "/portals", "portal_metadata_unsupported",
             f"PB-04 doors store only endpoints and open/closed state; rotation/freestanding omitted on {portal_metadata_loss} portal(s)")
+    if len(walls) > MAX_SCENE_WALLS:
+        add(
+            "blocking",
+            "",
+            "wall_limit_exceeded",
+            f"Normalized scene contains {len(walls)} wall/door segments, exceeding the PB-14 runtime limit of {MAX_SCENE_WALLS}",
+        )
 
     opaque_segments = [
         ((w.x1, w.y1), (w.x2, w.y2))
@@ -1023,6 +1040,10 @@ def map_uvtt_to_scene(parsed: UvttImport) -> UvttScenePlan:
         entry for entry in full_report
         if entry.disposition in ("unknown", "unsupported", "dropped_invalid")
     )
+    blocking_issues = tuple(
+        entry for entry in full_report
+        if entry.disposition == "blocking"
+    )
     return UvttScenePlan(
         width=width,
         height=height,
@@ -1033,6 +1054,7 @@ def map_uvtt_to_scene(parsed: UvttImport) -> UvttScenePlan:
         lights=tuple(lights),
         warnings=warnings,
         loss_report=full_report,
+        blocking_issues=blocking_issues,
     )
 
 

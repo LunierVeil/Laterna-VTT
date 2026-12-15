@@ -755,3 +755,153 @@ assert 'sqlalchemy' not in sys.modules
     )
     assert run.returncode == 0, run.stderr.decode()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_pb17_wall_limit_matches_canonical_runtime_constant():
+    from app.gameplay_visibility import MAX_WALLS
+
+    assert uvtt.MAX_SCENE_WALLS == MAX_WALLS == 200
+
+
+@pytest.mark.parametrize("total_segments", [199, 200, 201])
+def test_pb17_wall_limit_boundary_combined_sources(total_segments):
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(100)
+    ]
+    data["objects_line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 10 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 10 + (i // 18) * 0.5)]
+        for i in range(50)
+    ]
+    data["portals"] = [
+        {
+            "position": point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            "bounds": [
+                point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+                point(1.4 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            ],
+            "closed": bool(i % 2),
+        }
+        for i in range(total_segments - 150)
+    ]
+
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert len(plan.walls) == total_segments
+    if total_segments <= 200:
+        assert plan.publishable is True
+        assert plan.blocking_issues == ()
+        assert not any(d.code == "wall_limit_exceeded" for d in plan.loss_report)
+    else:
+        assert plan.publishable is False
+        assert len(plan.blocking_issues) == 1
+        blocking = plan.blocking_issues[0]
+        assert blocking.disposition == "blocking"
+        assert blocking.code == "wall_limit_exceeded"
+        assert blocking in plan.loss_report
+
+
+def test_pb17_wall_limit_counts_after_clipping_and_dropping():
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(100)
+    ] + [[point(-5, 1), point(-1, 1)]]
+    data["objects_line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 10 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 10 + (i // 18) * 0.5)]
+        for i in range(50)
+    ]
+    data["portals"] = [
+        {
+            "position": point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            "bounds": [
+                point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+                point(1.4 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            ],
+            "closed": True,
+        }
+        for i in range(50)
+    ] + [{
+        "position": point(25, 5),
+        "bounds": [point(25, 4), point(25, 6)],
+        "closed": True,
+    }]
+
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert len(plan.walls) == 200
+    assert plan.publishable is True
+    assert plan.blocking_issues == ()
+
+
+@pytest.mark.parametrize("total_entries", [511, 512, 513])
+def test_pb17_report_budget_combined_parser_and_mapper(total_entries):
+    base_doc = document(0.3)
+    base_doc["environment"] = {"baked_lighting": True}
+    base_doc["objects_line_of_sight"] = [[point(1, 1), point(2, 1)]]
+    base_total = len(uvtt.parse_uvtt_scene(encode(base_doc)).loss_report)
+    assert base_total < uvtt.MAX_REPORT_ENTRIES
+
+    data = document(0.3)
+    data["environment"] = {"baked_lighting": True}
+    data["objects_line_of_sight"] = [[point(1, 1), point(2, 1)]]
+    for i in range(total_entries - base_total):
+        data[f"ext_{i}"] = i
+
+    payload = encode(data)
+    parsed = parse_uvtt(payload)
+    assert len(parsed.loss_report) < uvtt.MAX_REPORT_ENTRIES
+
+    if total_entries <= 512:
+        plan = uvtt.parse_uvtt_scene(payload)
+        assert len(plan.loss_report) == total_entries
+    else:
+        with pytest.raises(UvttParseError) as exc_info:
+            uvtt.parse_uvtt_scene(payload)
+        assert exc_info.value.diagnostic.disposition == "blocking"
+        assert exc_info.value.diagnostic.code == "report_budget"
+
+
+def test_pb17_report_budget_blocks_wall_limit_diagnostic_at_513():
+    base_doc = document(0.3)
+    base_doc["resolution"]["pixels_per_grid"] = 10
+    base_doc["resolution"]["map_size"] = point(20, 20)
+    base_doc["image"] = raster((200, 200))
+    base_doc["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(199)
+    ]
+    base_doc["objects_line_of_sight"] = [[point(1, 18), point(2, 18)]]
+    base_total = len(uvtt.parse_uvtt_scene(encode(base_doc)).loss_report)
+
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(200)
+    ]
+    data["objects_line_of_sight"] = [[point(1, 18), point(2, 18)]]
+    for i in range(512 - base_total):
+        data[f"ext_{i}"] = i
+
+    payload = encode(data)
+    parsed = parse_uvtt(payload)
+    assert len(parsed.loss_report) < uvtt.MAX_REPORT_ENTRIES
+
+    with pytest.raises(UvttParseError) as exc_info:
+        uvtt.parse_uvtt_scene(payload)
+    assert exc_info.value.diagnostic.disposition == "blocking"
+    assert exc_info.value.diagnostic.code == "report_budget"
