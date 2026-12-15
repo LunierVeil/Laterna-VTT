@@ -576,3 +576,332 @@ def test_uvt_g510_metadata_after_idat_has_the_same_budget(monkeypatch):
                    text, png_chunk(b"IEND"))
     monkeypatch.setattr(uvtt.Image, "open", forbidden)
     rejected(png_uvtt(png), "png_metadata", "/image")
+
+
+def test_pb17_scene_plan_uvt_g501_minimal_02():
+    plan = uvtt.parse_uvtt_scene((FIXTURES / "UVT-G501.dd2vtt").read_bytes())
+    assert (plan.width, plan.height, plan.grid_size) == (16, 12, 4)
+    assert plan.lighting_ambient is None
+    assert plan.walls == ()
+    assert plan.lights == ()
+    assert plan.warnings == ()
+
+
+def test_pb17_scene_plan_uvt_g502_clips_and_reports_losses():
+    plan = uvtt.parse_uvtt_scene((FIXTURES / "UVT-G502.uvtt").read_bytes())
+    assert (plan.width, plan.height, plan.grid_size) == (90, 60, 20)
+    assert plan.lighting_ambient is None
+    assert len(plan.walls) == 6  # 3 line_of_sight + 2 objects_line_of_sight + 1 in-bounds portal
+    assert all(0.0 <= w.x1 <= 90 and 0.0 <= w.x2 <= 90 and 0.0 <= w.y1 <= 60 and 0.0 <= w.y2 <= 60
+               for w in plan.walls)
+    assert all((w.x1, w.y1) != (w.x2, w.y2) for w in plan.walls)
+    doors = [w for w in plan.walls if w.kind == "door"]
+    assert doors == [
+        uvtt.SceneWallDraft(10.0, 25.0, 30.0, 25.0, "door", "open", True, True, "portals"),
+    ]
+    assert plan.lights == ()
+    codes = {d.code for d in plan.loss_report}
+    assert {
+        "segments_clipped",
+        "objects_los_mapped_to_wall",
+        "portals_out_of_bounds",
+        "portal_metadata_unsupported",
+        "light_out_of_bounds",
+        "ambient_light",
+    }.issubset(codes)
+
+
+def test_pb17_scene_plan_compatible_with_pb04_and_pb14_runtime_contracts():
+    from math import hypot
+    from types import SimpleNamespace
+
+    from app.lighting import Ambient, LightSource, LightingField, SourceState
+    from app.scene_sight import prepare_scene_geometry
+
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 12)
+    data["image"] = raster((200, 120))
+    data["line_of_sight"] = [
+        [point(5, 2), point(5, 10)],  # (50, 20) -> (50, 100)
+        [point(-5, 2), point(-1, 2)],  # completely out of bounds -> dropped
+    ]
+    data["objects_line_of_sight"] = [[point(12, 4), point(14, 4)]]
+    data["portals"] = [
+        {
+            "position": point(10, 6),
+            "bounds": [point(10, 5), point(10, 7)],
+            "closed": True,
+            "rotation": 1.57,
+            "freestanding": False,
+        },
+        {
+            "position": point(15, 6),
+            "bounds": [point(15, 5), point(15, 7)],
+            "closed": False,
+        },
+    ]
+    data["lights"] = [
+        # Normal light inside scene with shadows=False and oversized range
+        {"position": point(2, 6), "range": 50, "intensity": 1.0, "color": "ffffaa00", "shadows": False},
+        # Light placed directly on wall (50, 20)-(50, 100) -> disabled to prevent UNAVAILABLE
+        {"position": point(5, 6), "range": 3, "intensity": 1.0, "color": "ffffffff", "shadows": True},
+        # Zero-intensity light -> disabled
+        {"position": point(8, 6), "range": 2, "intensity": 0, "color": "ffffffff", "shadows": True},
+        # Out-of-bounds light -> dropped
+        {"position": point(25, 6), "range": 3, "intensity": 1.0, "color": "ffffffff"},
+    ]
+    data["environment"] = {"baked_lighting": True, "ambient_light": "ff222222"}
+
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert (plan.width, plan.height, plan.grid_size) == (200, 120, 10)
+    assert plan.lighting_ambient == "none"
+    assert len(plan.walls) == 4  # 1 LOS + 1 object LOS + 2 portals
+    assert len(plan.lights) == 3  # 3 in-bounds, 1 out-of-bounds dropped
+
+    assert plan.lights[0].enabled is True
+    assert plan.lights[0].dim_radius == pytest.approx(hypot(200, 120))
+    assert plan.lights[0].bright_radius == plan.lights[0].dim_radius
+    assert plan.lights[1].enabled is False  # on opaque wall
+    assert plan.lights[2].enabled is False  # zero intensity
+
+    # Verify strict PB-04 prepare_scene_geometry compatibility
+    scene_stub = SimpleNamespace(id="scene-1", width=plan.width, height=plan.height)
+    wall_stubs = [
+        SimpleNamespace(
+            scene_id="scene-1",
+            x1=w.x1, y1=w.y1, x2=w.x2, y2=w.y2,
+            kind=w.kind, door_state=w.door_state,
+            blocks_sight=w.blocks_sight, blocks_movement=w.blocks_movement,
+        )
+        for w in plan.walls
+    ]
+    geometry = prepare_scene_geometry(scene_stub, wall_stubs)
+
+    # Verify strict PB-14 LightSource / LightingField compatibility for enabled lights
+    pb14_sources = [
+        LightSource(geometry, (l.x, l.y), l.dim_radius, bright_radius=l.bright_radius)
+        for l in plan.lights if l.enabled
+    ]
+    assert len(pb14_sources) == 1
+    assert pb14_sources[0].state is SourceState.READY
+    field = LightingField(geometry, pb14_sources, ambient=Ambient(plan.lighting_ambient))
+    assert field.unavailable_source_indices == ()
+
+    report_codes = {d.code for d in plan.loss_report}
+    assert {
+        "segments_out_of_bounds",
+        "objects_los_mapped_to_wall",
+        "portal_metadata_unsupported",
+        "light_out_of_bounds",
+        "light_radius_clamped",
+        "light_on_obstacle",
+        "light_zero_intensity",
+        "light_color_unsupported",
+        "light_intensity_converted",
+        "light_shadows_unsupported",
+        "baked_lighting_unsupported",
+        "ambient_light",
+    }.issubset(report_codes)
+
+
+def test_pb17_scene_plan_enforces_pb14_15_light_limit():
+    data = document(0.3)
+    data["lights"] = [
+        {"position": point(0.5 + (i % 6) * 0.5, 0.5 + (i // 6) * 0.5),
+         "range": 1, "intensity": 1.0, "color": "ffffffff", "shadows": True}
+        for i in range(18)
+    ]
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert len(plan.lights) == uvtt.MAX_SCENE_LIGHTS == 15
+    assert any(d.disposition == "unsupported" and d.code == "light_limit_exceeded"
+               for d in plan.warnings)
+
+
+def test_pb17_scene_plan_isolated_no_mutation_on_valid_or_malformed(tmp_path):
+    source = (FIXTURES / "UVT-G502.uvtt").read_bytes()
+    script = """
+import os
+import sys
+
+def check(event, arguments):
+    if event == 'open':
+        flags = arguments[2]
+        assert not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND), event
+    assert event not in ('os.mkdir', 'os.remove', 'os.rename', 'sqlite3.connect',
+                         'socket.connect', 'socket.getaddrinfo', 'urllib.Request'), event
+
+sys.addaudithook(check)
+sys.path.insert(0, sys.argv[1])
+from app.uvtt import UvttParseError, parse_uvtt_scene
+
+data = sys.stdin.buffer.read()
+plan = parse_uvtt_scene(data)
+assert (plan.width, plan.height) == (90, 60)
+try:
+    parse_uvtt_scene(data[:-8])
+except UvttParseError:
+    pass
+else:
+    raise AssertionError('truncated document accepted')
+assert 'app.main' not in sys.modules
+assert 'app.config' not in sys.modules
+assert 'fastapi' not in sys.modules
+assert 'sqlalchemy' not in sys.modules
+"""
+    run = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(Path(__file__).resolve().parents[1])],
+        cwd=tmp_path, input=source, capture_output=True, timeout=10,
+    )
+    assert run.returncode == 0, run.stderr.decode()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pb17_wall_limit_matches_canonical_runtime_constant():
+    from app.gameplay_visibility import MAX_WALLS
+
+    assert uvtt.MAX_SCENE_WALLS == MAX_WALLS == 200
+
+
+@pytest.mark.parametrize("total_segments", [199, 200, 201])
+def test_pb17_wall_limit_boundary_combined_sources(total_segments):
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(100)
+    ]
+    data["objects_line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 10 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 10 + (i // 18) * 0.5)]
+        for i in range(50)
+    ]
+    data["portals"] = [
+        {
+            "position": point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            "bounds": [
+                point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+                point(1.4 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            ],
+            "closed": bool(i % 2),
+        }
+        for i in range(total_segments - 150)
+    ]
+
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert len(plan.walls) == total_segments
+    if total_segments <= 200:
+        assert plan.publishable is True
+        assert plan.blocking_issues == ()
+        assert not any(d.code == "wall_limit_exceeded" for d in plan.loss_report)
+    else:
+        assert plan.publishable is False
+        assert len(plan.blocking_issues) == 1
+        blocking = plan.blocking_issues[0]
+        assert blocking.disposition == "blocking"
+        assert blocking.code == "wall_limit_exceeded"
+        assert blocking in plan.loss_report
+
+
+def test_pb17_wall_limit_counts_after_clipping_and_dropping():
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(100)
+    ] + [[point(-5, 1), point(-1, 1)]]
+    data["objects_line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 10 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 10 + (i // 18) * 0.5)]
+        for i in range(50)
+    ]
+    data["portals"] = [
+        {
+            "position": point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            "bounds": [
+                point(1 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+                point(1.4 + (i % 18) * 0.5, 15 + (i // 18) * 0.5),
+            ],
+            "closed": True,
+        }
+        for i in range(50)
+    ] + [{
+        "position": point(25, 5),
+        "bounds": [point(25, 4), point(25, 6)],
+        "closed": True,
+    }]
+
+    plan = uvtt.parse_uvtt_scene(encode(data))
+    assert len(plan.walls) == 200
+    assert plan.publishable is True
+    assert plan.blocking_issues == ()
+
+
+@pytest.mark.parametrize("total_entries", [511, 512, 513])
+def test_pb17_report_budget_combined_parser_and_mapper(total_entries):
+    base_doc = document(0.3)
+    base_doc["environment"] = {"baked_lighting": True}
+    base_doc["objects_line_of_sight"] = [[point(1, 1), point(2, 1)]]
+    base_total = len(uvtt.parse_uvtt_scene(encode(base_doc)).loss_report)
+    assert base_total < uvtt.MAX_REPORT_ENTRIES
+
+    data = document(0.3)
+    data["environment"] = {"baked_lighting": True}
+    data["objects_line_of_sight"] = [[point(1, 1), point(2, 1)]]
+    for i in range(total_entries - base_total):
+        data[f"ext_{i}"] = i
+
+    payload = encode(data)
+    parsed = parse_uvtt(payload)
+    assert len(parsed.loss_report) < uvtt.MAX_REPORT_ENTRIES
+
+    if total_entries <= 512:
+        plan = uvtt.parse_uvtt_scene(payload)
+        assert len(plan.loss_report) == total_entries
+    else:
+        with pytest.raises(UvttParseError) as exc_info:
+            uvtt.parse_uvtt_scene(payload)
+        assert exc_info.value.diagnostic.disposition == "blocking"
+        assert exc_info.value.diagnostic.code == "report_budget"
+
+
+def test_pb17_report_budget_blocks_wall_limit_diagnostic_at_513():
+    base_doc = document(0.3)
+    base_doc["resolution"]["pixels_per_grid"] = 10
+    base_doc["resolution"]["map_size"] = point(20, 20)
+    base_doc["image"] = raster((200, 200))
+    base_doc["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(199)
+    ]
+    base_doc["objects_line_of_sight"] = [[point(1, 18), point(2, 18)]]
+    base_total = len(uvtt.parse_uvtt_scene(encode(base_doc)).loss_report)
+
+    data = document(0.3)
+    data["resolution"]["pixels_per_grid"] = 10
+    data["resolution"]["map_size"] = point(20, 20)
+    data["image"] = raster((200, 200))
+    data["line_of_sight"] = [
+        [point(1 + (i % 18) * 0.5, 1 + (i // 18) * 0.5),
+         point(1.4 + (i % 18) * 0.5, 1 + (i // 18) * 0.5)]
+        for i in range(200)
+    ]
+    data["objects_line_of_sight"] = [[point(1, 18), point(2, 18)]]
+    for i in range(512 - base_total):
+        data[f"ext_{i}"] = i
+
+    payload = encode(data)
+    parsed = parse_uvtt(payload)
+    assert len(parsed.loss_report) < uvtt.MAX_REPORT_ENTRIES
+
+    with pytest.raises(UvttParseError) as exc_info:
+        uvtt.parse_uvtt_scene(payload)
+    assert exc_info.value.diagnostic.disposition == "blocking"
+    assert exc_info.value.diagnostic.code == "report_budget"
