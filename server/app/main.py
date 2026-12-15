@@ -14,6 +14,7 @@ import uuid
 import anyio
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, selectinload
 
-from . import auth, config, fog, protocol, roles, visual_lighting
+from . import auth, config, fog, protocol, roles, uvtt, uvtt_import, visual_lighting
 from .access_policy import (
     character_audience_map,
     character_matches_query,
@@ -120,6 +121,8 @@ async def lifespan(app: FastAPI):
                     await init_db()
                     await ensure_demo_scene()
                 initialize_gm_key(allow_create=state != "existing")
+            async with SessionLocal() as db:
+                await uvtt_import.recover_uvtt_staging(db, UPLOAD_DIR, startup=True)
             print(f"\n  {gm_key_notice()}\n", flush=True)
             async def expire_previews():
                 while True:
@@ -1036,6 +1039,75 @@ async def list_scenes(request: Request, db: AsyncSession = Depends(get_session))
         )
     ).scalars()
     return [{"id": s.id, "name": s.name} for s in scenes if can_see(actor, campaign, s.id)]
+
+
+class UvttConfirmRequest(BaseModel):
+    preview_id: str
+    name: str | None = None
+    folder_id: str | None = None
+
+
+@app.post("/api/scenes/uvtt/preview")
+async def uvtt_preview(request: Request, db: AsyncSession = Depends(get_session)) -> dict:
+    actor = await require_actor(request, db)
+    if not actor.is_gm:
+        raise HTTPException(403, "импорт UVTT доступен только ГМ")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > uvtt.MAX_FILE_BYTES:
+            raise HTTPException(413, f"UVTT-файл больше {uvtt.MAX_FILE_BYTES // (1024 * 1024)} МБ")
+    return await uvtt_import.create_uvtt_preview(
+        raw_bytes=bytes(data),
+        actor=actor,
+        campaign_id=actor.campaign_id,
+        upload_dir=UPLOAD_DIR,
+    )
+
+
+@app.get("/api/scenes/uvtt/preview/{preview_id}/image")
+async def uvtt_preview_image(preview_id: str, request: Request, db: AsyncSession = Depends(get_session)):
+    actor = await require_actor(request, db)
+    path = await uvtt_import.get_preview_image_path(
+        upload_dir=UPLOAD_DIR,
+        preview_id=preview_id,
+        actor=actor,
+        campaign_id=actor.campaign_id,
+    )
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
+
+
+@app.post("/api/scenes/uvtt/confirm")
+async def uvtt_confirm(body: UvttConfirmRequest, request: Request, db: AsyncSession = Depends(get_session)) -> dict:
+    actor = await require_actor(request, db)
+    if not actor.is_gm:
+        raise HTTPException(403, "импорт UVTT доступен только ГМ")
+    campaign = await get_campaign(db)
+    result = await uvtt_import.confirm_uvtt_import(
+        db,
+        actor,
+        campaign,
+        preview_id=body.preview_id,
+        name=body.name,
+        folder_id=body.folder_id,
+        upload_dir=UPLOAD_DIR,
+    )
+    needs_publish = result.pop("needs_campaign_publish", not result["idempotent_replay"])
+    if needs_publish:
+        await publish_campaign(db, campaign)
+    return result
+
+
+@app.delete("/api/scenes/uvtt/preview/{preview_id}")
+async def uvtt_preview_delete(preview_id: str, request: Request, db: AsyncSession = Depends(get_session)) -> dict:
+    actor = await require_actor(request, db)
+    await uvtt_import.delete_uvtt_preview(
+        upload_dir=UPLOAD_DIR,
+        preview_id=preview_id,
+        actor=actor,
+        campaign_id=actor.campaign_id,
+    )
+    return {"ok": True}
 
 
 @app.get("/api/scenes/{scene_id}")

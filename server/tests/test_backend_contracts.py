@@ -13,7 +13,13 @@ PB10_PATHS = {"/api/bootstrap", "/api/instance/session", "/api/instance/login",
 PB20_PATHS = {"/api/bestiary"}
 PB12_PATHS = {"/api/characters/{character_id}"}
 PB13_PATHS = {"/api/media/{name}/{variant}"}
-ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS | PB12_PATHS | PB13_PATHS
+PB18_PATHS = {
+    "/api/scenes/uvtt/preview",
+    "/api/scenes/uvtt/preview/{preview_id}/image",
+    "/api/scenes/uvtt/confirm",
+    "/api/scenes/uvtt/preview/{preview_id}",
+}
+ADDITIVE_PATHS = PB10_PATHS | PB20_PATHS | PB12_PATHS | PB13_PATHS | PB18_PATHS
 
 
 def fingerprint(value):
@@ -30,7 +36,7 @@ def test_openapi_contract_unchanged():
     params = chars_get.pop("parameters", [])
     assert [p["name"] for p in params] == ["q"]
     chars_get["responses"].pop("422", None)
-    for name in ("NewCampaign", "OwnerLogin"):
+    for name in ("NewCampaign", "OwnerLogin", "UvttConfirmRequest"):
         del schema["components"]["schemas"][name]
     assert fingerprint(schema) == "0a303c226656fe439608b12d6a6d65fee9a1e624c0f039a664b21fbc366948cf"
 
@@ -66,3 +72,15 @@ def test_pb13_additive_derivative_contract():
     routes = [(sorted(route.methods), route.name) for route in main.app.routes
               if getattr(route, "path", None) == path]
     assert routes == [(["GET"], "media_derivative")]
+
+
+def test_pb18_additive_uvtt_contract():
+    schema = main.app.openapi()
+    assert PB18_PATHS <= schema["paths"].keys()
+    assert set(schema["paths"]["/api/scenes/uvtt/preview"]) == {"post"}
+    assert set(schema["paths"]["/api/scenes/uvtt/preview/{preview_id}/image"]) == {"get"}
+    assert set(schema["paths"]["/api/scenes/uvtt/confirm"]) == {"post"}
+    assert set(schema["paths"]["/api/scenes/uvtt/preview/{preview_id}"]) == {"delete"}
+    confirm_schema = schema["components"]["schemas"]["UvttConfirmRequest"]
+    assert set(confirm_schema["properties"]) == {"preview_id", "name", "folder_id"}
+    assert confirm_schema["required"] == ["preview_id"]

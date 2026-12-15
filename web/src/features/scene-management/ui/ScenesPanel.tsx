@@ -4,6 +4,7 @@ import { useUi, selectScenes, selectFolders, selectActiveSceneId } from "../../.
 import type { SceneSocket } from "../../../shared/api/scene-socket";
 import type { SceneInfo } from "../../../shared/api/protocol";
 import { MapSettings } from "./MapSettings";
+import { UvttImportDialog } from "./UvttImportDialog";
 import { ConfirmDialog } from "../../../shared/ui/ConfirmDialog/ConfirmDialog";
 import { Logo } from "../../../shared/ui/icons/icons";
 
@@ -23,6 +24,7 @@ export function ScenesPanel({ socket, sceneId, onOpenScene }: {
   }, [editingSceneId, sceneId]);
   const [rename, setRename] = useState<{id: string; name: string} | null>(null);
   const [remove, setRemove] = useState<{id: string; name: string; folder: boolean} | null>(null);
+  const [uvttOpen, setUvttOpen] = useState(false);
   const key = `lanterna.sceneFolders.${userId}`;
   const [collapsed, setCollapsed] = useState<string[]>(() => {
     try { const v: unknown = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []; }
@@ -108,7 +110,11 @@ export function ScenesPanel({ socket, sceneId, onOpenScene }: {
     <form className="side-row" onSubmit={e => {e.preventDefault(); socket.send("scene.create", {name: name.trim()}); setName("");}}>
       <input className="grow" placeholder="Новая сцена" maxLength={200} value={name} onChange={e => setName(e.target.value)} /><button className="tool">Создать</button>
     </form>
+    <div className="side-row">
+      <button type="button" className="tool grow" onClick={() => setUvttOpen(true)}>Импорт UVTT</button>
+    </div>
     <p className="muted side-note">Новая сцена скрыта, пока не нажмёшь «Показать».</p>
+    <UvttImportDialog open={uvttOpen} folders={folders} onClose={() => setUvttOpen(false)} onImported={onOpenScene} />
     <details className="scene-settings" ref={settings}><summary>Настройки: {scenes.find(s=>s.id===sceneId)?.name}</summary><MapSettings socket={socket} sceneId={sceneId} /></details>
     {remove && <ConfirmDialog title={`Удалить ${remove.folder ? "папку" : "сцену"} «${remove.name}»?`}
       text={remove.folder ? "Сцены сохранятся и будут перемещены в «Без папки»." : "Сцена будет удалена вместе с токенами, стенами и туманом."}
